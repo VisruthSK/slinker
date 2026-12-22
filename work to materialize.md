@@ -16,6 +16,10 @@ missing fact.
 ## Decided
 
 - Soundness first. Coverage work waits until known ways a successful build can diverge are closed.
+  Correct results outrank speed. Fixing an unsound proof may block packages that built before; report
+  which ones.
+- Follow Oak. Language facts come from Oak wherever it supplies them. Where it cannot establish one,
+  slinker blocks and the gap becomes an Oak handoff in `fixes.md`; it does not keep a local guess.
 - Work is organized as tracks, not a global stage order. "Next up" below is the current pick. Every
   change in any track also leaves the code it touches cleaner, including pruning tests that pin
   obsolete details of the area it reworks.
