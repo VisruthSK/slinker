@@ -164,13 +164,11 @@ Done when:
 - Evaluate a single owner of semantic mutation with immutable parallel observations. Replace semantic-thread claims/waits/locks only after program/blocker/provenance equivalence and sequential measurements justify it.
 - Remove dead interpreter/query counters. Use real semantic work counts, and compare actual cold/warm/edit results outside timed regions; counts alone are not a correctness oracle.
 - Keep SQLite; use structured artifact keys/headers and SQL grouping/filtering to delete the old filename grammar and index-header decoding. Do not introduce an ORM or semantic incrementality for this storage cleanup.
-- Measure retained text across repeated library sessions. Replace the process-global strong interner with ordinary `Arc<str>` or session-owned deduplication, preserving typed names and measuring the tradeoff.
 
 Done when:
 - cold, warm, and one-file-edit measurements use the same semantic workload;
 - the soundness and installation-independence corpus passes unchanged;
 - any coordination replacement removes its superseded scheduler/locking mechanism, and reports measured tradeoffs without restoring query/allocation interpretation.
-- after sessions and their returned objects are dropped, no process-global interner retains their unique text; repeated-session measurements report both retained memory and runtime cost.
 
 ---
 
