@@ -169,27 +169,16 @@ invisible(loadNamespace("tools", lib.loc = R.home("library")))
 }
 
 
-.slinker_deparse_binding <- function(name, value) {
-  if (typeof(value) == "closure") {
-    value <- as.call(list(as.name("function"), formals(value), body(value)))
-  }
-  rhs <- paste(
+.slinker_deparse_closure <- function(name, value) {
+  definition <- as.call(list(as.name("function"), formals(value), body(value)))
+  paste(
     deparse(
-      value,
+      call("<-", as.name(name), definition),
       width.cutoff = 500L,
       control = c("keepInteger", "keepNA", "niceNames")
     ),
     collapse = "\n"
   )
-  lhs <- deparse(as.name(name), backtick = TRUE)
-  paste0(lhs, " <- ", rhs)
-}
-
-.slinker_defaults_match <- function(value, source) {
-  tryCatch({
-    definition <- parse(text = source, keep.source = FALSE)[[1L]][[3L]]
-    identical(formals(value), definition[[2L]])
-  }, error = function(e) FALSE)
 }
 
 .slinker_normalize_source <- function(source) {

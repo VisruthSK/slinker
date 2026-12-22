@@ -4,14 +4,10 @@ use super::{Coded, InspectionError, WorkerOperationError, field, protocol};
 use super::{InspectionResult, OperationResult};
 use harp::{RFunctionExt, RObjectExt};
 use protocol::{
-    NormalizeOutcome, NormalizedSource, WorkerErrorCode, WorkerPackageIndex, WorkerRequest,
-    WorkerResponse,
+    NormalizeOutcome, WorkerErrorCode, WorkerPackageIndex, WorkerRequest, WorkerResponse,
 };
-use slinker_core::package::{
-    BindingImage, BindingName, BindingOrigin, DataSetId, DatasetName, EnvironmentLabel,
-    PrivateEnvironmentImage,
-};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use slinker_core::package::{BindingName, BindingOrigin, DataSetId, DatasetName, EnvironmentLabel};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::CString;
 
 struct PackageImageContext {
@@ -104,20 +100,6 @@ impl WorkerRuntime {
     ) -> InspectionResult<protocol::WorkerTarget> {
         configure_libraries(libraries)?;
         self.target()
-    }
-
-    fn normalize_syntax(&self, source: &str) -> InspectionResult<String> {
-        harp::RFunction::new("", ".slinker_normalize_source")
-            .add(source)
-            .call()
-            .and_then(String::try_from)
-            .map_err(InspectionError::from)
-    }
-
-    pub(super) fn canonical_syntax(&self, source: &str) -> InspectionResult<(String, bool)> {
-        let normalized = self.normalize_syntax(source)?;
-        let stable = normalized == source || self.normalize_syntax(&normalized)? == normalized;
-        Ok((normalized, stable))
     }
 
     pub(super) fn verify_relocation(
@@ -401,44 +383,14 @@ impl WorkerRuntime {
             )
             .into());
         }
-        let normalizations = self.normalizations(&binding, &outcome.private_environments);
         Ok(protocol::WorkerBinding {
             package_name: package.name.clone(),
             package_version: package.version.clone(),
             image_fingerprint: package.image_fingerprint.clone(),
             binding,
             private_environments: outcome.private_environments,
-            normalizations,
+            normalizations: outcome.normalizations,
         })
-    }
-
-    fn normalizations(
-        &self,
-        binding: &BindingImage,
-        private_environments: &HashMap<EnvironmentLabel, PrivateEnvironmentImage>,
-    ) -> Vec<protocol::WorkerNormalization> {
-        binding
-            .object
-            .closure_sources()
-            .chain(
-                private_environments
-                    .values()
-                    .flat_map(|environment| environment.bindings.values())
-                    .flat_map(|private| private.object.closure_sources()),
-            )
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .filter_map(|source| {
-                let (canonical, stable) = self.canonical_syntax(source).ok()?;
-                Some(protocol::WorkerNormalization {
-                    original: source.to_owned(),
-                    canonical: protocol::NormalizedSource {
-                        source: canonical,
-                        stable,
-                    },
-                })
-            })
-            .collect()
     }
 
     pub(super) fn image_environment(
@@ -494,10 +446,8 @@ impl WorkerRuntime {
             } => {
                 let results = sources
                     .iter()
-                    .map(|source| match self.canonical_syntax(source) {
-                        Ok((source, stable)) => {
-                            NormalizeOutcome::Normalized(NormalizedSource { source, stable })
-                        }
+                    .map(|source| match super::scan::canonical_syntax(source) {
+                        Ok(normalized) => NormalizeOutcome::Normalized(normalized),
                         Err(error) => NormalizeOutcome::Rejected(error.to_string()),
                     })
                     .collect();

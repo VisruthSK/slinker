@@ -202,7 +202,7 @@ fn patch_closure(
         .add(home.clone())
         .add(patch.binding.as_str())
         .call()?;
-    let deparsed = harp::RFunction::new("", ".slinker_deparse_binding")
+    let deparsed = harp::RFunction::new("", ".slinker_deparse_closure")
         .add(patch.binding.as_str())
         .add(closure.clone())
         .call()?;
