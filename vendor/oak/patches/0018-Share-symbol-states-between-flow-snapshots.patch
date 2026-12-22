@@ -1,0 +1,296 @@
+Subject: [PATCH] Share symbol states between flow snapshots
+
+---
+ crates/oak_semantic/src/builder.rs            |  3 +-
+ crates/oak_semantic/src/use_def_map.rs        | 64 ++++++-------
+ .../src/use_def_map/symbol_states.rs          | 94 +++++++++++++++++++
+ 3 files changed, 123 insertions(+), 38 deletions(-)
+ create mode 100644 crates/oak_semantic/src/use_def_map/symbol_states.rs
+
+diff --git a/crates/oak_semantic/src/builder.rs b/crates/oak_semantic/src/builder.rs
+index 8278263e..e5b92116 100644
+--- a/crates/oak_semantic/src/builder.rs
++++ b/crates/oak_semantic/src/builder.rs
+@@ -395,8 +395,7 @@ impl<R: ImportsResolver> SemanticIndexBuilder<R> {
+         // during initial execution.
+         self.walk.use_def_maps[ScopeId::from(0)].fold_lazy_defs();
+         let file_final_bindings = self.walk.use_def_maps[ScopeId::from(0)]
+-            .final_bindings()
+-            .clone();
++            .final_bindings();
+ 
+         let use_def_maps: IndexVec<ScopeId, _> = self
+             .walk
+diff --git a/crates/oak_semantic/src/use_def_map.rs b/crates/oak_semantic/src/use_def_map.rs
+index 0577eec3..f48eaef5 100644
+--- a/crates/oak_semantic/src/use_def_map.rs
++++ b/crates/oak_semantic/src/use_def_map.rs
+@@ -1,9 +1,12 @@
++mod symbol_states;
++
+ use itertools::EitherOrBoth;
+ use itertools::Itertools;
+ use oak_index_vec::Idx;
+ use oak_index_vec::IndexVec;
+ use rustc_hash::FxHashMap;
+ use smallvec::SmallVec;
++use symbol_states::SymbolStates;
+ 
+ use crate::semantic_index::DefinitionId;
+ use crate::semantic_index::EnclosingSnapshotId;
+@@ -293,7 +296,7 @@ impl Bindings {
+     /// Union definitions from `other` into `self`, OR the `may_be_unbound`
+     /// flags. Both sides are sorted by `DefinitionId`, so this is a linear
+     /// merge-join.
+-    fn merge(&mut self, other: Bindings) {
++    fn merge(&mut self, other: &Bindings) {
+         self.definitions = sorted_union(&self.definitions, &other.definitions);
+         self.may_be_unbound |= other.may_be_unbound;
+     }
+@@ -317,7 +320,7 @@ pub(crate) struct UseDefMapBuilder {
+     /// Whether the current path has ended, e.g. after `stop()`. Joining a
+     /// path that has ended contributes nothing.
+     ended: bool,
+-    symbol_states: IndexVec<SymbolId, Bindings>,
++    symbol_states: SymbolStates,
+     bindings_by_use: IndexVec<UseId, Bindings>,
+     /// `Current + Lazy` assignments. They reach lazy snapshots and final
+     /// bindings, but not the eager `symbol_states` or `bindings_by_use`.
+@@ -333,7 +336,7 @@ impl UseDefMapBuilder {
+     pub(crate) fn new() -> Self {
+         Self {
+             ended: false,
+-            symbol_states: IndexVec::new(),
++            symbol_states: SymbolStates::default(),
+             bindings_by_use: IndexVec::new(),
+             lazy_defs: FxHashMap::default(),
+             enclosing_snapshots: IndexVec::new(),
+@@ -355,7 +358,7 @@ impl UseDefMapBuilder {
+     /// Record a new binding for `symbol_id`. Replaces (shadows) all previous
+     /// live definitions for that symbol.
+     pub(crate) fn record_definition(&mut self, symbol_id: SymbolId, def_id: DefinitionId) {
+-        self.symbol_states[symbol_id].record_definition(def_id);
++        self.symbol_states.get_mut(symbol_id).record_definition(def_id);
+         // A plain def reaches lazy snapshots only. Eager snapshots are
+         // point-in-time and ignore defs that land after the call.
+         Self::notify_watchers(
+@@ -381,17 +384,14 @@ impl UseDefMapBuilder {
+         first_use: UseId,
+         uses: &IndexVec<UseId, Use>,
+     ) {
+-        for i in 0..self.symbol_states.len() {
+-            let symbol_id = SymbolId::new(i);
+-
+-            let pre_defs = if i < pre_loop.symbol_states.len() {
+-                pre_loop.symbol_states[symbol_id].definitions()
+-            } else {
+-                // Symbol was first interned during the body, so it had
+-                // no definitions before the loop.
+-                &[]
+-            };
+-            let post_defs = self.symbol_states[symbol_id].definitions();
++        for (symbol_id, post, pre) in self
++            .symbol_states
++            .maybe_changed_since(&pre_loop.symbol_states)
++        {
++            // A symbol first interned during the body had no definitions before
++            // the loop.
++            let pre_defs = pre.map_or(&[][..], Bindings::definitions);
++            let post_defs = post.definitions();
+ 
+             // Collect new definitions introduced in the body
+             let new_defs: SmallVec<[DefinitionId; 2]> = post_defs
+@@ -426,7 +426,7 @@ impl UseDefMapBuilder {
+     /// f <- function() x <<- 1
+     /// ```
+     pub(crate) fn record_super_definition(&mut self, symbol_id: SymbolId, def_id: DefinitionId) {
+-        self.symbol_states[symbol_id].add_definition(def_id);
++        self.symbol_states.get_mut(symbol_id).add_definition(def_id);
+         // The watcher adds `<<-` assignments to lazy snapshots. Eager snapshots
+         // see only assignments that precede their point-in-time capture.
+         Self::notify_watchers(
+@@ -452,7 +452,7 @@ impl UseDefMapBuilder {
+     /// Record a use of `symbol_id`. Clones the current live bindings for that
+     /// symbol and associates them with `use_id`.
+     pub(crate) fn record_use(&mut self, symbol_id: SymbolId, use_id: UseId) {
+-        let bindings = self.symbol_states[symbol_id].clone();
++        let bindings = self.symbol_states.get(symbol_id).clone();
+         let pushed_id = self.bindings_by_use.push(bindings);
+         stdext::soft_assert!(use_id == pushed_id);
+     }
+@@ -495,18 +495,7 @@ impl UseDefMapBuilder {
+             return;
+         }
+ 
+-        let mut snap_iter = snapshot.symbol_states.into_iter();
+-
+-        for i in 0..self.symbol_states.len() {
+-            let id = SymbolId::new(i);
+-            if let Some(snap_bindings) = snap_iter.next() {
+-                self.symbol_states[id].merge(snap_bindings);
+-            } else {
+-                // Symbol didn't exist in the snapshot, so it was unbound on
+-                // that path
+-                self.symbol_states[id].merge(Bindings::unbound());
+-            }
+-        }
++        self.symbol_states.merge(&snapshot.symbol_states);
+     }
+ 
+     /// Returns `true` if `symbol_id` may be unbound at this point,
+@@ -515,7 +504,7 @@ impl UseDefMapBuilder {
+     /// conditionally-defined variables (local definitions exist but don't
+     /// cover all paths).
+     pub(crate) fn is_may_be_unbound(&self, symbol_id: SymbolId) -> bool {
+-        self.symbol_states[symbol_id].may_be_unbound()
++        self.symbol_states.get(symbol_id).may_be_unbound()
+     }
+ 
+     /// Register an enclosing snapshot for `symbol_id`. The snapshot starts from
+@@ -524,7 +513,7 @@ impl UseDefMapBuilder {
+     /// encounter is conservatively merged in, because we can't know statically
+     /// when the nested scope will be called.
+     pub(crate) fn register_lazy_snapshot(&mut self, symbol_id: SymbolId) -> EnclosingSnapshotId {
+-        let mut bindings = self.symbol_states[symbol_id].clone();
++        let mut bindings = self.symbol_states.get(symbol_id).clone();
+         // Include assignments recorded before registration. The watcher adds later ones.
+         if let Some(defs) = self.lazy_defs.get(&symbol_id) {
+             for &def_id in defs {
+@@ -568,7 +557,7 @@ impl UseDefMapBuilder {
+     /// x <- 4                       # plain `<-` after the call, out of the snapshot
+     /// ```
+     pub(crate) fn register_eager_snapshot(&mut self, symbol_id: SymbolId) -> EnclosingSnapshotId {
+-        let bindings = self.symbol_states[symbol_id].clone();
++        let bindings = self.symbol_states.get(symbol_id).clone();
+         self.enclosing_snapshots.push(bindings)
+     }
+ 
+@@ -591,15 +580,18 @@ impl UseDefMapBuilder {
+         let lazy_defs = std::mem::take(&mut self.lazy_defs);
+         for (symbol_id, defs) in lazy_defs {
+             for def_id in defs {
+-                self.symbol_states[symbol_id].add_definition(def_id);
++                self.symbol_states.get_mut(symbol_id).add_definition(def_id);
+             }
+         }
+     }
+ 
+     /// The scope's exit flow state: for each symbol, the definitions still in
+     /// effect once the last statement has run
+-    pub(crate) fn final_bindings(&self) -> &IndexVec<SymbolId, Bindings> {
+-        &self.symbol_states
++    pub(crate) fn final_bindings(&self) -> IndexVec<SymbolId, Bindings> {
++        self.symbol_states
++            .iter()
++            .map(|(_, bindings)| bindings.clone())
++            .collect()
+     }
+ 
+     /// Yields symbols with live definitions, matching
+@@ -628,5 +620,5 @@ impl UseDefMapBuilder {
+ #[derive(Clone, Debug)]
+ pub(crate) struct FlowSnapshot {
+     ended: bool,
+-    symbol_states: IndexVec<SymbolId, Bindings>,
++    symbol_states: SymbolStates,
+ }
+diff --git a/crates/oak_semantic/src/use_def_map/symbol_states.rs b/crates/oak_semantic/src/use_def_map/symbol_states.rs
+new file mode 100644
+index 00000000..7c64f67d
+--- /dev/null
++++ b/crates/oak_semantic/src/use_def_map/symbol_states.rs
+@@ -0,0 +1,94 @@
++//! The live bindings of every symbol in a scope, cheap to snapshot.
++//!
++//! Control flow snapshots the state at each branch, yet a branch usually binds
++//! few symbols. States live in shared chunks, so a snapshot copies pointers, a
++//! write copies one chunk, and a merge skips the chunks neither path wrote to.
++
++use std::rc::Rc;
++
++use oak_index_vec::Idx;
++
++use super::Bindings;
++use crate::semantic_index::SymbolId;
++
++const CHUNK_LEN: usize = 32;
++
++#[derive(Clone, Debug, Default)]
++pub(super) struct SymbolStates {
++    /// Every chunk is full except for the last one.
++    chunks: Vec<Rc<Vec<Bindings>>>,
++}
++
++impl SymbolStates {
++    pub(super) fn len(&self) -> usize {
++        match self.chunks.last() {
++            Some(last) => (self.chunks.len() - 1) * CHUNK_LEN + last.len(),
++            None => 0,
++        }
++    }
++
++    pub(super) fn push(&mut self, bindings: Bindings) {
++        match self.chunks.last_mut() {
++            Some(last) if last.len() < CHUNK_LEN => Rc::make_mut(last).push(bindings),
++            _ => self.chunks.push(Rc::new(vec![bindings])),
++        }
++    }
++
++    pub(super) fn get(&self, symbol: SymbolId) -> &Bindings {
++        &self.chunks[symbol.index() / CHUNK_LEN][symbol.index() % CHUNK_LEN]
++    }
++
++    pub(super) fn get_mut(&mut self, symbol: SymbolId) -> &mut Bindings {
++        &mut Rc::make_mut(&mut self.chunks[symbol.index() / CHUNK_LEN])[symbol.index() % CHUNK_LEN]
++    }
++
++    pub(super) fn iter(&self) -> impl Iterator<Item = (SymbolId, &Bindings)> {
++        self.chunks
++            .iter()
++            .flat_map(|chunk| chunk.iter())
++            .enumerate()
++            .map(|(index, bindings)| (SymbolId::new(index), bindings))
++    }
++
++    /// Union each symbol's bindings with its bindings in `other`. A symbol that
++    /// `other` doesn't have yet was unbound there.
++    pub(super) fn merge(&mut self, other: &SymbolStates) {
++        let unbound = Bindings::unbound();
++        for (position, chunk) in self.chunks.iter_mut().enumerate() {
++            let other = other.chunks.get(position);
++            if other.is_some_and(|other| Rc::ptr_eq(chunk, other)) {
++                continue;
++            }
++            for index in 0..chunk.len() {
++                let other = other.and_then(|other| other.get(index)).unwrap_or(&unbound);
++                if chunk[index] != *other {
++                    Rc::make_mut(chunk)[index].merge(other);
++                }
++            }
++        }
++    }
++
++    /// The symbols whose chunk may differ from the one in `earlier`, a previous
++    /// snapshot of the same scope.
++    pub(super) fn maybe_changed_since<'a>(
++        &'a self,
++        earlier: &'a SymbolStates,
++    ) -> impl Iterator<Item = (SymbolId, &'a Bindings, Option<&'a Bindings>)> {
++        self.chunks
++            .iter()
++            .enumerate()
++            .map(|(position, chunk)| (position, chunk, earlier.chunks.get(position)))
++            .filter(|(_, chunk, earlier)| {
++                !earlier.is_some_and(|earlier| Rc::ptr_eq(chunk, earlier))
++            })
++            .flat_map(|(position, chunk, earlier)| {
++                chunk.iter().enumerate().map(move |(index, bindings)| {
++                    (
++                        SymbolId::new(position * CHUNK_LEN + index),
++                        bindings,
++                        earlier.and_then(|earlier| earlier.get(index)),
++                    )
++                })
++            })
++    }
++}
