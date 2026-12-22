@@ -128,7 +128,7 @@ jobs:
           path: target/tmp/cran
           key: cran-${{ runner.os }}-r-${{ matrix.r }}-${{ hashFiles('crates/slinker-cli/tests/cran_packages.rs', 'crates/slinker-cli/tests/common/mod.rs') }}
 
-      - run: cargo test --locked --all-targets --all-features
+      - run: cargo test --locked --all-targets --all-features --no-fail-fast
 
       - run: cargo build --locked --release --all-features
 
