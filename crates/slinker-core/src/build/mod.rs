@@ -1,5 +1,6 @@
 mod copy;
 mod emit;
+mod licenses;
 mod payload;
 mod relocated;
 mod report;
@@ -17,6 +18,7 @@ use copy::{
     copy_dataset_libraries, copy_linked_resources, copy_root_resources, freeze_inst_resources,
 };
 use emit::{RUNTIME_FILE, generate_r_source, render_namespace};
+use licenses::freeze_licenses;
 use payload::{CheckedPayloadBundle, check_payload_bundles, closure_patches};
 use relocated::RelocatedCode;
 use std::collections::BTreeMap;
@@ -135,6 +137,9 @@ impl BuildContext {
                 native.as_deref(),
             )?;
         }
+        let generated = root_resources.join("inst/slinker");
+        fs::create_dir_all(&generated)?;
+        freeze_licenses(program, |package| location(package).as_path(), &generated)?;
         let mut resources = BTreeMap::new();
         for (ordinal, (id, resource)) in program.indexed_resources().enumerate() {
             let frozen = directory.path().join(ordinal.to_string());
