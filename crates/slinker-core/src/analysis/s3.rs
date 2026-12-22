@@ -729,6 +729,9 @@ impl<P: PackageProvider> AnalyzerState<P> {
         {
             return Ok(());
         }
+        if matches!(self.s3.lock().universe, DispatchUniverse::Unbounded { .. }) {
+            return Ok(());
+        }
         let observation = self.packages.dispatch_generics(owner.as_callee())?;
         match observation {
             DispatchObservation::NoDispatch => {}
