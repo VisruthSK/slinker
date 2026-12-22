@@ -4,7 +4,6 @@ mod identity;
 mod image;
 mod index;
 pub(crate) mod inspection;
-mod intern;
 mod locator;
 mod names;
 mod resource;
