@@ -188,6 +188,13 @@ struct AnalyzeArgs {
     analysis: AnalysisArgs,
     #[command(flatten)]
     json: JsonArg,
+    #[arg(
+        long,
+        value_name = "PATH",
+        requires = "json",
+        help = "Write the JSON document to a file instead of stdout"
+    )]
+    output: Option<PathBuf>,
 }
 
 #[derive(Debug, Args)]
@@ -350,12 +357,7 @@ fn build(args: &BuildArgs) -> Result<(), Box<dyn Error>> {
 
 fn print_built(format: OutputFormat, package: &str, output: &std::path::Path) {
     if format == OutputFormat::Json {
-        let rendered = json!({
-            "status": "built",
-            "package": package,
-            "output": output,
-        });
-        println!("{rendered:#}");
+        print_written("built", package, output);
     } else {
         println!("{}", output.display());
     }
@@ -385,14 +387,41 @@ fn analyze(args: &AnalyzeArgs) -> Result<(), Box<dyn Error>> {
             })?;
         let _serialize =
             slinker_core::profile::span(slinker_core::profile::Probe::ExplanationSerialize);
-        let mut stdout = io::BufWriter::with_capacity(1 << 20, io::stdout().lock());
-        serde_json::to_writer_pretty(&mut stdout, &graph)?;
-        writeln!(stdout)?;
-        stdout.flush()?;
+        if let Some(output) = &args.output {
+            let output = std::path::absolute(output)?;
+            write_document_file(&graph, &output)?;
+            print_written("analyzed", session.root(), &output);
+        } else {
+            write_document(&graph, io::stdout().lock())?;
+        }
     } else {
         print_analysis(target, &plan);
     }
     Ok(())
+}
+
+fn write_document(document: &ExplanationDag, writer: impl Write) -> Result<(), Box<dyn Error>> {
+    let mut writer = io::BufWriter::with_capacity(1 << 20, writer);
+    serde_json::to_writer(&mut writer, document)?;
+    writeln!(writer)?;
+    writer.flush()?;
+    Ok(())
+}
+
+fn write_document_file(
+    document: &ExplanationDag,
+    output: &std::path::Path,
+) -> Result<(), Box<dyn Error>> {
+    let mut partial = output.as_os_str().to_owned();
+    partial.push(".partial");
+    write_document(document, std::fs::File::create(&partial)?)?;
+    std::fs::rename(&partial, output)?;
+    Ok(())
+}
+
+fn print_written(status: &str, package: &str, output: &std::path::Path) {
+    let rendered = json!({ "status": status, "package": package, "output": output });
+    println!("{rendered:#}");
 }
 
 fn explain_why(args: &QueryArgs) -> Result<(), Box<dyn Error>> {
