@@ -698,6 +698,29 @@ fn zero_iteration_loop_keeps_real_fallthrough() {
 }
 
 #[test]
+fn an_assignment_that_may_not_run_keeps_the_namespace_fallback() {
+    for skipped in [
+        "while (FALSE) helper <- identity",
+        "repeat { break; helper <- identity }",
+        "FALSE && { helper <- identity }",
+        "ignore(helper <- identity)",
+        "switch('other', chosen = helper <- identity)",
+    ] {
+        let parsed = parse_source(&format!("f <- function(ignore) {{ {skipped}; helper(1) }}"));
+        let call = parsed.expressions[0]
+            .calls
+            .iter()
+            .find(|call| call.callee == "helper")
+            .unwrap();
+        assert_eq!(
+            call.callee_kind,
+            CalleeKind::ConditionalFallthrough,
+            "{skipped}"
+        );
+    }
+}
+
+#[test]
 fn helper_formal_does_not_discharge_fallthrough() {
     let context = OakParseContext::default();
     let parsed = OakParser

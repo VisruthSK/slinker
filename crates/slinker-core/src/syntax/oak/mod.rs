@@ -45,8 +45,9 @@ use namespace::{
     collect_namespace_uses, namespace_access_facts,
 };
 use proofs::{
-    ControlRegions, definition_must_execute_before_position, for_binding_is_unproved,
-    formal_default_use_is_bound, is_base_call, recursive_closure_binding_is_initialized,
+    ControlRegions, assignment_may_be_skipped, definition_must_execute_before_position,
+    for_binding_is_unproved, formal_default_use_is_bound, is_base_call,
+    recursive_closure_binding_is_initialized,
 };
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -510,7 +511,8 @@ fn collect_live_uses(
             }
             let start = text_offset(range.start());
             let end = text_offset(range.end());
-            let bound = index.use_is_bound(scope, use_id);
+            let bound = index.use_is_bound(scope, use_id)
+                && !assignment_may_be_skipped(root, index, context, scope, use_id);
             let has_reaching_definitions =
                 index.reaching_definitions(scope, use_id).next().is_some();
             let callee_kind = if bound {
