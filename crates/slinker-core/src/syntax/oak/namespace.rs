@@ -9,7 +9,7 @@ use crate::syntax::facts::{
     NamespaceUse, NamespaceUseKind, PackageRef, StaticArg, StaticEnvironment,
 };
 use crate::syntax::source::{SourceId, Span};
-use air_r_syntax::{AnyRExpression, RBinaryExpression, RNamespaceExpression};
+use air_r_syntax::{AnyRExpression, RBinaryExpression, RCall, RNamespaceExpression};
 use biome_rowan::{AstNode, AstSeparatedList};
 use oak_semantic::semantic_index::{CallKind, NamespaceAccessKind};
 use oak_semantic::value_origins::ValueOrigins;
@@ -124,9 +124,7 @@ pub(super) fn namespace_access_facts(
         .iter()
         .filter(|call| call.use_id.is_none())
         .filter_map(|call| {
-            let AnyRExpression::RCall(node) = call.node.to_node(root.syntax()) else {
-                return None;
-            };
+            let node = call.node.clone().cast::<RCall>()?.to_node(root.syntax());
             let callee = node_range(&node.function().ok()?);
             Some((
                 (callee.start, callee.end, call.kind == CallKind::Operation),

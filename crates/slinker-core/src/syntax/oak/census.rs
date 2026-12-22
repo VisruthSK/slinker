@@ -19,20 +19,16 @@ pub(super) struct IfRegion {
 }
 
 pub(super) fn expressions(root: &RRoot) -> Result<Vec<AnyRExpression>, String> {
-    let expressions = root
-        .syntax()
+    root.syntax()
         .descendants()
         .filter_map(AnyRExpression::cast)
-        .collect::<Vec<_>>();
-    if root
-        .syntax()
-        .descendants()
-        .filter_map(RIdentifier::cast)
-        .any(|name| identifier_name(&name).is_none())
-    {
-        return Err("identifier has no established literal name".into());
-    }
-    Ok(expressions)
+        .map(|expression| match &expression {
+            AnyRExpression::RIdentifier(name) if identifier_name(name).is_none() => {
+                Err("identifier has no established literal name".into())
+            }
+            _ => Ok(expression),
+        })
+        .collect()
 }
 
 pub(super) struct FunctionCall {
@@ -47,12 +43,10 @@ pub(super) fn function_calls(
 ) -> Result<Vec<FunctionCall>, String> {
     let mut calls = Vec::new();
     for call in index.calls() {
-        let AnyRExpression::RCall(node) = call.node.to_node(root.syntax()) else {
+        let Some(node) = call.node.clone().cast::<RCall>() else {
             continue;
         };
-        if call.kind != CallKind::Function {
-            continue;
-        }
+        let node = node.to_node(root.syntax());
         let arguments = node.arguments().map_err(|error| error.to_string())?;
         for argument in arguments.items().iter() {
             let argument = argument.map_err(|error| error.to_string())?;
@@ -63,11 +57,13 @@ pub(super) fn function_calls(
                 }
             }
         }
-        calls.push(FunctionCall {
-            scope: call.scope,
-            use_id: call.use_id,
-            node,
-        });
+        if call.kind == CallKind::Function {
+            calls.push(FunctionCall {
+                scope: call.scope,
+                use_id: call.use_id,
+                node,
+            });
+        }
     }
     Ok(calls)
 }
@@ -76,11 +72,8 @@ pub(super) fn if_regions(root: &RRoot, index: &SemanticIndex) -> Vec<IfRegion> {
     index
         .calls()
         .iter()
-        .filter(|call| call.kind == CallKind::Control)
-        .filter_map(|call| match call.node.to_node(root.syntax()) {
-            AnyRExpression::RIfStatement(statement) => if_region(&statement),
-            _ => None,
-        })
+        .filter_map(|call| call.node.clone().cast::<RIfStatement>())
+        .filter_map(|statement| if_region(&statement.to_node(root.syntax())))
         .collect()
 }
 
