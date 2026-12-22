@@ -261,10 +261,6 @@ impl<P: PackageProvider> AnalyzerState<P> {
             return;
         }
         self.schedule.arrange(&mut keys);
-        if let Err(error) = self.queue_bindings(&keys) {
-            self.failure.lock().get_or_insert(error);
-            return;
-        }
         profile::max(Counter::QueueDepthMax, self.work.pending() as u64);
         let origin = rayon::current_thread_index();
         for key in keys {
@@ -275,20 +271,6 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 self.run_work(key, scope);
             });
         }
-    }
-
-    fn queue_bindings(&self, needs: &[Need]) -> Result<()> {
-        let mut bindings = HashMap::<PackageId, Vec<&str>>::new();
-        for need in needs {
-            if let Need::Binding { package, binding } = need
-                && !self.packages.is_external(*package)
-            {
-                bindings.entry(*package).or_default().push(binding);
-            }
-        }
-        bindings
-            .into_iter()
-            .try_for_each(|(package, names)| self.packages.queue_binding_images(package, &names))
     }
 
     fn run_work<'scope>(&'scope self, need: Need, scope: &rayon::Scope<'scope>) {
