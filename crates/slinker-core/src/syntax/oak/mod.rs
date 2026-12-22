@@ -13,13 +13,13 @@ use oak_semantic::build_index;
 use oak_semantic::semantic_index::{
     CallKind, DefinitionKind, ScopeId, ScopeKind, SemanticDiagnostic, SemanticIndex, UseId,
 };
+use oak_semantic::value_origins::{Origins, ValueOrigins, assigned_value};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 mod census;
 use census::{
-    FunctionCall, IfRegion, assignment_of, expressions, function_calls, if_regions,
-    is_replacement_target, node_name, node_range, parameter_name, statement_expressions,
-    static_arg_of,
+    FunctionCall, IfRegion, expressions, function_calls, if_regions, is_replacement_target,
+    node_name, node_range, parameter_name, statement_expressions, static_arg_of,
 };
 mod context;
 mod declarations;
@@ -42,8 +42,8 @@ use guards::{
     if_guard_regions,
 };
 use namespace::{
-    collect_active_bindings, collect_namespace_aliases, collect_namespace_info_reads,
-    collect_namespace_uses, namespace_access_facts,
+    collect_active_bindings, collect_namespace_info_reads, collect_namespace_uses,
+    namespace_access_facts,
 };
 use proofs::is_base_call;
 
@@ -284,20 +284,6 @@ impl LexicalScopes {
             })
     }
 
-    fn definition_count(&self, index: &SemanticIndex, binding: &LexicalBindingId) -> usize {
-        index
-            .scope_ids()
-            .filter(|scope| self.ids[scope] == binding.defining_scope)
-            .flat_map(|scope| {
-                index
-                    .definitions(scope)
-                    .iter()
-                    .map(move |(_, definition)| index.symbols(scope).symbol(definition.symbol()))
-            })
-            .filter(|symbol| symbol.name() == binding.name.as_str())
-            .count()
-    }
-
     fn argument_binding(
         &self,
         index: &SemanticIndex,
@@ -361,6 +347,7 @@ fn translate_index(
         collect_declarations(&source, &function_calls, context, index, &scopes)
     });
     let live_uses = collect_live_uses(index, context, &declarations);
+    let values = ValueOrigins::new(root, index);
 
     let calls_by_use = function_calls
         .iter()
@@ -371,7 +358,7 @@ fn translate_index(
         name_references(
             &source,
             context,
-            root,
+            &values,
             index,
             &function_calls,
             &calls_by_use,
@@ -379,16 +366,17 @@ fn translate_index(
         )
     });
     let calls_span = profile::span(Probe::ParseCalls);
-    let mut live_calls = lexical_calls(&source, root, index, &scopes, &calls_by_use, &live_uses);
+    let mut live_calls = lexical_calls(&source, &values, index, &scopes, &calls_by_use, &live_uses);
     let translation = Translation {
         source: &source,
+        values: &values,
         root,
         index,
         scopes: &scopes,
         declarations: &declarations,
         function_calls: &function_calls,
     };
-    let mut package_refs = namespace_access_facts(translation, &live_uses, &mut live_calls)?;
+    let mut package_refs = namespace_access_facts(translation, &mut live_calls)?;
     syntax_call_facts(translation, context, &mut references, &mut live_calls);
 
     deduplicate_calls(&mut live_calls);
@@ -407,25 +395,16 @@ fn translate_index(
     guard_regions.extend(hook_regions);
 
     let resource_refs = collect_resources(source, context, &live_calls);
-    let namespace_aliases = collect_namespace_aliases(root, index, &scopes, &live_calls);
     let active_bindings = collect_active_bindings(
         source,
         context,
         &live_calls,
-        index,
-        &scopes,
-        &namespace_aliases,
+        &values,
+        &expressions,
         &if_regions,
     );
-    let namespace_uses = collect_namespace_uses(
-        source,
-        &expressions,
-        index,
-        &scopes,
-        &live_calls,
-        &declarations,
-        &namespace_aliases,
-    );
+    let namespace_uses =
+        collect_namespace_uses(source, &expressions, &values, &live_calls, &declarations);
     drop(guards_span);
 
     let effects_span = profile::span(Probe::ParseEffects);
@@ -556,7 +535,7 @@ fn is_return_keyword(
 fn name_references(
     source: &SourceId,
     context: &OakParseContext,
-    root: &RRoot,
+    values: &ValueOrigins<'_>,
     index: &SemanticIndex,
     function_calls: &[FunctionCall],
     calls_by_use: &CallsByUse<'_>,
@@ -570,7 +549,8 @@ fn name_references(
             let masked = data_masks.iter().any(|mask| mask.contains(&live_use.start));
             let kind = match live_use.callee_kind {
                 CalleeKind::DefinitelyLexical
-                    if call.is_some() && !reaches_only_closures(root, index, live_use) =>
+                    if call.is_some()
+                        && !only_closures(&values.of_use(live_use.scope, live_use.use_id)) =>
                 {
                     NameRefKind::MaybeLocal
                 }
@@ -599,7 +579,7 @@ fn name_references(
 
 fn lexical_calls(
     source: &SourceId,
-    root: &RRoot,
+    values: &ValueOrigins<'_>,
     index: &SemanticIndex,
     scopes: &LexicalScopes,
     calls_by_use: &CallsByUse<'_>,
@@ -611,8 +591,7 @@ fn lexical_calls(
         let Some(&raw) = calls_by_use.get(&(live_use.scope, live_use.use_id)) else {
             continue;
         };
-        let Some((scope, arguments)) = call_arguments(source, root, index, live_uses, scopes, raw)
-        else {
+        let Some((scope, arguments)) = call_arguments(source, values, index, scopes, raw) else {
             continue;
         };
         live_calls.push(CallSite {
@@ -634,6 +613,7 @@ type CallsByUse<'a> = HashMap<(ScopeId, UseId), &'a RCall>;
 #[derive(Clone, Copy)]
 struct Translation<'a> {
     source: &'a SourceId,
+    values: &'a ValueOrigins<'a>,
     root: &'a RRoot,
     index: &'a SemanticIndex,
     scopes: &'a LexicalScopes,
@@ -760,6 +740,14 @@ fn shadowed_control_forms(
         .filter_map(|live_use| calls_by_use.get(&(live_use.scope, live_use.use_id)))
         .map(|call| issue("return", ast_span(source, *call)));
     forms.chain(returns).collect()
+}
+
+fn call_spanning(calls: &[CallSite], range: TextRange) -> Option<&CallSite> {
+    let bounds = |call: &CallSite| (call.span.start, call.span.end);
+    let target = (range.start, range.end);
+    calls
+        .get(calls.partition_point(|call| bounds(call) < target))
+        .filter(|call| bounds(call) == target)
 }
 
 fn suppress_superassignment_references(
@@ -1030,9 +1018,8 @@ fn resource_arguments(arguments: &[CallArgument]) -> Option<ResourceArguments> {
 
 fn call_arguments(
     source: &SourceId,
-    root: &RRoot,
+    values: &ValueOrigins<'_>,
     index: &SemanticIndex,
-    live_uses: &[LiveUse],
     scopes: &LexicalScopes,
     call: &RCall,
 ) -> Option<(LexicalScopeId, Box<[CallArgument]>)> {
@@ -1046,7 +1033,7 @@ fn call_arguments(
             let argument = argument.ok()?;
             let value = argument.value();
             let static_value = value.as_ref().and_then(static_arg_of);
-            let mut argument = CallArgument {
+            Some(CallArgument {
                 binding: scopes.argument_binding(index, scope, static_value.as_ref()),
                 value: static_value,
                 name: argument
@@ -1055,10 +1042,11 @@ fn call_arguments(
                     .and_then(|name| census::argument_name(&name))
                     .map(Atom::from),
                 span: value.as_ref().map(|value| ast_span(source, value)),
-                is_local_closure: false,
-            };
-            argument.is_local_closure = local_closure_argument(root, index, live_uses, &argument);
-            Some(argument)
+                is_local_closure: matches!(value, Some(AnyRExpression::RIdentifier(_)))
+                    && value
+                        .as_ref()
+                        .is_some_and(|value| only_closures(&values.of(value))),
+            })
         })
         .collect::<Option<Vec<_>>>()?;
     if arguments
@@ -1070,50 +1058,13 @@ fn call_arguments(
     Some((lexical, arguments.into()))
 }
 
-fn local_closure_argument(
-    root: &RRoot,
-    index: &SemanticIndex,
-    live_uses: &[LiveUse],
-    argument: &CallArgument,
-) -> bool {
-    let Some(StaticArg::Symbol(name)) = &argument.value else {
-        return false;
-    };
-    let Some(use_site) = live_uses.iter().find(|live_use| {
-        live_use.name == *name
-            && argument
-                .span
-                .as_ref()
-                .is_some_and(|span| live_use.start == span.start && live_use.end == span.end)
-            && live_use.callee_kind == CalleeKind::DefinitelyLexical
-    }) else {
-        return false;
-    };
-    index
-        .reaching_definitions(use_site.scope, use_site.use_id)
-        .any(|(scope, definition_id)| definition_is_closure(root, index, scope, definition_id))
-}
-
-fn reaches_only_closures(root: &RRoot, index: &SemanticIndex, live_use: &LiveUse) -> bool {
-    let mut definitions = index
-        .reaching_definitions(live_use.scope, live_use.use_id)
-        .peekable();
-    definitions.peek().is_some()
-        && definitions
-            .all(|(scope, definition_id)| definition_is_closure(root, index, scope, definition_id))
-}
-
-fn definition_is_closure(
-    root: &RRoot,
-    index: &SemanticIndex,
-    scope: ScopeId,
-    definition_id: oak_semantic::semantic_index::DefinitionId,
-) -> bool {
-    let definition = &index.definitions(scope)[definition_id];
-    matches!(definition.kind(), DefinitionKind::Assignment(_))
-        && assignment_of(root, definition.kind()).is_some_and(|assignment| {
-            matches!(assignment.value, AnyRExpression::RFunctionDefinition(_))
-        })
+fn only_closures(origins: &Origins) -> bool {
+    origins.is_complete
+        && !origins.expressions.is_empty()
+        && origins
+            .expressions
+            .iter()
+            .all(|value| matches!(value, AnyRExpression::RFunctionDefinition(_)))
 }
 
 fn superassignment_parts(
@@ -1122,14 +1073,13 @@ fn superassignment_parts(
     target_start: usize,
     target_end: usize,
 ) -> Option<SuperAssignmentParts> {
-    let assignment = assignment_of(root, kind)?;
-    let value = node_range(&assignment.value);
-    let span = if assignment.value_first {
-        TextRange::new(value.start, target_end)
-    } else {
-        TextRange::new(target_start, value.end)
+    let DefinitionKind::SuperAssignment(assignment) = kind else {
+        return None;
     };
-    let value_symbol = match static_arg_of(&assignment.value) {
+    let expression = assigned_value(&assignment.to_node(root.syntax()))?;
+    let value = node_range(&expression);
+    let span = TextRange::new(value.start.min(target_start), value.end.max(target_end));
+    let value_symbol = match static_arg_of(&expression) {
         Some(StaticArg::Symbol(name)) => Some((name, value.start, value.end)),
         _ => None,
     };

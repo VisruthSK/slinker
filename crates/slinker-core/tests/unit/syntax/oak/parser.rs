@@ -1,4 +1,5 @@
 use super::*;
+use crate::syntax::facts::{NamespaceUseKind, StaticEnvironment};
 use std::collections::BTreeMap;
 
 #[test]
@@ -1407,6 +1408,67 @@ fn right_superassignment_span_starts_at_the_value() {
     let effect = &parsed.expressions[0].effects[0];
 
     assert_eq!(&text[effect.span.start..effect.span.end], "(a + b) ->> x");
+}
+
+#[test]
+fn a_namespace_read_follows_the_value_that_reaches_it() {
+    let stats = "ns <- asNamespace('stats')";
+    let utils = "asNamespace('utils')";
+    for (body, expected) in [
+        (format!("{stats}; ns$x"), &["stats"][..]),
+        (format!("{stats}; ns <- {utils}; ns$x"), &["utils"]),
+        (
+            format!("{stats}; if (flag) ns <- {utils}; ns$x"),
+            &["stats", "utils"],
+        ),
+        (
+            format!("{stats}; f <- function() ns$x; ns <- {utils}; f()"),
+            &["stats", "utils"],
+        ),
+        (
+            "asNamespace('stats') -> ns; m <- ns; ns <- 1; m$x".into(),
+            &["stats"],
+        ),
+        (format!("ns <- 1; m <- ns; {stats}; m$x"), &[]),
+        (format!("m <- ({stats}); m$x"), &["stats"]),
+    ] {
+        let parsed = parse_source(&format!("function(flag) {{ {body} }}"));
+        let read = parsed.expressions[0]
+            .namespace_uses
+            .iter()
+            .filter(|usage| matches!(usage.operation, NamespaceUseKind::Read { .. }))
+            .map(|usage| match &usage.target {
+                StaticEnvironment::Namespace(package) => package.to_string(),
+                target => panic!("{target:?}"),
+            })
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(
+            read.iter().map(String::as_str).collect::<Vec<_>>(),
+            expected,
+            "{body}"
+        );
+    }
+}
+
+#[test]
+fn a_local_closure_argument_is_a_closure_on_every_path() {
+    for (body, expected) in [
+        ("h <- function() 1", true),
+        ("k <- function() 1; h <- k", true),
+        ("if (flag) h <- function() 1 else h <- function() 2", true),
+        ("h <- 'g'; if (flag) h <- function() 1", false),
+        ("h <- p; if (flag) h <- function() 1", false),
+    ] {
+        let parsed = parse_source(&format!(
+            "function(flag, p = 'g') {{ {body}; do.call(h, list()) }}"
+        ));
+        let call = parsed.expressions[0]
+            .calls
+            .iter()
+            .find(|call| call.callee == "do.call")
+            .unwrap();
+        assert_eq!(call.arg_is_local_closure(0), expected, "{body}");
+    }
 }
 
 #[test]

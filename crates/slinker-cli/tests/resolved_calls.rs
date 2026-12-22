@@ -1171,6 +1171,23 @@ fn a_possibly_skipped_local_binding_does_not_hide_a_base_call() {
 }
 
 #[test]
+fn a_callable_that_is_a_closure_on_only_some_paths_blocks() {
+    for binding in [
+        "h <- 'hidden'; if (flag) h <- function() 'local'",
+        "h <- name; if (flag) h <- function() 'local'",
+    ] {
+        blocked_observation(
+            "partialclosure",
+            "run <- function() obligationdep::entry()\n",
+            "stopifnot(identical(partialclosure::run(), 'reached'))",
+            &format!(
+                "hidden <- function() 'reached'\nentry <- function(flag = FALSE, name = 'hidden') {{ {binding}; do.call(h, list()) }}\n"
+            ),
+        );
+    }
+}
+
+#[test]
 fn base_eval_with_unestablished_code_blocks_before_publication() {
     let work = tempfile::tempdir().unwrap();
     let source = work.path().join("baseevalroot");

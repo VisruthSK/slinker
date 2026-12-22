@@ -1,18 +1,18 @@
 use super::{
-    Declarations, IfRegion, LexicalScopes, LiveUse, OakParseContext, Translation, assignment_of,
-    ast_span, call_arguments, census, is_base_call, node_name, node_range, phase_for_scope,
-    sole_positional_argument, static_arg_of, text_offset,
+    Declarations, IfRegion, OakParseContext, Translation, ast_span, call_arguments, call_spanning,
+    is_base_call, node_name, node_range, phase_for_scope, sole_positional_argument, static_arg_of,
+    text_offset,
 };
 use crate::package::Atom;
 use crate::syntax::facts::{
-    ActiveBindingDef, CallArgument, CallSite, CalleeKind, LexicalBindingId, NamespaceInfoRead,
-    NamespaceInfoReceiver, NamespaceUse, NamespaceUseKind, PackageRef, StaticArg,
-    StaticEnvironment,
+    ActiveBindingDef, CallArgument, CallSite, CalleeKind, NamespaceInfoRead, NamespaceInfoReceiver,
+    NamespaceUse, NamespaceUseKind, PackageRef, StaticArg, StaticEnvironment,
 };
 use crate::syntax::source::{SourceId, Span};
-use air_r_syntax::{AnyRExpression, RBinaryExpression, RNamespaceExpression, RRoot};
+use air_r_syntax::{AnyRExpression, RBinaryExpression, RNamespaceExpression};
 use biome_rowan::{AstNode, AstSeparatedList};
-use oak_semantic::semantic_index::{NamespaceAccessKind, SemanticIndex};
+use oak_semantic::semantic_index::NamespaceAccessKind;
+use oak_semantic::value_origins::ValueOrigins;
 use std::collections::HashMap;
 
 const NAMESPACE_INFO: &str = ".__NAMESPACE__.";
@@ -109,7 +109,6 @@ fn namespace_info_receiver(receiver: &AnyRExpression) -> NamespaceInfoReceiver {
 
 pub(super) fn namespace_access_facts(
     translation: Translation<'_>,
-    live_uses: &[LiveUse],
     live_calls: &mut Vec<CallSite>,
 ) -> Result<Vec<PackageRef>, String> {
     let Translation {
@@ -119,6 +118,7 @@ pub(super) fn namespace_access_facts(
         declarations,
         function_calls,
         root,
+        values,
         ..
     } = translation;
     let calls = function_calls
@@ -165,7 +165,7 @@ pub(super) fn namespace_access_facts(
             let raw = &call.node;
             let scope = call.scope;
             let Some((lexical_scope, arguments)) =
-                call_arguments(source, root, index, live_uses, scopes, raw)
+                call_arguments(source, values, index, scopes, raw)
             else {
                 continue;
             };
@@ -192,9 +192,8 @@ pub(super) fn collect_active_bindings(
     source: SourceId,
     context: &OakParseContext,
     calls: &[CallSite],
-    index: &SemanticIndex,
-    scopes: &LexicalScopes,
-    aliases: &NamespaceAliases,
+    values: &ValueOrigins<'_>,
+    expressions: &[AnyRExpression],
     if_regions: &[IfRegion],
 ) -> Vec<ActiveBindingDef> {
     let mut bindings = Vec::new();
@@ -213,7 +212,7 @@ pub(super) fn collect_active_bindings(
         let Some(target_argument) = call.arguments.get(2) else {
             continue;
         };
-        let target = environment_target(context, index, scopes, calls, target_argument, aliases);
+        let target = environment_target(context, calls, values, expressions, target_argument);
         let Some(target) = target else {
             continue;
         };
@@ -236,27 +235,23 @@ pub(super) fn collect_active_bindings(
 
 fn environment_target(
     context: &OakParseContext,
-    index: &SemanticIndex,
-    scopes: &LexicalScopes,
     calls: &[CallSite],
+    values: &ValueOrigins<'_>,
+    expressions: &[AnyRExpression],
     argument: &CallArgument,
-    aliases: &NamespaceAliases,
 ) -> Option<StaticEnvironment> {
-    let producer = match &argument.binding {
-        Some(binding) => {
-            let [(_, producer)] = aliases.get(binding)?.as_slice() else {
-                return None;
-            };
-            if scopes.definition_count(index, binding) != 1 {
-                return None;
-            }
-            calls.iter().find(|call| call.id() == *producer)
-        }
-        None => calls
-            .iter()
-            .find(|call| argument.span.as_ref() == Some(&call.span)),
-    }?;
-    static_environment(context, producer)
+    let range = argument.span.as_ref()?.range();
+    let expression = expressions
+        .iter()
+        .find(|expression| node_range(*expression) == range)?;
+    let origins = values.of(expression);
+    let [producer] = origins.expressions.as_slice() else {
+        return None;
+    };
+    if !origins.is_complete {
+        return None;
+    }
+    static_environment(context, call_spanning(calls, node_range(producer))?)
 }
 
 fn static_environment(context: &OakParseContext, call: &CallSite) -> Option<StaticEnvironment> {
@@ -294,101 +289,37 @@ fn formal_argument<'a>(
     call.arguments.get(matched.argument(target)?)
 }
 
-pub(super) type NamespaceAliases =
-    HashMap<LexicalBindingId, Vec<(StaticEnvironment, crate::syntax::CallId)>>;
-
-pub(super) fn collect_namespace_aliases(
-    root: &RRoot,
-    index: &SemanticIndex,
-    scopes: &LexicalScopes,
-    calls: &[CallSite],
-) -> NamespaceAliases {
-    let mut aliases = NamespaceAliases::new();
-    loop {
-        let mut changed = false;
-        for scope in index.scope_ids() {
-            for (_, definition) in index.definitions(scope).iter() {
-                let Some(assignment) = assignment_of(root, definition.kind()) else {
-                    continue;
-                };
-                let value = namespace_alias_value(assignment.value);
-                let producers = match &value {
-                    AnyRExpression::RIdentifier(identifier) => census::identifier_name(identifier)
-                        .and_then(|name| scopes.binding(index, &name, scope))
-                        .and_then(|binding| aliases.get(&binding).cloned())
-                        .unwrap_or_default(),
-                    _ => calls
-                        .iter()
-                        .find(|call| call.span.range() == node_range(&value))
-                        .and_then(|call| {
-                            static_environment_candidate(call)
-                                .map(|target| vec![(target, call.id())])
-                        })
-                        .unwrap_or_default(),
-                };
-                let name = index.symbols(scope).symbol(definition.symbol()).name();
-                if let Some(binding) = scopes.binding(index, name, scope) {
-                    let targets = aliases.entry(binding).or_default();
-                    for producer in producers {
-                        if !targets.contains(&producer) {
-                            targets.push(producer);
-                            changed = true;
-                        }
-                    }
-                }
-            }
-        }
-        if !changed {
-            break;
-        }
-    }
-    aliases
-}
-
 pub(super) fn collect_namespace_uses(
     source: SourceId,
     expressions: &[AnyRExpression],
-    index: &SemanticIndex,
-    scopes: &LexicalScopes,
+    values: &ValueOrigins<'_>,
     calls: &[CallSite],
     declarations: &Declarations,
-    aliases: &NamespaceAliases,
 ) -> Vec<NamespaceUse> {
     let mut uses = Vec::new();
+    if !calls
+        .iter()
+        .any(|call| static_environment_candidate(call).is_some())
+    {
+        return uses;
+    }
+    let produced_by = |expression: &AnyRExpression| {
+        let call = call_spanning(calls, node_range(expression))?;
+        Some((static_environment_candidate(call)?, call.id()))
+    };
     for expression in expressions {
         let span = ast_span(&source, expression);
         if declarations.is_inert(span.start) {
             continue;
         }
-        if let Some(AnyRExpression::RBinaryExpression(assignment)) =
-            expression.syntax().parent().and_then(AnyRExpression::cast)
-            && assignment
-                .operator()
-                .ok()
-                .is_some_and(|operator| matches!(operator.text_trimmed(), "<-" | "="))
-            && assignment
-                .left()
-                .ok()
-                .is_some_and(|left| left.syntax() == expression.syntax())
-        {
-            continue;
-        }
-        let producers = match &expression {
-            AnyRExpression::RIdentifier(identifier) => {
-                let (scope, _) = scopes.at(index, span.start);
-                census::identifier_name(identifier)
-                    .and_then(|name| scopes.binding(index, &name, scope))
-                    .and_then(|binding| aliases.get(&binding))
-                    .cloned()
-                    .unwrap_or_default()
-            }
-            AnyRExpression::RCall(_) => calls
+        let producers = match expression {
+            AnyRExpression::RIdentifier(_) => values
+                .of(expression)
+                .expressions
                 .iter()
-                .find(|call| call.span == span)
-                .and_then(|call| {
-                    static_environment_candidate(call).map(|target| vec![(target, call.id())])
-                })
-                .unwrap_or_default(),
+                .filter_map(produced_by)
+                .collect::<Vec<_>>(),
+            AnyRExpression::RCall(_) => produced_by(expression).into_iter().collect(),
             _ => Vec::new(),
         };
         for (target, producer) in producers {
@@ -463,29 +394,6 @@ pub(super) fn collect_namespace_uses(
         }
     }
     uses
-}
-
-fn namespace_alias_value(mut value: AnyRExpression) -> AnyRExpression {
-    loop {
-        let next = match &value {
-            AnyRExpression::RParenthesizedExpression(parentheses) => parentheses.body().ok(),
-            AnyRExpression::RBinaryExpression(binary) => {
-                binary
-                    .operator()
-                    .ok()
-                    .and_then(|token| match token.text_trimmed() {
-                        "<-" | "<<-" | "=" => binary.right().ok(),
-                        "->" | "->>" => binary.left().ok(),
-                        _ => None,
-                    })
-            }
-            _ => None,
-        };
-        match next {
-            Some(next) => value = next,
-            None => return value,
-        }
-    }
 }
 
 fn static_environment_candidate(call: &CallSite) -> Option<StaticEnvironment> {

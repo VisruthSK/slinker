@@ -4,11 +4,11 @@ use crate::syntax::facts::StaticArg;
 use crate::syntax::source::TextRange;
 use air_r_syntax::{
     AnyRArgumentName, AnyRExpression, AnyRParameterName, AnyRValue, RBinaryExpression, RCall,
-    RIdentifier, RIfStatement, RLanguage, RRoot, RStatementList, RSyntaxKind,
+    RIdentifier, RIfStatement, RLanguage, RRoot, RStatementList,
 };
 use biome_rowan::{AstNode, AstNodeList, AstSeparatedList};
 use oak_core::syntax_ext::{AnyRStatementExt, RIdentifierExt};
-use oak_semantic::semantic_index::{CallKind, DefinitionKind, ScopeId, SemanticIndex, UseId};
+use oak_semantic::semantic_index::{CallKind, ScopeId, SemanticIndex, UseId};
 
 #[derive(Debug, Clone)]
 pub(super) struct IfRegion {
@@ -95,30 +95,6 @@ pub(super) fn is_replacement_target(call: &RCall) -> bool {
                     .operator()
                     .is_ok_and(|operator| matches!(operator.text_trimmed(), "<-" | "<<-"))
         })
-}
-
-pub(super) struct Assignment {
-    pub(super) value: AnyRExpression,
-    pub(super) value_first: bool,
-}
-
-pub(super) fn assignment_of(root: &RRoot, kind: &DefinitionKind) -> Option<Assignment> {
-    let (DefinitionKind::Assignment(pointer) | DefinitionKind::SuperAssignment(pointer)) = kind
-    else {
-        return None;
-    };
-    let binary = pointer.to_node(root.syntax());
-    let value_first = matches!(
-        binary.operator().ok()?.kind(),
-        RSyntaxKind::ASSIGN_RIGHT | RSyntaxKind::SUPER_ASSIGN_RIGHT
-    );
-    let value = if value_first {
-        binary.left()
-    } else {
-        binary.right()
-    }
-    .ok()?;
-    Some(Assignment { value, value_first })
 }
 
 pub(super) fn node_range(node: &impl AstNode<Language = RLanguage>) -> TextRange {
