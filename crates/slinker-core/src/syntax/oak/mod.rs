@@ -101,35 +101,6 @@ impl OakParser {
     }
 }
 
-fn data_mask_ranges(
-    context: &OakParseContext,
-    index: &SemanticIndex,
-    calls: &[FunctionCall],
-) -> Vec<std::ops::Range<usize>> {
-    calls
-        .iter()
-        .filter(|call| {
-            callee_name(index, call).is_some_and(|callee| {
-                matches!(callee, "with" | "within" | "subset" | "transform")
-                    && context.resolves_to_base(callee)
-            })
-        })
-        .filter_map(|call| call.node.arguments().ok())
-        .flat_map(|arguments| {
-            arguments
-                .items()
-                .iter()
-                .skip(1)
-                .filter_map(|argument| argument.ok()?.value())
-                .map(|value| {
-                    let range = value.syntax().text_trimmed_range();
-                    text_offset(range.start())..text_offset(range.end())
-                })
-                .collect::<Vec<_>>()
-        })
-        .collect()
-}
-
 fn used_parameters(index: &SemanticIndex) -> Vec<String> {
     let mut used = BTreeSet::new();
     for scope in index.scope_ids() {
@@ -321,15 +292,7 @@ fn translate_index(
         .collect::<CallsByUse<'_>>();
 
     let mut references = profile::scoped(Probe::ParseReferences, || {
-        name_references(
-            &source,
-            context,
-            &values,
-            index,
-            &function_calls,
-            &calls_by_use,
-            &live_uses,
-        )
+        name_references(&source, &values, index, &calls_by_use, &live_uses)
     });
     let calls_span = profile::span(Probe::ParseCalls);
     let mut live_calls = lexical_calls(&source, &values, index, &calls_by_use, &live_uses);
@@ -501,19 +464,17 @@ fn is_return_keyword(
 
 fn name_references(
     source: &SourceId,
-    context: &OakParseContext,
     values: &ValueOrigins<'_>,
     index: &SemanticIndex,
-    function_calls: &[FunctionCall],
     calls_by_use: &CallsByUse<'_>,
     live_uses: &[LiveUse],
 ) -> Vec<NameRef> {
-    let data_masks = data_mask_ranges(context, index, function_calls);
     live_uses
         .iter()
         .filter_map(|live_use| {
             let call = calls_by_use.get(&(live_use.scope, live_use.use_id));
-            let masked = data_masks.iter().any(|mask| mask.contains(&live_use.start));
+            let masked =
+                index.is_data_masked(index.uses(live_use.scope)[live_use.use_id].range().start());
             let kind = match live_use.callee_kind {
                 CalleeKind::DefinitelyLexical
                     if call.is_some()

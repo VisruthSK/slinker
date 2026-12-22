@@ -73,6 +73,7 @@ pub struct Effects {
     pub assign: Option<Vec<AssignBinding>>,
     /// The call never returns to its caller
     pub ends_path: bool,
+    pub data_mask: Option<DataMask>,
 }
 
 /// One name an assign call binds, with the syntax handles its consumers need.
@@ -132,6 +133,29 @@ pub struct EffectsHandlers {
     /// Whether a call never returns to its caller. This is not an effect that
     /// needs an ambiguity diagnostic, because ignoring it is always safe.
     pub ends_path: bool,
+    /// Whether the call evaluates arguments among the columns of a data argument.
+    pub data_mask: Option<DataMask>,
+}
+
+/// A function such as `with()` that looks names up in `data` first. Every other
+/// argument is masked: which names the data holds is only known at run time.
+#[derive(Debug, Clone, Copy)]
+pub struct DataMask {
+    pub formals: Formals,
+    pub data: &'static str,
+}
+
+impl DataMask {
+    pub(crate) fn masked(&self, call: &RCall) -> Vec<AnyRExpression> {
+        let Some(bound) = BoundArguments::new(call, self.formals) else {
+            return Vec::new();
+        };
+        bound
+            .arguments()
+            .filter(|(formal, _)| *formal != Some(self.data))
+            .filter_map(|(_, value)| value.cloned())
+            .collect()
+    }
 }
 
 impl EffectsHandlers {
@@ -141,6 +165,7 @@ impl EffectsHandlers {
         source: None,
         assign: None,
         ends_path: false,
+        data_mask: None,
     };
 
     pub fn is_empty(&self) -> bool {
