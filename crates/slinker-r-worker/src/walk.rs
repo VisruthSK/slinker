@@ -28,12 +28,7 @@ pub(super) fn children(value: libr::SEXP) -> InspectionResult<Vec<(MemberStep, l
     }
     match harp::utils::r_typeof(value) {
         libr::CLOSXP => {
-            let body = harp::r::fn_body(value);
-            let body = if harp::utils::r_typeof(body) == libr::BCODESXP {
-                harp::utils::r_bytecode_expr(body)
-            } else {
-                body
-            };
+            let body = harp::utils::r_bytecode_expr(harp::r::fn_body(value));
             children.extend([
                 (MemberStep::Formals, harp::r::fn_formals(value)),
                 (MemberStep::Body, body),
