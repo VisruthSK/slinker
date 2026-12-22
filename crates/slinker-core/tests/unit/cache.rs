@@ -11,44 +11,65 @@ fn cache(directory: &std::path::Path) -> Cache {
     Cache::new(CacheLocation::Directory(directory.into()), "schema").unwrap()
 }
 
+fn key(name: &str) -> ArtifactKey {
+    ArtifactKey {
+        kind: ArtifactKind::Index,
+        package: None,
+        digest: Digest::of(name),
+    }
+}
+
 #[test]
 fn published_entries_survive_independent_invocations() {
     let directory = tempfile::tempdir().unwrap();
     for value in 0..12 {
-        cache(directory.path()).publish(&format!("entry-{value}"), &Entry { value });
+        cache(directory.path()).publish(&key(&format!("entry-{value}")), &Entry { value });
     }
     let cache = cache(directory.path());
     for value in 0..12 {
         assert_eq!(
-            cache.read::<Entry>(&format!("entry-{value}")),
+            cache.read::<Entry>(&key(&format!("entry-{value}"))),
             Some(Entry { value })
         );
     }
-    assert_eq!(cache.entries().len(), 12);
 }
 
 #[test]
-fn deletion_preserves_other_entries_after_reopening() {
+fn removing_a_package_deletes_every_kind_of_its_artifacts_and_nothing_else() {
+    const KINDS: [ArtifactKind; 5] = [
+        ArtifactKind::Index,
+        ArtifactKind::Binding,
+        ArtifactKind::Environment,
+        ArtifactKind::Normalization,
+        ArtifactKind::Dispatch,
+    ];
+    let artifact = |kind, package: Option<&str>| ArtifactKey {
+        kind,
+        package: package.map(PackageName::from),
+        digest: Digest::of("shared"),
+    };
     let directory = tempfile::tempdir().unwrap();
     {
         let cache = cache(directory.path());
-        for value in 0..4 {
-            cache.publish(&format!("entry-{value}"), &Entry { value });
+        for kind in KINDS {
+            for package in [Some("removed"), Some("removed2"), None] {
+                cache.publish(&artifact(kind, package), &Entry { value: 1 });
+            }
         }
     }
-    assert_eq!(
-        cache(directory.path())
-            .remove_where(|name| name == "entry-1")
-            .unwrap(),
-        1
-    );
+    let removed = cache(directory.path())
+        .remove_package(&PackageName::from("removed"))
+        .unwrap();
+    assert_eq!(removed, KINDS.len());
     let cache = cache(directory.path());
-    assert_eq!(cache.read::<Entry>("entry-1"), None);
-    for value in [0, 2, 3] {
-        assert_eq!(
-            cache.read::<Entry>(&format!("entry-{value}")),
-            Some(Entry { value })
-        );
+    for kind in KINDS {
+        assert_eq!(cache.read::<Entry>(&artifact(kind, Some("removed"))), None);
+        for package in [Some("removed2"), None] {
+            assert_eq!(
+                cache.read::<Entry>(&artifact(kind, package)),
+                Some(Entry { value: 1 })
+            );
+        }
     }
 }
 
@@ -59,19 +80,19 @@ fn concurrent_publication_keeps_one_complete_immutable_entry() {
     let writers = (0..8)
         .map(|value| {
             let cache = Arc::clone(&cache);
-            std::thread::spawn(move || cache.publish("entry", &Entry { value }))
+            std::thread::spawn(move || cache.publish(&key("entry"), &Entry { value }))
         })
         .collect::<Vec<_>>();
     for writer in writers {
         writer.join().unwrap();
     }
-    let winner = cache.read::<Entry>("entry").unwrap();
+    let winner = cache.read::<Entry>(&key("entry")).unwrap();
     assert!(winner.value < 8);
-    cache.publish("entry", &Entry { value: 99 });
-    assert_eq!(cache.read::<Entry>("entry"), Some(winner.clone()));
+    cache.publish(&key("entry"), &Entry { value: 99 });
+    assert_eq!(cache.read::<Entry>(&key("entry")), Some(winner.clone()));
     drop(cache);
     assert_eq!(
-        self::cache(directory.path()).read::<Entry>("entry"),
+        self::cache(directory.path()).read::<Entry>(&key("entry")),
         Some(winner)
     );
 }
@@ -80,14 +101,14 @@ fn concurrent_publication_keeps_one_complete_immutable_entry() {
 fn malformed_serialized_entry_is_a_miss_without_hiding_valid_entries() {
     let directory = tempfile::tempdir().unwrap();
     {
-        cache(directory.path()).publish("valid", &Entry { value: 42 });
+        cache(directory.path()).publish(&key("valid"), &Entry { value: 42 });
     }
     let database = Connection::open(directory.path().join("analysis/schema/cache.sqlite")).unwrap();
     database
         .execute(
-            "INSERT INTO entries(name,bytes,digest) VALUES (?1,?2,?3)",
+            "INSERT INTO artifacts(kind,package,key,bytes,digest) VALUES ('index','',?1,?2,?3)",
             (
-                "corrupt",
+                Digest::of("corrupt").as_str(),
                 b"{truncated".as_slice(),
                 Digest::of(b"{truncated").as_str(),
             ),
@@ -95,8 +116,11 @@ fn malformed_serialized_entry_is_a_miss_without_hiding_valid_entries() {
         .unwrap();
     drop(database);
     let cache = cache(directory.path());
-    assert_eq!(cache.read::<Entry>("corrupt"), None);
-    assert_eq!(cache.read::<Entry>("valid"), Some(Entry { value: 42 }));
+    assert_eq!(cache.read::<Entry>(&key("corrupt")), None);
+    assert_eq!(
+        cache.read::<Entry>(&key("valid")),
+        Some(Entry { value: 42 })
+    );
 }
 
 #[test]
@@ -109,31 +133,30 @@ fn damaged_database_is_a_disposable_cache_miss() {
     )
     .unwrap();
     let cache = cache(directory.path());
-    assert_eq!(cache.read::<Entry>("entry"), None);
-    cache.publish("entry", &Entry { value: 42 });
-    assert!(cache.entries().is_empty());
+    assert_eq!(cache.read::<Entry>(&key("entry")), None);
+    cache.publish(&key("entry"), &Entry { value: 42 });
+    assert_eq!(cache.read::<Entry>(&key("entry")), None);
 }
 
 #[test]
 fn changed_bytes_that_still_decode_are_not_trusted() {
     let directory = tempfile::tempdir().unwrap();
     {
-        cache(directory.path()).publish("entry", &Entry { value: 42 });
+        cache(directory.path()).publish(&key("entry"), &Entry { value: 42 });
     }
     let database = Connection::open(directory.path().join("analysis/schema/cache.sqlite")).unwrap();
     let changed = serde_json::to_vec(&Entry { value: 43 }).unwrap();
     database
-        .execute("UPDATE entries SET bytes=?1 WHERE name='entry'", [changed])
+        .execute("UPDATE artifacts SET bytes=?1", [changed])
         .unwrap();
     drop(database);
-    assert_eq!(cache(directory.path()).read::<Entry>("entry"), None);
+    assert_eq!(cache(directory.path()).read::<Entry>(&key("entry")), None);
 }
 
 #[test]
 fn disabled_cache_never_retains_entries() {
     let cache = Cache::new(CacheLocation::Disabled, "schema").unwrap();
-    cache.publish("entry", &Entry { value: 42 });
-    assert_eq!(cache.read::<Entry>("entry"), None);
-    assert_eq!(cache.remove_where(|_| true).unwrap(), 0);
-    assert!(cache.entries().is_empty());
+    cache.publish(&key("entry"), &Entry { value: 42 });
+    assert_eq!(cache.read::<Entry>(&key("entry")), None);
+    assert_eq!(cache.remove_package(&PackageName::from("any")).unwrap(), 0);
 }

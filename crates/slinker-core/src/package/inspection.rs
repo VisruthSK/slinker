@@ -104,7 +104,7 @@ impl Lanes {
         self.lanes.len()
     }
 
-    pub(super) fn try_lane(&self, index: usize) -> Option<LaneGuard<'_>> {
+    fn try_lane(&self, index: usize) -> Option<LaneGuard<'_>> {
         let lane = &self.lanes[index % self.lanes.len()];
         lane.client.try_lock().ok().map(|guard| LaneGuard {
             guard,
@@ -113,17 +113,29 @@ impl Lanes {
         })
     }
 
-    pub(super) fn try_any(&self, start: usize) -> Option<LaneGuard<'_>> {
-        (0..self.lanes.len()).find_map(|offset| self.try_lane(start + offset))
+    pub(super) fn idle(&self, preferred: usize) -> Option<LaneGuard<'_>> {
+        let mut unstarted = None;
+        for offset in 0..self.lanes.len() {
+            let Some(lane) = self.try_lane(preferred.wrapping_add(offset)) else {
+                continue;
+            };
+            if lane.guard.is_some() {
+                return Some(lane);
+            }
+            unstarted.get_or_insert(lane);
+        }
+        unstarted
     }
 
-    pub(super) fn lane(&self, index: usize) -> LaneGuard<'_> {
-        let lane = &self.lanes[index % self.lanes.len()];
-        LaneGuard {
-            guard: lane.client.lock().expect("lane lock"),
-            lanes: self,
-            id: lane.id,
-        }
+    pub(super) fn acquire(&self, preferred: usize) -> LaneGuard<'_> {
+        self.idle(preferred).unwrap_or_else(|| {
+            let lane = &self.lanes[preferred % self.lanes.len()];
+            LaneGuard {
+                guard: lane.client.lock().expect("lane lock"),
+                lanes: self,
+                id: lane.id,
+            }
+        })
     }
 }
 
@@ -191,7 +203,7 @@ impl<Q: Eq + Hash + Clone, V: Clone> Batcher<Q, V> {
             if let Some(outcome) = slot.peek() {
                 return outcome;
             }
-            let guard = lanes.try_any(start);
+            let guard = lanes.idle(start);
             match guard {
                 Some(guard) => self.serve(guard, execute),
                 None => slot.wait_briefly(),
@@ -200,7 +212,7 @@ impl<Q: Eq + Hash + Clone, V: Clone> Batcher<Q, V> {
     }
 
     pub(super) fn lead(&self, lanes: &Lanes, execute: Execute<'_, Q, V>) {
-        let guard = lanes.try_any(0);
+        let guard = lanes.idle(0);
         if let Some(guard) = guard {
             self.serve(guard, execute);
         }
