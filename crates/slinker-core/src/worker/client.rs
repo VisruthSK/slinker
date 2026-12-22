@@ -731,17 +731,12 @@ fn target_resource_directories(
         path: r_home.join("bin").join("R"),
         source: std::io::Error::from(std::io::ErrorKind::NotFound),
     })?;
-    let expression = format!(
-        "cat(Sys.getenv(c({})), sep = '\\n')",
-        NAMES.map(|name| format!("'{name}'")).join(", ")
+    let script = format!(
+        "printf '%s\\n' {}",
+        NAMES.map(|name| format!("\"${name}\"")).join(" ")
     );
     let output = Command::new(&executable)
-        .args(["--slave", "--no-save", "--no-restore", "-e", &expression])
-        .env_remove("R_ENVIRON_USER")
-        .env_remove("R_PROFILE_USER")
-        .env_remove("R_LIBS")
-        .env_remove("R_LIBS_USER")
-        .env_remove("R_LIBS_SITE")
+        .args(["CMD", "sh", "-c", &script])
         .stdin(Stdio::null())
         .output()
         .map_err(|source| Error::Io {

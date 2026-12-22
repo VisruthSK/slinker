@@ -101,6 +101,7 @@ impl SourcePackageSnapshot {
             .arg("--args")
             .arg(&archive)
             .arg(&destination)
+            .env("R_DEFAULT_PACKAGES", "NULL")
             .env_remove("R_HOME")
             .output()?;
         if !extract.status.success() {

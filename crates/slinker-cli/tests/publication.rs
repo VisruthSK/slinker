@@ -1,5 +1,6 @@
 mod common;
 
+use common::tree;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -42,29 +43,6 @@ fn modified(path: &Path) -> SystemTime {
     fs::metadata(path)
         .and_then(|metadata| metadata.modified())
         .expect("modification time")
-}
-
-fn tree(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
-    let mut files = Vec::new();
-    let mut pending = vec![root.to_path_buf()];
-    while let Some(directory) = pending.pop() {
-        for entry in fs::read_dir(&directory).expect("list").flatten() {
-            if entry.path().is_dir() {
-                pending.push(entry.path());
-            } else {
-                files.push((
-                    entry
-                        .path()
-                        .strip_prefix(root)
-                        .expect("relative")
-                        .to_path_buf(),
-                    fs::read(entry.path()).expect("read"),
-                ));
-            }
-        }
-    }
-    files.sort();
-    files
 }
 
 #[test]

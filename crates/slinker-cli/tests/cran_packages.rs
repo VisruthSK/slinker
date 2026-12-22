@@ -326,10 +326,14 @@ impl LinkedSuite<'_> {
                   setdiff(unique(c(packages, unlist(found))), base)
                 }}
                 installed <- function(library) rownames(installed.packages(library, noCache = TRUE))
+                available <- installed.packages(.libPaths(), noCache = TRUE)[, "LibPath"]
                 provide <- function(library, required, optional = character()) {{
                   dir.create(library, recursive = TRUE, showWarnings = FALSE)
                   .libPaths(c(library, .libPaths()))
-                  missing <- setdiff(union(required, optional), installed(library))
+                  wanted <- setdiff(union(required, optional), installed(library))
+                  present <- intersect(wanted, names(available))
+                  file.copy(file.path(available[present], present), library, recursive = TRUE)
+                  missing <- setdiff(wanted, installed(library))
                   if (length(missing)) install.packages(missing, lib = library, dependencies = FALSE)
                   absent <- setdiff(required, installed(library))
                   if (length(absent)) stop("could not install: ", toString(absent))
