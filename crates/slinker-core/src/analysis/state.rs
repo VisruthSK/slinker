@@ -105,6 +105,7 @@ pub(crate) struct AnalyzerState<P: PackageProvider> {
     pub(super) dependencies: Guarded<HashMap<NodeId, HashSet<NodeId>>>,
     pub(super) external_bindings:
         Guarded<BTreeMap<(PackageId, BindingName), ExternalBindingAccess>>,
+    pub(super) external_caller_observers: Guarded<HashMap<CallableId, bool>>,
     pub(super) provenance: bool,
     pub(super) root: PackageId,
     pub(super) declared_dependencies: Guarded<HashMap<PackageId, Arc<DeclaredDependencies>>>,
@@ -158,6 +159,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
             dynamic_names: Guarded::default(),
             dependencies: Guarded::default(),
             external_bindings: Guarded::default(),
+            external_caller_observers: Guarded::default(),
             provenance: options.provenance,
             root,
             declared_dependencies: Guarded::default(),

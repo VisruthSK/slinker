@@ -7,6 +7,7 @@ use super::dynamic_names::{CreatedName, CreatorOperation, NameCreator};
 use super::reflection::ProcessObservation;
 use super::relocation::{NamespaceCall, PendingRelocation, SyntaxObservation};
 use super::resolution::{BindingTarget, OpenReason, ReferenceUse, Resolution};
+use super::s3::CallableId;
 use super::state::{AnalyzerState, Caller, NativeCallbackContext, ParsedSite};
 use crate::Result;
 use crate::analysis::{EdgeKind, Need, NodeId, RejectCode};
@@ -809,12 +810,39 @@ impl<P: PackageProvider> AnalyzerState<P> {
         if self.is_root(site.package) || self.packages.is_platform(external) {
             return Ok(());
         }
+        if self.external_may_observe_caller(external, binding)? {
+            self.diagnostic(site.node, site.package, Some(site.binding), RejectCode::DynamicLookup,
+                format!("External `{}::{binding}` may observe its caller frame, whose Linked bindings are not preserved by this call contract", self.packages.name(external)), Some(call.span.clone()));
+        }
+        Ok(())
+    }
+
+    fn external_may_observe_caller(&self, external: PackageId, binding: &str) -> Result<bool> {
+        let callable = CallableId {
+            package: external,
+            binding: binding.into(),
+        };
+        if let Some(may_observe) = self.external_caller_observers.lock().get(&callable) {
+            return Ok(*may_observe);
+        }
+        let may_observe = self.external_source_may_observe_caller(external, binding)?;
+        self.external_caller_observers
+            .lock()
+            .insert(callable, may_observe);
+        Ok(may_observe)
+    }
+
+    fn external_source_may_observe_caller(
+        &self,
+        external: PackageId,
+        binding: &str,
+    ) -> Result<bool> {
         let image = self.packages.binding_image(external, binding)?;
         let Some(closure) = image
             .binding(binding)
             .and_then(|binding| binding.object.closure.as_ref())
         else {
-            return Ok(());
+            return Ok(false);
         };
         let mut sources = crate::syntax::Sources::default();
         let source = sources.add(
@@ -823,9 +851,9 @@ impl<P: PackageProvider> AnalyzerState<P> {
             closure.source.clone(),
         );
         let Ok(parsed) = crate::syntax::OakParser.parse_binding(source, &closure.source) else {
-            return Ok(());
+            return Ok(true);
         };
-        let observes_caller = parsed
+        Ok(parsed
             .expressions
             .iter()
             .flat_map(|expression| &expression.calls)
@@ -837,12 +865,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     && call
                         .qualified_package()
                         .is_none_or(|package| package == "base")
-            });
-        if observes_caller {
-            self.diagnostic(site.node, site.package, Some(site.binding), RejectCode::DynamicLookup,
-                format!("External `{}::{binding}` observes its caller frame, whose Linked bindings are not preserved by this call contract", self.packages.name(external)), Some(call.span.clone()));
-        }
-        Ok(())
+            }))
     }
 
     fn attachment_call(&self, from: NodeId, current: PackageId, call: &CallSite) -> Result<()> {
