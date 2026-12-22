@@ -4,7 +4,7 @@ use crate::syntax::facts::StaticArg;
 use crate::syntax::source::TextRange;
 use air_r_syntax::{
     AnyRArgumentName, AnyRExpression, AnyRParameterName, AnyRValue, RBinaryExpression, RCall,
-    RIdentifier, RIfStatement, RLanguage, RRoot, RStatementList,
+    RIdentifier, RIfStatement, RLanguage, RNamespaceExpression, RRoot, RStatementList,
 };
 use biome_rowan::{AstNode, AstNodeList, AstSeparatedList};
 use oak_core::syntax_ext::AnyRStatementExt;
@@ -31,6 +31,19 @@ pub(super) fn expressions(root: &RRoot) -> Result<Vec<AnyRExpression>, String> {
         .any(|name| identifier_name(&name).is_none())
     {
         return Err("identifier has no established literal name".into());
+    }
+    let is_unreadable = |access: &RNamespaceExpression| {
+        [access.left(), access.right()]
+            .into_iter()
+            .any(|name| name.ok().and_then(|name| node_name(&name)).is_none())
+    };
+    if root
+        .syntax()
+        .descendants()
+        .filter_map(RNamespaceExpression::cast)
+        .any(|access| is_unreadable(&access))
+    {
+        return Err("namespace access has no established literal name".into());
     }
     Ok(expressions)
 }
