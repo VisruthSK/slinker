@@ -16,6 +16,7 @@ pub(super) enum ResolvedCallee {
 }
 
 pub(super) struct ResolvedCall {
+    pub(super) source: crate::syntax::SourceId,
     callee: ResolvedCallee,
     call: CallSite,
 }
@@ -57,12 +58,13 @@ impl ResolvedCall {
 impl<P: PackageProvider> AnalyzerState<P> {
     pub(super) fn resolved_call(
         &self,
+        source: crate::syntax::SourceId,
         current: PackageId,
         image: &PackageImage,
         environment: &EnvironmentLabel,
         call: &CallSite,
     ) -> Result<Arc<ResolvedCall>> {
-        if let Some(known) = self.calls.lock().get(&call.id()).cloned() {
+        if let Some(known) = self.calls.lock().get(&(source, call.id())).cloned() {
             return Ok(known);
         }
         let resolved = if call.callee_kind == CalleeKind::DefinitelyLexical
@@ -121,12 +123,16 @@ impl<P: PackageProvider> AnalyzerState<P> {
             }
         };
         Ok(Arc::clone(
-            self.calls.lock().entry(call.id()).or_insert_with(|| {
-                Arc::new(ResolvedCall {
-                    callee: resolved,
-                    call: call.clone(),
-                })
-            }),
+            self.calls
+                .lock()
+                .entry((source, call.id()))
+                .or_insert_with(|| {
+                    Arc::new(ResolvedCall {
+                        source,
+                        callee: resolved,
+                        call: call.clone(),
+                    })
+                }),
         ))
     }
 }

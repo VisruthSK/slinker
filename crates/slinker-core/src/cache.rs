@@ -20,6 +20,7 @@ pub enum ArtifactKind {
     Index,
     Binding,
     Environment,
+    Parsed,
     Normalization,
     Dispatch,
 }
@@ -30,6 +31,7 @@ impl ArtifactKind {
             Self::Index => "index",
             Self::Binding => "binding",
             Self::Environment => "environment",
+            Self::Parsed => "parsed",
             Self::Normalization => "normalization",
             Self::Dispatch => "dispatch",
         }
@@ -59,6 +61,10 @@ pub struct Cache {
 }
 
 impl Cache {
+    pub(crate) fn enabled(&self) -> bool {
+        self.database.is_some()
+    }
+
     pub fn new(location: CacheLocation, schema: &str) -> Result<Self> {
         let (root, explicit) = match location {
             CacheLocation::Disabled => return Ok(Self { database: None }),
@@ -149,7 +155,10 @@ impl Cache {
             return;
         };
         if let Ok(mut statement) = database
-            .prepare_cached("INSERT OR IGNORE INTO artifacts(kind,package,key,bytes,digest) VALUES (?1,?2,?3,?4,?5)")
+            .prepare_cached(match key.kind {
+ArtifactKind::Parsed => "INSERT OR REPLACE INTO artifacts(kind,package,key,bytes,digest) VALUES (?1,?2,?3,?4,?5)",
+_ => "INSERT OR IGNORE INTO artifacts(kind,package,key,bytes,digest) VALUES (?1,?2,?3,?4,?5)"
+})
         {
             let (kind, package, key) = key.columns();
             let _ = statement.execute((kind, package, key, bytes, digest.as_str()));

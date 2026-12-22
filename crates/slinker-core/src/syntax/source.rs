@@ -27,13 +27,17 @@ impl Span {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct TextRange {
     pub start: usize,
     pub end: usize,
 }
 
 impl TextRange {
+    pub fn in_source(self, source: SourceId) -> Span {
+        Span::new(source, self.start, self.end)
+    }
+
     pub fn new(start: usize, end: usize) -> Self {
         Self { start, end }
     }

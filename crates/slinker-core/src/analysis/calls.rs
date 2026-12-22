@@ -22,6 +22,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
     fn namespace_info_query(
         &self,
         caller @ Caller {
+            source: _,
             node: from,
             package: current,
             binding,
@@ -46,7 +47,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                         Some(binding),
                         RejectCode::UnsupportedRootTransformation,
                         format!("{}() reads the installed path, which the synthetic `{name}` namespace does not have", call.callee),
-                        Some(call.span.clone()),
+                        Some(call.span.in_source(caller.source)),
                     );
                 }
             }
@@ -59,7 +60,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     "{}() reads namespace metadata of a dynamic namespace",
                     call.callee
                 ),
-                Some(call.span.clone()),
+                Some(call.span.in_source(caller.source)),
             ),
         }
         Ok(())
@@ -68,6 +69,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
     fn namespace_argument(
         &self,
         caller @ Caller {
+            source: _,
             node: from,
             package: current,
             ..
@@ -94,11 +96,11 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 && !matches!(matched_static_arg(call, formals, selector), Some(StaticArg::String(binding)) if !super::namespace_use::changed_root_binding(binding))
             {
                 self.diagnostic(from, current, Some(caller.binding), RejectCode::UnsupportedRootTransformation,
-                    "Root namespace binding observation can reach generated support or the replaced load hook", Some(call.span.clone()));
+                    "Root namespace binding observation can reach generated support or the replaced load hook", Some(call.span.in_source(caller.source)));
                 return Ok(());
             }
         }
-        match self.discovered_package(from, current, call, &name)? {
+        match self.discovered_package(caller.source, from, current, call, &name)? {
             Discovered::Linked(package) => {
                 let selector = match call.callee.as_str() {
                     "getExportedValue" => Some("name"),
@@ -115,7 +117,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                             None,
                             RejectCode::DynamicLookup,
                             format!("{}() has an unproven namespace binding name", call.callee),
-                            Some(call.span.clone()),
+                            Some(call.span.in_source(caller.source)),
                         );
                         return Ok(());
                     };
@@ -131,7 +133,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     };
                     let Some(binding) = binding else {
                         self.diagnostic(from, current, None, RejectCode::DynamicLookup,
-                            format!("{}() binding `{symbol}` is not established in the installed namespace", call.callee), Some(call.span.clone()));
+                            format!("{}() binding `{symbol}` is not established in the installed namespace", call.callee), Some(call.span.in_source(caller.source)));
                         return Ok(());
                     };
                     self.require_at(
@@ -139,11 +141,11 @@ impl<P: PackageProvider> AnalyzerState<P> {
                         Need::Binding { package, binding },
                         EdgeKind::Discovery,
                         "a namespace query or write reaches its literal binding",
-                        Some(call.span.clone()),
+                        Some(call.span.in_source(caller.source)),
                     );
                 }
-                let Some(source) = call.arg_span(index).cloned() else {
-                    self.unrewritable_package_call(from, current, call, &name);
+                let Some(source) = call.arg_span(index).map(|r| r.in_source(caller.source)) else {
+                    self.unrewritable_package_call(caller.source, from, current, call, &name);
                     return Ok(());
                 };
                 if package != current {
@@ -152,14 +154,16 @@ impl<P: PackageProvider> AnalyzerState<P> {
                         Need::Activation { package },
                         EdgeKind::Discovery,
                         format!("{}() names Linked `{name}`", call.callee),
-                        Some(call.span.clone()),
+                        Some(call.span.in_source(caller.source)),
                     );
                 }
                 self.relocations
                     .lock()
                     .push(PendingRelocation::NamespaceArgument { source, package });
             }
-            Discovered::Missing => self.missing_package_call(from, current, call, &name),
+            Discovered::Missing => {
+                self.missing_package_call(caller.source, from, current, call, &name);
+            }
             Discovered::Settled | Discovered::Optional => {}
         }
         Ok(())
@@ -168,6 +172,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
     fn installed_package_query(
         &self,
         caller @ Caller {
+            source: _,
             node: from,
             package: current,
             ..
@@ -184,9 +189,13 @@ impl<P: PackageProvider> AnalyzerState<P> {
             return Ok(());
         };
         let name = name.clone();
-        match self.discovered_package(from, current, call, &name)? {
-            Discovered::Linked(_) => self.unrewritable_package_call(from, current, call, &name),
-            Discovered::Missing => self.missing_package_call(from, current, call, &name),
+        match self.discovered_package(caller.source, from, current, call, &name)? {
+            Discovered::Linked(_) => {
+                self.unrewritable_package_call(caller.source, from, current, call, &name);
+            }
+            Discovered::Missing => {
+                self.missing_package_call(caller.source, from, current, call, &name);
+            }
             Discovered::Settled | Discovered::Optional => {}
         }
         Ok(())
@@ -195,6 +204,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
     fn package_description(
         &self,
         caller @ Caller {
+            source: _,
             node: from,
             package: current,
             ..
@@ -210,23 +220,27 @@ impl<P: PackageProvider> AnalyzerState<P> {
             return Ok(());
         };
         let name = name.clone();
-        match self.discovered_package(from, current, call, &name)? {
-            Discovered::Linked(package) => match call.arg_span(index).cloned() {
-                Some(source)
-                    if only_package_argument(
-                        call,
-                        &formals,
-                        "pkg",
-                        &["fields", "drop", "encoding"],
-                    ) =>
-                {
-                    self.relocations
-                        .lock()
-                        .push(PendingRelocation::DescriptionArgument { source, package });
+        match self.discovered_package(caller.source, from, current, call, &name)? {
+            Discovered::Linked(package) => {
+                match call.arg_span(index).map(|r| r.in_source(caller.source)) {
+                    Some(source)
+                        if only_package_argument(
+                            call,
+                            &formals,
+                            "pkg",
+                            &["fields", "drop", "encoding"],
+                        ) =>
+                    {
+                        self.relocations
+                            .lock()
+                            .push(PendingRelocation::DescriptionArgument { source, package });
+                    }
+                    _ => self.unrewritable_package_call(caller.source, from, current, call, &name),
                 }
-                _ => self.unrewritable_package_call(from, current, call, &name),
-            },
-            Discovered::Missing => self.missing_package_call(from, current, call, &name),
+            }
+            Discovered::Missing => {
+                self.missing_package_call(caller.source, from, current, call, &name);
+            }
             Discovered::Settled | Discovered::Optional => {}
         }
         Ok(())
@@ -235,6 +249,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
     fn loaded_query(
         &self,
         caller @ Caller {
+            source: _,
             node: from,
             package: current,
             ..
@@ -250,6 +265,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
             .lock()
             .loaded_queries
             .push(super::reflection::LoadedQuery {
+                source: caller.source,
                 node: from,
                 owner: current,
                 name: name.into(),
@@ -276,13 +292,13 @@ impl<P: PackageProvider> AnalyzerState<P> {
             if !valid_arguments || !self.loaded_state_established(query.owner, &image, &query.name)
             {
                 self.diagnostic(query.node, query.owner, None, RejectCode::DynamicLookup,
-                    format!("loaded-state observation of Linked `{}` has no established original load boundary or argument contract", query.name), Some(query.call.span));
+                    format!("loaded-state observation of Linked `{}` has no established original load boundary or argument contract", query.name), Some(query.call.span.in_source(query.source)));
                 continue;
             }
             self.relocations
                 .lock()
                 .push(PendingRelocation::LoadedQuery {
-                    source: query.call.span,
+                    source: query.call.span.in_source(query.source),
                     package,
                 });
         }
@@ -313,12 +329,15 @@ impl<P: PackageProvider> AnalyzerState<P> {
         else {
             return Ok(None);
         };
-        let fact = self.resolved_call(current, image, lexical_environment, nested)?;
+        let fact =
+            self.resolved_call(parsed.source, current, image, lexical_environment, nested)?;
         if fact.base()
             && fact.name().is_some_and(|name| name == "loadedNamespaces")
             && nested.arg_count() == 0
         {
-            self.reflection.lock().check_registry_use(set.clone());
+            self.reflection
+                .lock()
+                .check_registry_use(set.in_source(parsed.source));
             Ok(Some(name.as_str().to_owned()))
         } else {
             Ok(None)
@@ -328,6 +347,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
     fn rlang_call(
         &self,
         caller @ Caller {
+            source: _,
             node: from,
             package: current,
             ..
@@ -363,13 +383,13 @@ impl<P: PackageProvider> AnalyzerState<P> {
             return Ok(());
         };
         if !only_package_argument(call, formals, target, rewritable) {
-            self.unrewritable_package_call(from, current, call, &name);
+            self.unrewritable_package_call(caller.source, from, current, call, &name);
             return Ok(());
         }
         self.relocations
             .lock()
             .push(PendingRelocation::InstalledQuery {
-                source: call.span.clone(),
+                source: call.span.in_source(caller.source),
                 package,
                 check: call.callee == "check_installed",
             });
@@ -392,6 +412,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
     fn utils_call(
         &self,
         caller @ Caller {
+            source: _,
             node: from,
             package: current,
             ..
@@ -399,7 +420,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
         call: &CallSite,
     ) -> Result<()> {
         match call.callee.as_str() {
-            "packageVersion" => self.identity_query(from, current, call, true),
+            "packageVersion" => self.identity_query(caller.source, from, current, call, true),
             "packageDescription" => self.package_description(caller, call),
             "getFromNamespace" => {
                 self.namespace_argument(caller, call, &["x", "ns", "pos", "envir"], "ns")
@@ -407,6 +428,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
             "assignInNamespace" => {
                 self.reflection.lock().observe_namespace_mutation(
                     super::reflection::NamespaceMutation {
+                        source: caller.source,
                         node: from,
                         package: current,
                         binding: caller.binding.into(),
@@ -433,6 +455,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
         target: &str,
     ) -> Result<()> {
         let ParsedSite {
+            source: _,
             node: from,
             package: current,
             image,
@@ -450,7 +473,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 && self
                     .calls
                     .lock()
-                    .get(&usage.producer)
+                    .get(&(site.source, usage.producer.clone()))
                     .is_some_and(|producer| producer.base())
             {
                 return Ok(());
@@ -480,7 +503,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     image,
                     lexical_environment,
                     &name,
-                    &call.span,
+                    &call.span.in_source(site.source),
                 )
             }
             (Some(StaticArg::Symbol(_)), Some(names)) if !computed_environment => {
@@ -491,7 +514,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                         image,
                         lexical_environment,
                         &name,
-                        &call.span,
+                        &call.span.in_source(site.source),
                     )?;
                 }
                 Ok(())
@@ -515,7 +538,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                         "{}() looks up a name that is not a static string in the calling scope",
                         call.callee
                     ),
-                    Some(call.span.clone()),
+                    Some(call.span.in_source(site.source)),
                 );
                 Ok(())
             }
@@ -594,7 +617,13 @@ impl<P: PackageProvider> AnalyzerState<P> {
         parsed: &ParsedRFile,
         call: &CallSite,
     ) -> Result<()> {
-        let fact = self.resolved_call(site.package, site.image, site.lexical_environment, call)?;
+        let fact = self.resolved_call(
+            site.source,
+            site.package,
+            site.image,
+            site.lexical_environment,
+            call,
+        )?;
         let mut canonical = call.clone();
         if let Some(name) = fact.name() {
             canonical.callee = name.as_str().into();
@@ -602,6 +631,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
         let call = &canonical;
         let caller = site.caller();
         let ParsedSite {
+            source: _,
             node: from,
             package: current,
             image,
@@ -614,7 +644,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
         ) && Self::is_slinker_semantic_callee(&call.callee)
         {
             self.diagnostic(from, current, Some(binding), RejectCode::SemanticAmbiguity,
-                format!("conditionally local callee `{}` can fall through to base; linker-specific effects are path-dependent", call.callee), Some(call.span.clone()));
+                format!("conditionally local callee `{}` can fall through to base; linker-specific effects are path-dependent", call.callee), Some(call.span.in_source(site.source)));
         }
         if !fact.base() {
             if let super::call::ResolvedCallee::Established {
@@ -632,7 +662,13 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     "rlang" => self.rlang_call(caller, call)?,
                     _ => {}
                 }
-            } else if self.is_search_path_data_call(current, image, lexical_environment, call)? {
+            } else if self.is_search_path_data_call(
+                site.source,
+                current,
+                image,
+                lexical_environment,
+                call,
+            )? {
                 self.data_call(caller, call)?;
             }
             return Ok(());
@@ -652,6 +688,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
         ) {
             self.reflection.lock().observe_namespace_mutation(
                 super::reflection::NamespaceMutation {
+                    source: site.source,
                     node: from,
                     package: current,
                     binding: binding.into(),
@@ -687,7 +724,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     package: current,
                     binding: binding.into(),
                     operation: call.callee.as_str().into(),
-                    span: call.span.clone(),
+                    span: call.span.in_source(site.source),
                 });
         }
         if let Some((formals, target)) = reflective_name_formals(&call.callee) {
@@ -697,20 +734,20 @@ impl<P: PackageProvider> AnalyzerState<P> {
             "eval" => self.diagnostic(
                 from, current, Some(binding), RejectCode::SemanticAmbiguity,
                 "eval() executable code and environment are not established by the target frontend",
-                Some(call.span.clone()),
+                Some(call.span.in_source(site.source)),
             ),
             "evalq" if call.arg_count() != 1 || matched_arg_index(call, &["expr", "envir", "enclos"], "expr") != Some(0) => self.diagnostic(
                 from, current, Some(binding), RejectCode::SemanticAmbiguity,
                 "evalq() with an unproven evaluation environment is unsupported",
-                Some(call.span.clone()),
+                Some(call.span.in_source(site.source)),
             ),
             "environment<-" | "parent.env<-" | "list2env" | "reg.finalizer" | "registerNamespace" | "unregisterNamespace" => self.diagnostic(
                 from, current, Some(binding), RejectCode::EnvironmentMutation,
                 "runtime closure or environment construction is not established by the static profile",
-                Some(call.span.clone()),
+                Some(call.span.in_source(site.source)),
             ),
             "library" | "require" => {
-                self.attachment_call(from, current, call)?;
+                self.attachment_call(site.source, from, current, call)?;
             }
             "requireNamespace" => {
                 self.namespace_operation(caller, parsed, call, NamespaceCall::Require)?;
@@ -752,7 +789,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 self.namespace_argument(caller, call, &["ns"], "ns")?;
             }
             "loadedNamespaces" => self.reflection.lock().observe_registry(ProcessObservation {
-                node: from, package: current, binding: binding.into(), operation: call.callee.as_str().into(), span: call.span.clone(),
+                node: from, package: current, binding: binding.into(), operation: call.callee.as_str().into(), span: call.span.in_source(site.source),
             }),
             "isNamespaceLoaded" => {
                 let name = match matched_static_arg(call, &["name"], "name") {
@@ -777,7 +814,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
             "library.dynam" => {
                 self.installed_package_query(caller, call, &["chname", "package"], "package")?;
             }
-            "find.package" => self.identity_query(from, current, call, false)?,
+            "find.package" => self.identity_query(site.source, from, current, call, false)?,
             "UseMethod" | "NextMethod" => {
                 self.s3_dispatch(site, parsed, None, call)?;
             }
@@ -785,13 +822,13 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 self.native_call(site, parsed, call)?;
             }
             "getNativeSymbolInfo" if !self.is_root(current) => {
-                self.linked_native_symbol_query(from, current, image, binding, call);
+                self.linked_native_symbol_query(site.source, from, current, image, binding, call);
             }
             "deparse" | "substitute" | "match.call" => {
                 self.relocations.lock().observe(SyntaxObservation {
                     node: from,
                     package: current,
-                    span: call.span.clone(),
+                    span: call.span.in_source(site.source),
                     callee: BindingName::from(call.callee.as_str()),
                 });
             }
@@ -812,7 +849,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
         }
         if self.external_may_observe_caller(external, binding)? {
             self.diagnostic(site.node, site.package, Some(site.binding), RejectCode::DynamicLookup,
-                format!("External `{}::{binding}` may observe its caller frame, whose Linked bindings are not preserved by this call contract", self.packages.name(external)), Some(call.span.clone()));
+                format!("External `{}::{binding}` may observe its caller frame, whose Linked bindings are not preserved by this call contract", self.packages.name(external)), Some(call.span.in_source(site.source)));
         }
         Ok(())
     }
@@ -868,7 +905,13 @@ impl<P: PackageProvider> AnalyzerState<P> {
             }))
     }
 
-    fn attachment_call(&self, from: NodeId, current: PackageId, call: &CallSite) -> Result<()> {
+    fn attachment_call(
+        &self,
+        source_id: crate::syntax::SourceId,
+        from: NodeId,
+        current: PackageId,
+        call: &CallSite,
+    ) -> Result<()> {
         let package = static_package_arg(call);
         if let Some(name) = package
             && self.package_is_suggested_only(current, name)?
@@ -887,7 +930,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 }
                 None => "dynamic package attachment is outside the current contract".into(),
             },
-            Some(call.span.clone()),
+            Some(call.span.in_source(source_id)),
         );
         Ok(())
     }
@@ -899,6 +942,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
         call: &CallSite,
     ) -> Result<()> {
         let ParsedSite {
+            source: _,
             node: from,
             package: current,
             image,
@@ -919,7 +963,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     "reachable {} resolves its static native selector through `{component}`",
                     call.callee
                 ),
-                Some(call.span.clone()),
+                Some(call.span.in_source(site.source)),
             );
             self.process_native_routine_callbacks(NativeCallbackContext {
                 owner: from,
@@ -932,7 +976,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 call,
             })?;
             if !self.is_root(current) {
-                self.linked_native_selector(from, current, image, call, &component);
+                self.linked_native_selector(site.source, from, current, image, call, &component);
             }
         } else {
             self.diagnostic(
@@ -944,7 +988,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     "{} native selector cannot be resolved to one registered package DLL",
                     call.callee
                 ),
-                Some(call.span.clone()),
+                Some(call.span.in_source(site.source)),
             );
         }
         Ok(())
@@ -953,6 +997,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
     fn namespace_operation(
         &self,
         caller @ Caller {
+            source: _,
             node: from,
             package: current,
             binding,
@@ -976,7 +1021,11 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 else {
                     continue;
                 };
-                if let Some(fact) = self.calls.lock().get(consumer).cloned()
+                if let Some(fact) = self
+                    .calls
+                    .lock()
+                    .get(&(caller.source, consumer.clone()))
+                    .cloned()
                     && fact.base()
                     && fact.name().is_some_and(|name| name == "exists")
                     && matches!(
@@ -1005,7 +1054,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 Some(binding),
                 RejectCode::DynamicPackageDiscovery,
                 format!("{}() with an unproven namespace name", call.callee),
-                Some(call.span.clone()),
+                Some(call.span.in_source(caller.source)),
             );
             return Ok(());
         };
@@ -1015,6 +1064,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
     fn namespace_operation_named(
         &self,
         caller @ Caller {
+            source: _,
             node: from,
             package: current,
             ..
@@ -1023,12 +1073,16 @@ impl<P: PackageProvider> AnalyzerState<P> {
         operation: NamespaceCall,
         name: &str,
     ) -> Result<()> {
-        let target = match self.discovered_package(from, current, call, name)? {
+        let target = match self.discovered_package(caller.source, from, current, call, name)? {
             Discovered::Linked(target) => target,
             Discovered::Settled => return Ok(()),
             Discovered::Optional => {
                 if operation == NamespaceCall::Require {
-                    self.optional_availability_blocker(caller, name, &call.span);
+                    self.optional_availability_blocker(
+                        caller,
+                        name,
+                        &call.span.in_source(caller.source),
+                    );
                 }
                 return Ok(());
             }
@@ -1037,7 +1091,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     self.relocations
                         .lock()
                         .push(PendingRelocation::RequireNamespace {
-                            source: call.span.clone(),
+                            source: call.span.in_source(caller.source),
                             loaded: None,
                         });
                 } else {
@@ -1047,7 +1101,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                         name,
                         EdgeKind::Discovery,
                         format!("{} requires unavailable namespace {name}", call.callee),
-                        Some(call.span.clone()),
+                        Some(call.span.in_source(caller.source)),
                     );
                 }
                 return Ok(());
@@ -1064,7 +1118,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     "{}() on Linked `{name}` passes arguments that its private namespace cannot honor",
                     call.callee
                 ),
-                Some(call.span.clone()),
+                Some(call.span.in_source(caller.source)),
             );
             return Ok(());
         }
@@ -1074,11 +1128,11 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 Need::Activation { package: target },
                 EdgeKind::Discovery,
                 format!("{} names Linked `{name}`", call.callee),
-                Some(call.span.clone()),
+                Some(call.span.in_source(caller.source)),
             );
         }
         self.relocations.lock().push(PendingRelocation::namespace(
-            call.span.clone(),
+            call.span.in_source(caller.source),
             target,
             operation,
         ));
@@ -1087,7 +1141,8 @@ impl<P: PackageProvider> AnalyzerState<P> {
 
     fn declared_namespace_name(
         &self,
-        Caller {
+        caller @ Caller {
+            source: _,
             node: from,
             package: current,
             binding,
@@ -1096,7 +1151,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
         operation: NamespaceCall,
         name: &str,
     ) -> Result<()> {
-        let problem = match self.discovered_package(from, current, call, name)? {
+        let problem = match self.discovered_package(caller.source, from, current, call, name)? {
             Discovered::Settled => return Ok(()),
             Discovered::Optional if operation != NamespaceCall::Require => return Ok(()),
             Discovered::Missing if operation != NamespaceCall::Require => {
@@ -1106,7 +1161,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     name,
                     EdgeKind::Discovery,
                     format!("{} requires unavailable namespace {name}", call.callee),
-                    Some(call.span.clone()),
+                    Some(call.span.in_source(caller.source)),
                 );
                 return Ok(());
             }
@@ -1125,25 +1180,27 @@ impl<P: PackageProvider> AnalyzerState<P> {
             Some(binding),
             RejectCode::DynamicPackageDiscovery,
             problem,
-            Some(call.span.clone()),
+            Some(call.span.in_source(caller.source)),
         );
         Ok(())
     }
 
     pub(super) fn call_resolves_definitely_to_base(
         &self,
+        source_id: crate::syntax::SourceId,
         current: PackageId,
         image: &PackageImage,
         lexical_environment: &EnvironmentLabel,
         call: &CallSite,
     ) -> Result<bool> {
         Ok(self
-            .resolved_call(current, image, lexical_environment, call)?
+            .resolved_call(source_id, current, image, lexical_environment, call)?
             .base())
     }
 
     fn identity_query(
         &self,
+        source_id: crate::syntax::SourceId,
         from: NodeId,
         current: PackageId,
         call: &CallSite,
@@ -1156,12 +1213,12 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 None,
                 RejectCode::DynamicPackageDiscovery,
                 "dynamic package identity query",
-                Some(call.span.clone()),
+                Some(call.span.in_source(source_id)),
             );
             return Ok(());
         };
         let name = name.to_owned();
-        let target = match self.discovered_package(from, current, call, &name)? {
+        let target = match self.discovered_package(source_id, from, current, call, &name)? {
             Discovered::Linked(target) => target,
             Discovered::Settled | Discovered::Optional => return Ok(()),
             Discovered::Missing => {
@@ -1171,7 +1228,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     &name,
                     EdgeKind::Discovery,
                     format!("{} requires unavailable package {name}", call.callee),
-                    Some(call.span.clone()),
+                    Some(call.span.in_source(source_id)),
                 );
                 return Ok(());
             }
@@ -1183,7 +1240,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 None,
                 RejectCode::UnsupportedRootTransformation,
                 format!("find.package(\"{name}\") has no installed path once `{name}` is Linked"),
-                Some(call.span.clone()),
+                Some(call.span.in_source(source_id)),
             );
         } else if !only_package_argument(call, &["pkg", "lib.loc"], "pkg", &[]) {
             self.diagnostic(
@@ -1192,13 +1249,13 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 None,
                 RejectCode::UnsupportedRootTransformation,
                 format!("packageVersion() on Linked `{name}` passes a library location"),
-                Some(call.span.clone()),
+                Some(call.span.in_source(source_id)),
             );
         } else {
             self.relocations
                 .lock()
                 .push(PendingRelocation::PackageVersion {
-                    source: call.span.clone(),
+                    source: call.span.in_source(source_id),
                     version: self.packages.identity(target).version,
                 });
         }

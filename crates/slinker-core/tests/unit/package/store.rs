@@ -3,6 +3,79 @@ use crate::Description;
 use crate::package::{BindingNames, Digest, LifecycleMetadata, NativeComponent, NativeLibrary};
 
 #[test]
+fn saved_parses_replay_only_names_used_by_the_parser() {
+    use crate::syntax::NamespaceImports;
+    let directory = tempfile::tempdir().unwrap();
+    let text = "function(x) return(x)";
+    let imported = |name: &str| {
+        let mut imports = NamespaceImports::default();
+        imports.add_import_from("other".into(), [(name.into(), name.into())]);
+        OakParseContext::with_imports(Default::default(), Arc::new(imports))
+    };
+    let check = |revision: &str, input: &str, context, id, expected_miss| {
+        let cache = Cache::new(
+            CacheLocation::Directory(directory.path().into()),
+            ANALYSIS_SCHEMA,
+        )
+        .unwrap();
+        let mut ran = false;
+        let parsed = cached_parse(
+            &cache,
+            revision,
+            SourceId(id),
+            input,
+            context,
+            |source, input, context| {
+                ran = true;
+                OakParser.parse_binding_with_context(source, input, context)
+            },
+        )
+        .unwrap();
+        assert_eq!(ran, expected_miss, "case {id}");
+        assert_eq!(parsed.source, SourceId(id));
+    };
+    check("a", text, OakParseContext::default(), 1, true);
+    check("a", text, imported("unrelated"), 2, false);
+    check("a", text, imported("return"), 3, true);
+    check("a", text, imported("return"), 4, false);
+    check(
+        "a",
+        text,
+        OakParseContext::new(["return".into()].into()),
+        5,
+        true,
+    );
+    check(
+        "a",
+        "function(x) return(1)",
+        OakParseContext::default(),
+        6,
+        true,
+    );
+    check(
+        "b",
+        text,
+        OakParseContext::new(["return".into()].into()),
+        7,
+        true,
+    );
+    let wildcard = |exports, except: Vec<BindingName>| {
+        let mut imports = NamespaceImports::default();
+        imports.add_import_all("other".into(), exports, except);
+        OakParseContext::with_imports(Default::default(), Arc::new(imports))
+    };
+    check("a", text, wildcard(None, vec![]), 8, true);
+    check(
+        "a",
+        text,
+        wildcard(Some(Default::default()), vec![]),
+        9,
+        true,
+    );
+    check("a", text, wildcard(None, vec!["return".into()]), 10, false);
+}
+
+#[test]
 fn malformed_object_observations_do_not_become_package_images() {
     use crate::package::{
         BindingImage, BindingOrigin, BindingRepresentation, EmbeddedClosureSource, MemberPath,

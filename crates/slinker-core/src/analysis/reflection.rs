@@ -19,6 +19,7 @@ pub(super) struct ReflectionFacts {
 }
 
 pub(super) struct NamespaceMutation {
+    pub(super) source: crate::syntax::SourceId,
     pub(super) node: NodeId,
     pub(super) package: PackageId,
     pub(super) binding: String,
@@ -26,6 +27,7 @@ pub(super) struct NamespaceMutation {
 }
 
 pub(super) struct NamespaceUseObservation {
+    pub(super) source: crate::syntax::SourceId,
     pub(super) node: NodeId,
     pub(super) owner: PackageId,
     pub(super) binding: String,
@@ -35,6 +37,7 @@ pub(super) struct NamespaceUseObservation {
 }
 
 pub(super) struct LoadedQuery {
+    pub(super) source: crate::syntax::SourceId,
     pub(super) node: NodeId,
     pub(super) owner: PackageId,
     pub(super) name: PackageName,
@@ -67,7 +70,11 @@ impl ReflectionFacts {
     pub(super) fn take_unproved_mutations(&mut self) -> Vec<NamespaceMutation> {
         std::mem::take(&mut self.namespace_mutations)
             .into_iter()
-            .filter(|mutation| !self.proved_mutations.contains(&mutation.call.span))
+            .filter(|mutation| {
+                !self
+                    .proved_mutations
+                    .contains(&mutation.call.span.in_source(mutation.source))
+            })
             .collect()
     }
     pub(super) fn observe_registry(&mut self, observation: ProcessObservation) {

@@ -3,18 +3,18 @@ use super::context::OakParseContext;
 use super::proofs::is_base_call;
 use super::static_first_string;
 use crate::syntax::facts::{Calls, PackageGuard, StaticArg};
-use crate::syntax::source::{Span, TextRange};
+use crate::syntax::source::TextRange;
 use biome_rowan::AstNode;
 use oak_semantic::conditions::implied_by;
 use oak_semantic::semantic_index::SemanticIndex;
 
 pub(super) fn apply_guard_regions<'a>(
     regions: &[(TextRange, PackageGuard)],
-    guarded: impl Iterator<Item = (&'a Span, &'a mut Vec<PackageGuard>)>,
+    guarded: impl Iterator<Item = (&'a TextRange, &'a mut Vec<PackageGuard>)>,
 ) {
     for (span, guards) in guarded {
         for (range, guard) in regions {
-            if range.contains_range(span.range()) {
+            if range.contains_range(*span) {
                 push_guard(guards, guard.clone());
             }
         }
@@ -78,7 +78,7 @@ pub(super) fn hook_guard_regions(
                 && event_argument
                     .span
                     .as_ref()
-                    .is_some_and(|span| span.range().contains_range(nested.span.range()))
+                    .is_some_and(|span| span.contains_range(nested.span))
         }) else {
             continue;
         };
@@ -94,7 +94,7 @@ pub(super) fn hook_guard_regions(
         if event == Some("onLoad")
             && let Some(span) = &callback_argument.span
         {
-            guards.push((span.range(), PackageGuard::Selected(package.into())));
+            guards.push((*span, PackageGuard::Selected(package.into())));
         }
     }
     guards

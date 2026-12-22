@@ -7,6 +7,9 @@ license.workspace = true
 publish.workspace = true
 description = "Program IR, analysis, and Air/Oak syntax for linking R package dependencies"
 
+[build-dependencies]
+blake3.workspace = true
+
 [dependencies]
 air_r_parser.workspace = true
 air_r_syntax.workspace = true

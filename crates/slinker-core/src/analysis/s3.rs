@@ -403,7 +403,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 from,
                 current,
                 binding.to_owned(),
-                call.span.clone(),
+                call.span.in_source(site.source),
             ));
             return Ok(());
         }
@@ -422,7 +422,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 Some(binding),
                 RejectCode::ObjectSystem,
                 "UseMethod generic is not a static string or a declared strings() value",
-                Some(call.span.clone()),
+                Some(call.span.in_source(site.source)),
             );
             return Ok(());
         }
@@ -479,7 +479,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
             });
         self.s3.lock().observe_use_method(
             &key,
-            (from, current, Some(call.span.clone())),
+            (from, current, Some(call.span.in_source(site.source))),
             definition,
         );
         self.connect_generic_site(from, generic);
@@ -705,12 +705,13 @@ pub(super) fn callable_target(resolved: &Resolution) -> Option<CallableId> {
 impl<P: PackageProvider> AnalyzerState<P> {
     pub(super) fn call_target(
         &self,
+        source_id: crate::syntax::SourceId,
         current: PackageId,
         image: &PackageImage,
         lexical_environment: &EnvironmentLabel,
         call: &CallSite,
     ) -> Result<Option<CallableId>> {
-        let fact = self.resolved_call(current, image, lexical_environment, call)?;
+        let fact = self.resolved_call(source_id, current, image, lexical_environment, call)?;
         Ok(fact.target().and_then(callable_target))
     }
 }
@@ -867,7 +868,13 @@ impl<P: PackageProvider> AnalyzerState<P> {
         site: ParsedSite<'_>,
         call: &CallSite,
     ) -> Result<Option<DispatchOwner>> {
-        let fact = self.resolved_call(site.package, site.image, site.lexical_environment, call)?;
+        let fact = self.resolved_call(
+            site.source,
+            site.package,
+            site.image,
+            site.lexical_environment,
+            call,
+        )?;
         let super::call::ResolvedCallee::Established { target, name } = fact.callee() else {
             self.s3.lock().universe.open();
             return Ok(None);

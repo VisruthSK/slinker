@@ -6,6 +6,7 @@ fn calls(text: &str) -> Vec<crate::syntax::CallSite> {
     super::super::OakParser
         .parse_binding(crate::syntax::SourceId(0), text)
         .unwrap()
+        .facts
         .expressions
         .into_iter()
         .next()

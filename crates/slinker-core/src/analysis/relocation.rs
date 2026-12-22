@@ -186,6 +186,7 @@ pub(super) struct RelocationPlan {
 }
 
 pub(super) struct DefaultedResource {
+    pub(super) source: crate::syntax::SourceId,
     pub(super) node: NodeId,
     pub(super) owner: PackageId,
     pub(super) package: PackageName,

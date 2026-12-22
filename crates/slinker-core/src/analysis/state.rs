@@ -27,6 +27,7 @@ use std::sync::{Arc, RwLock};
 
 #[derive(Clone, Copy)]
 pub(super) struct Caller<'a> {
+    pub(super) source: crate::syntax::SourceId,
     pub(super) node: NodeId,
     pub(super) package: PackageId,
     pub(super) binding: &'a str,
@@ -34,6 +35,7 @@ pub(super) struct Caller<'a> {
 
 #[derive(Clone, Copy)]
 pub(super) struct ParsedSite<'a> {
+    pub(super) source: crate::syntax::SourceId,
     pub(super) node: NodeId,
     pub(super) package: PackageId,
     pub(super) image: &'a PackageImage,
@@ -44,6 +46,7 @@ pub(super) struct ParsedSite<'a> {
 impl<'a> ParsedSite<'a> {
     pub(super) fn caller(&self) -> Caller<'a> {
         Caller {
+            source: self.source,
             node: self.node,
             package: self.package,
             binding: self.binding,
@@ -80,7 +83,9 @@ pub(super) struct AnalysisOptions {
 type ShadowBase = (usize, Arc<BTreeSet<BindingName>>);
 
 pub(crate) struct AnalyzerState<P: PackageProvider> {
-    pub(super) calls: Guarded<HashMap<crate::syntax::CallId, Arc<super::call::ResolvedCall>>>,
+    pub(super) calls: Guarded<
+        HashMap<(crate::syntax::SourceId, crate::syntax::CallId), Arc<super::call::ResolvedCall>>,
+    >,
     pub(super) packages: TargetUniverse<P>,
     pub(super) linked_packages: HashSet<PackageName>,
     pub(super) explicit_external_packages: HashSet<PackageName>,
@@ -240,6 +245,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
             }
             for resource in resources {
                 self.literal_resource_access(
+                    resource.source,
                     resource.node,
                     resource.owner,
                     &resource.reference,

@@ -7,6 +7,9 @@ use crate::package::{
     ObjectImage, PackageData, PackageIdentity, PackageImage, PackageIndex, PackageName,
     PrivateEnvironmentImage, ResourcePath,
 };
+use crate::syntax::{
+    OakParseContext, OakParser, ParsedRFile, SourceId, facts::ParsedFacts, oak::Lookups,
+};
 use crate::worker::client::WorkerClient;
 use crate::worker::protocol::{
     NormalizeOutcome, NormalizedSource, WorkerBinding, WorkerNormalization, WorkerPackageIndex,
@@ -312,6 +315,14 @@ pub trait PackageResolver: Send + Sync {
 }
 
 pub trait PackageProvider: PackageResolver {
+    fn parse_binding(
+        &self,
+        source: SourceId,
+        text: &str,
+        context: OakParseContext,
+    ) -> std::result::Result<ParsedRFile, String> {
+        OakParser.parse_binding_with_context(source, text, &context)
+    }
     fn inspect_dataset(
         &self,
         package: &InstalledPackage,
@@ -925,7 +936,64 @@ impl PackageResolver for PackageStore {
     }
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
+struct SavedParse {
+    lookups: Lookups,
+    facts: ParsedFacts,
+}
+
+fn cached_parse(
+    cache: &Cache,
+    fingerprint: &str,
+    source: SourceId,
+    text: &str,
+    context: OakParseContext,
+    parse: impl FnOnce(SourceId, &str, &OakParseContext) -> std::result::Result<ParsedRFile, String>,
+) -> std::result::Result<ParsedRFile, String> {
+    if !cache.enabled() {
+        return parse(source, text, &context);
+    }
+    let key = ArtifactKey {
+        kind: ArtifactKind::Parsed,
+        package: None,
+        digest: fingerprint_strings([fingerprint, text]),
+    };
+    if let Some(saved) = cache.read::<SavedParse>(&key)
+        && saved.lookups.matches(&context)
+    {
+        return Ok(ParsedRFile {
+            source,
+            facts: saved.facts,
+        });
+    }
+    let (parsed, lookups) = context.recording(|context| parse(source, text, context));
+    let saved = SavedParse {
+        lookups,
+        facts: parsed?.facts,
+    };
+    cache.publish(&key, &saved);
+    Ok(ParsedRFile {
+        source,
+        facts: saved.facts,
+    })
+}
+
 impl PackageProvider for PackageStore {
+    fn parse_binding(
+        &self,
+        source: SourceId,
+        text: &str,
+        context: OakParseContext,
+    ) -> std::result::Result<ParsedRFile, String> {
+        cached_parse(
+            &self.cache,
+            env!("SLINKER_PARSER"),
+            source,
+            text,
+            context,
+            |id, text, context| OakParser.parse_binding_with_context(id, text, context),
+        )
+    }
     fn inspect_dataset(
         &self,
         package: &InstalledPackage,

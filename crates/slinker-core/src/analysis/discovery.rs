@@ -15,6 +15,7 @@ use crate::syntax::{CallSite, ParsedExpression, ParsedRFile, ResourceArguments, 
 impl<P: PackageProvider> AnalyzerState<P> {
     pub(super) fn namespace_access(
         &self,
+        source_id: crate::syntax::SourceId,
         from: NodeId,
         current: PackageId,
         reference: &PackageRef,
@@ -40,7 +41,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     if reference.internal { ":::" } else { "::" },
                     reference.symbol
                 ),
-                Some(reference.span.clone()),
+                Some(reference.span.in_source(source_id)),
             );
             return Ok(());
         };
@@ -68,7 +69,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     if reference.internal { ":::" } else { "::" },
                     reference.symbol
                 ),
-                Some(reference.span.clone()),
+                Some(reference.span.in_source(source_id)),
                 use_kind,
             );
             return Ok(());
@@ -83,7 +84,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 } else {
                     ExternalBindingAccess::Exported
                 },
-                Some(reference.span.clone()),
+                Some(reference.span.in_source(source_id)),
             );
             self.depend(
                 from,
@@ -93,7 +94,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     "{} access to External binding",
                     if reference.internal { ":::" } else { "::" }
                 ),
-                Some(reference.span.clone()),
+                Some(reference.span.in_source(source_id)),
             );
             return Ok(());
         }
@@ -102,7 +103,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
             && !index.exports.contains_key(reference.symbol.as_str())
             && index.data.defines(&reference.symbol)
         {
-            self.dataset_access(from, foreign, reference);
+            self.dataset_access(source_id, from, foreign, reference);
             return Ok(());
         }
         let binding = if reference.internal {
@@ -118,7 +119,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                         "`{}::{}` is not exported; its lookup error cannot be relocated",
                         reference.package, reference.symbol
                     ),
-                    Some(reference.span.clone()),
+                    Some(reference.span.in_source(source_id)),
                 );
                 return Ok(());
             };
@@ -129,7 +130,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
             Need::Activation { package: foreign },
             EdgeKind::NamespaceLoad,
             "qualified namespace access requires activation",
-            Some(reference.span.clone()),
+            Some(reference.span.in_source(source_id)),
         );
         self.require_binding_at(
             from,
@@ -144,13 +145,13 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 if reference.internal { ":::" } else { "::" },
                 reference.symbol
             ),
-            Some(reference.span.clone()),
+            Some(reference.span.in_source(source_id)),
             use_kind,
         );
         self.relocations
             .lock()
             .push(PendingRelocation::NamespaceAccess {
-                source: reference.span.clone(),
+                source: reference.span.in_source(source_id),
                 package: foreign,
                 binding,
                 lookup: if reference.internal {
@@ -189,7 +190,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                         self.relocations.lock().dynamic_resource_lookups.push((
                             from,
                             current,
-                            resource.span.clone(),
+                            resource.span.in_source(site.source),
                         ));
                         return Ok(());
                     };
@@ -207,12 +208,13 @@ impl<P: PackageProvider> AnalyzerState<P> {
                             .collect(),
                         formal: pinned.name.as_str().to_owned(),
                         value: pinned.value.as_str().to_owned(),
-                        span: resource.span.clone(),
+                        span: resource.span.in_source(site.source),
                     });
                     self.relocations
                         .lock()
                         .defaulted_resources
                         .push(DefaultedResource {
+                            source: site.source,
                             node: from,
                             owner: current,
                             package: pinned.value.as_str().into(),
@@ -222,7 +224,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 };
                 for name in names {
                     let linked = self
-                        .resource_package(from, current, resource, &name)?
+                        .resource_package(site.source, from, current, resource, &name)?
                         .is_some_and(|package| self.packages.role(package) == PackageRole::Linked);
                     if linked {
                         self.diagnostic(
@@ -233,24 +235,27 @@ impl<P: PackageProvider> AnalyzerState<P> {
                             format!(
                                 "system.file() can name Linked `{name}` through a declared computed package, whose installation slinker removes"
                             ),
-                            Some(resource.span.clone()),
+                            Some(resource.span.in_source(site.source)),
                         );
                     }
                 }
                 return Ok(());
             }
         };
-        self.literal_resource_access(from, current, resource, &package_name)
+        self.literal_resource_access(site.source, from, current, resource, &package_name)
     }
 
     pub(super) fn literal_resource_access(
         &self,
+        source_id: crate::syntax::SourceId,
         from: NodeId,
         current: PackageId,
         resource: &ResourceRef,
         package_name: &str,
     ) -> Result<()> {
-        let Some(foreign) = self.resource_package(from, current, resource, package_name)? else {
+        let Some(foreign) =
+            self.resource_package(source_id, from, current, resource, package_name)?
+        else {
             return Ok(());
         };
         let ResourceArguments::Static { path, must_work } = &resource.arguments else {
@@ -260,7 +265,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 None,
                 RejectCode::DynamicLookup,
                 format!("system.file() arguments for Linked {package_name} cannot be relocated without changing their evaluation or library lookup"),
-                Some(resource.span.clone()),
+                Some(resource.span.in_source(source_id)),
             );
             return Ok(());
         };
@@ -273,7 +278,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     None,
                     RejectCode::UnsupportedResourcePath,
                     format!("{error}: {package_name}"),
-                    Some(resource.span.clone()),
+                    Some(resource.span.in_source(source_id)),
                 );
                 return Ok(());
             }
@@ -286,13 +291,13 @@ impl<P: PackageProvider> AnalyzerState<P> {
                         None,
                         RejectCode::MissingResource,
                         format!("system.file(..., mustWork = TRUE) requires absent path {package_name}/{path}"),
-                        Some(resource.span.clone()),
+                        Some(resource.span.in_source(source_id)),
                     );
             } else {
                 self.relocations
                     .lock()
                     .push(PendingRelocation::AbsentResource {
-                        source: resource.span.clone(),
+                        source: resource.span.in_source(source_id),
                     });
             }
             return Ok(());
@@ -305,12 +310,12 @@ impl<P: PackageProvider> AnalyzerState<P> {
             },
             EdgeKind::Resource,
             format!("system.file requires {package_name}/{path}"),
-            Some(resource.span.clone()),
+            Some(resource.span.in_source(source_id)),
         );
         self.relocations
             .lock()
             .push(PendingRelocation::ResourceAccess {
-                source: resource.span.clone(),
+                source: resource.span.in_source(source_id),
                 package: foreign,
                 resource: path,
             });
@@ -319,6 +324,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
 
     fn resource_package(
         &self,
+        source_id: crate::syntax::SourceId,
         from: NodeId,
         current: PackageId,
         resource: &ResourceRef,
@@ -337,7 +343,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 name,
                 EdgeKind::Resource,
                 format!("system.file references package {name}"),
-                Some(resource.span.clone()),
+                Some(resource.span.in_source(source_id)),
             );
             return Ok(None);
         };
@@ -351,6 +357,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
     pub(super) fn dynamic_package_name(
         &self,
         Caller {
+            source: source_id,
             node: from,
             package: current,
             binding,
@@ -366,12 +373,13 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 "{}() with a dynamic package name can name a Linked package",
                 call.callee
             ),
-            Some(call.span.clone()),
+            Some(call.span.in_source(source_id)),
         );
     }
 
     pub(super) fn unrewritable_package_call(
         &self,
+        source_id: crate::syntax::SourceId,
         from: NodeId,
         current: PackageId,
         call: &CallSite,
@@ -386,12 +394,13 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 "{}() on Linked `{name}` has no equivalent on its private namespace",
                 call.callee
             ),
-            Some(call.span.clone()),
+            Some(call.span.in_source(source_id)),
         );
     }
 
     pub(super) fn missing_package_call(
         &self,
+        source_id: crate::syntax::SourceId,
         from: NodeId,
         current: PackageId,
         call: &CallSite,
@@ -403,12 +412,13 @@ impl<P: PackageProvider> AnalyzerState<P> {
             name,
             EdgeKind::Discovery,
             format!("{} requires unavailable package {name}", call.callee),
-            Some(call.span.clone()),
+            Some(call.span.in_source(source_id)),
         );
     }
 
     pub(super) fn discovered_package(
         &self,
+        source_id: crate::syntax::SourceId,
         from: NodeId,
         current: PackageId,
         call: &CallSite,
@@ -433,7 +443,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     name,
                     EdgeKind::Discovery,
                     format!("{} requires unavailable package {name}", call.callee),
-                    Some(call.span.clone()),
+                    Some(call.span.in_source(source_id)),
                 );
                 Discovered::Settled
             } else {
@@ -458,7 +468,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     call.callee,
                     self.packages.name(current)
                 ),
-                Some(call.span.clone()),
+                Some(call.span.in_source(source_id)),
             );
             return Ok(Discovered::Settled);
         }
