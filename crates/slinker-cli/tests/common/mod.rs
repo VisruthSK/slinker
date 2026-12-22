@@ -23,10 +23,14 @@ pub fn slinker(arguments: &[&OsStr]) -> Output {
 }
 
 pub fn install_package(r_home: &Path, package: &Path, library: &Path) {
+    install_packages(r_home, &[package], library);
+}
+
+pub fn install_packages(r_home: &Path, packages: &[&Path], library: &Path) {
     let output = Command::new(r_executable(r_home))
         .args(["CMD", "INSTALL", "--no-test-load"])
         .arg(format!("--library={}", library.display()))
-        .arg(package)
+        .args(packages)
         .output()
         .expect("R CMD INSTALL");
     assert_success(&output, "R CMD INSTALL");
