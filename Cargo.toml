@@ -8,6 +8,7 @@ edition = "2024"
 rust-version = "1.94"
 license = "MIT OR Apache-2.0"
 publish = false
+repository = "https://github.com/VisruthSK/slinker"
 
 [workspace.dependencies]
 slinker-core = { path = "crates/slinker-core" }
@@ -59,3 +60,9 @@ semicolon_if_nothing_returned = "warn"
 unnecessary_wraps = "warn"
 unnested_or_patterns = "warn"
 used_underscore_binding = "warn"
+
+[profile.dist]
+inherits = "release"
+lto = true
+codegen-units = 1
+strip = true
