@@ -115,9 +115,9 @@ methods when every call passes a declared class. Remaining:
 - Let a Root author state such facts about Linked code, whose source they cannot annotate. Decide
   where these live and tie each one to the exact package version it describes.
 - Extend declared classes to S4, S7, and R6 as each system gains support, one constructor per system.
-- Decide what happens when a value breaks its declaration at run time. Today the declaration is
-  trusted. A generated check would turn silent wrong dispatch into an error, but it adds code the
-  original does not have and may force a lazy argument early.
+- Declarations are trusted: they state what analysis cannot prove. Low priority: an opt-in debugging
+  check in the generated package that raises an error when a dispatched value breaks its declaration.
+  It is off by default and must not force an argument earlier than the original does.
 - A closed world covers only the calls the generated package makes. Methods another package registers
   on an External generic stay visible, and a declaration must not claim otherwise.
 
