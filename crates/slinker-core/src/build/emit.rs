@@ -7,6 +7,9 @@ use crate::ir::{
     S3RegistrationId, Value, ValueId,
 };
 
+use std::collections::BTreeMap;
+
+pub(super) const RUNTIME_FILE: &str = "00-slinker-runtime.R";
 const GENERATED_RUNTIME: &str = include_str!("runtime.R");
 use crate::ir::{ROOT_ON_LOAD_BINDING, ROOT_RUNTIME_BINDING};
 
@@ -53,7 +56,7 @@ macro_rules! emit {
 pub(super) fn generate_r_source(
     program: &ProgramIr,
     code: &RelocatedCode,
-) -> Result<String, BuildContextError> {
+) -> Result<BTreeMap<String, String>, BuildContextError> {
     let mut out = String::new();
     out.push_str(&format!("{ROOT_RUNTIME_BINDING} <- base::new.env(parent = base::baseenv())\nbase::local(envir = {ROOT_RUNTIME_BINDING}, {{\n"));
     out.push_str(GENERATED_RUNTIME);
@@ -69,11 +72,47 @@ pub(super) fn generate_r_source(
         ".slinker_root_package <- {}",
         r_string(&program.package(program.root_package()).identity().name)
     );
-    emit_bootstrap(&mut out, program, code)?;
+    emit_bootstrap(&mut out, program);
     out.push_str("})\n");
-    out.push_str(&root_closures_source(program, code)?);
-    out.push_str(&format!("base::assign(\".onLoad\", function(libname, pkgname) {{\n  {ROOT_RUNTIME_BINDING}[[\"bootstrap\"]](base::asNamespace(pkgname), libname, pkgname)\n}})\n"));
-    Ok(out)
+    let mut files = BTreeMap::from([(RUNTIME_FILE.to_owned(), out)]);
+    for activation in program.activations() {
+        let namespace = program.namespace(activation.namespace);
+        let name = &program.package(namespace.package).identity().name;
+        if let Some(source) = linked_functions_source(program, code, namespace, name)? {
+            files.insert(format!("10-linked-{name}.R"), source);
+        }
+    }
+    let mut root = root_closures_source(program, code)?;
+    root.push_str(&format!("base::assign(\".onLoad\", function(libname, pkgname) {{\n  {ROOT_RUNTIME_BINDING}[[\"bootstrap\"]](base::asNamespace(pkgname), libname, pkgname)\n}})\n"));
+    files.insert(
+        format!(
+            "20-{}.R",
+            program.package(program.root_package()).identity().name
+        ),
+        root,
+    );
+    Ok(files)
+}
+
+fn linked_functions_source(
+    program: &ProgramIr,
+    code: &RelocatedCode,
+    namespace: &Namespace,
+    package: &str,
+) -> Result<Option<String>, BuildContextError> {
+    let definitions = namespace_closures(program, namespace)
+        .map(|(name, closure)| {
+            let definition = closure_definition(program, code, closure, name)?;
+            Ok(format!("{} = {definition}", r_string(name)))
+        })
+        .collect::<Result<Vec<_>, BuildContextError>>()?;
+    Ok((!definitions.is_empty()).then(|| {
+        format!(
+            "base::local(envir = {ROOT_RUNTIME_BINDING}, {{\nfunctions[[{}]] <- list(\n{}\n)\n}})\n",
+            r_string(package),
+            definitions.join(",\n\n")
+        )
+    }))
 }
 
 fn root_closures_source(
@@ -90,36 +129,32 @@ fn root_closures_source(
         };
         emit!(
             source,
-            "{}",
-            closure_assignment(program, code, closure, name)?
+            "base::assign({}, {})\n",
+            r_string(name),
+            closure_definition(program, code, closure, name)?
         );
     }
     Ok(source)
 }
 
-fn closure_assignment(
+fn closure_definition<'a>(
     program: &ProgramIr,
-    code: &RelocatedCode,
+    code: &'a RelocatedCode,
     closure: ClosureId,
     name: &str,
-) -> Result<String, BuildContextError> {
+) -> Result<&'a str, BuildContextError> {
     let code_id = program.closure(closure).code;
     let text = code.source(code_id);
-    let value = program
+    program
         .code(code_id)
         .assigned_value_start()
         .and_then(|start| text.get(start..))
         .ok_or_else(|| {
             BuildContextError::InvalidCode(format!("closure `{name}` code is not an assignment"))
-        })?;
-    Ok(format!("base::assign({}, {value})", r_string(name)))
+        })
 }
 
-fn emit_bootstrap(
-    out: &mut String,
-    program: &ProgramIr,
-    code: &RelocatedCode,
-) -> Result<(), BuildContextError> {
+fn emit_bootstrap(out: &mut String, program: &ProgramIr) {
     let root = program.root_namespace();
     out.push_str("bootstrap <- function(root, libname, pkgname) {\n  .slinker_check_target()\n");
     out.push_str("  on.exit(.slinker_unregister(), add = TRUE)\n");
@@ -142,7 +177,7 @@ fn emit_bootstrap(
         );
     }
     for activation in program.activations() {
-        emit_activation(out, program, code, activation)?;
+        emit_activation(out, program, activation);
     }
     let after_activation = program.root_artifact().load.after_activation();
     for import in after_activation.imports() {
@@ -180,15 +215,9 @@ fn emit_bootstrap(
         out.push_str("  get(\".onLoad\", envir = root, inherits = FALSE)(libname, pkgname)\n");
     }
     out.push_str("}\n");
-    Ok(())
 }
 
-fn emit_activation(
-    out: &mut String,
-    program: &ProgramIr,
-    code: &RelocatedCode,
-    activation: &NamespaceActivationIr,
-) -> Result<(), BuildContextError> {
+fn emit_activation(out: &mut String, program: &ProgramIr, activation: &NamespaceActivationIr) {
     let namespace = program.namespace(activation.namespace);
     let package = program.package(namespace.package);
     let name = &package.identity().name;
@@ -247,12 +276,11 @@ fn emit_activation(
             ),
         }
     }
-    for (name, closure) in namespace_closures(program, namespace) {
-        let source = closure_assignment(program, code, closure, name)?;
+    if namespace_closures(program, namespace).next().is_some() {
         emit!(
             out,
-            "    eval(parse(text = {}), envir = ns)",
-            r_string(&source)
+            "    .slinker_define(ns, functions[[{}]])",
+            r_string(name)
         );
     }
     if let Some(bundle) = payload_bundle(program, namespace) {
@@ -276,7 +304,6 @@ fn emit_activation(
             "FALSE"
         }
     );
-    Ok(())
 }
 
 fn namespace_closures<'a>(

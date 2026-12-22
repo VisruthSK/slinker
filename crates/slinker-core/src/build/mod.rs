@@ -16,7 +16,7 @@ use crate::worker::service::WorkerService;
 use copy::{
     copy_dataset_libraries, copy_linked_resources, copy_root_resources, freeze_inst_resources,
 };
-use emit::{generate_r_source, render_namespace};
+use emit::{RUNTIME_FILE, generate_r_source, render_namespace};
 use payload::{CheckedPayloadBundle, check_payload_bundles, closure_patches};
 use relocated::RelocatedCode;
 use std::collections::BTreeMap;
@@ -40,7 +40,7 @@ struct FrozenInputs {
     resources: BTreeMap<ResourceId, PathBuf>,
     datasets: BTreeMap<PackageId, DataLibraryFiles>,
     root_resources: PathBuf,
-    generated_r: String,
+    generated_r: BTreeMap<String, String>,
     namespace: String,
     _directory: TempDir,
 }
@@ -150,7 +150,7 @@ impl BuildContext {
         }
         let generated_r = generate_r_source(program, &code)?;
         let namespace = render_namespace(program);
-        for source in [&generated_r, &namespace] {
+        for source in generated_r.values().chain([&namespace]) {
             if let SyntaxValidation::Rejected(message) = worker.validate_syntax(source)? {
                 return Err(BuildContextError::InvalidCode(message).into());
             }
@@ -323,10 +323,9 @@ pub(crate) fn materialize(
             &checked.bytes,
         )?;
     }
-    fs::write(
-        package_root.join("R/zzz-slinker-generated.R"),
-        &buildable.frozen.generated_r,
-    )?;
+    for (file, source) in &buildable.frozen.generated_r {
+        fs::write(package_root.join("R").join(file), source)?;
+    }
     copy_linked_resources(buildable.program, &buildable.frozen, &package_root)?;
     copy_dataset_libraries(buildable.program, &buildable.frozen, &package_root)?;
     Ok(PendingPackage {
@@ -382,7 +381,7 @@ impl OutputLease {
 }
 
 fn is_generated_package(directory: &Path) -> bool {
-    directory.join("R/zzz-slinker-generated.R").is_file() && directory.join("inst/slinker").is_dir()
+    directory.join("R").join(RUNTIME_FILE).is_file() && directory.join("inst/slinker").is_dir()
 }
 
 fn publish(package_root: &Path, output: &Path) -> std::io::Result<()> {

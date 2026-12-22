@@ -1,4 +1,5 @@
 namespaces <- new.env(hash = TRUE, parent = emptyenv())
+functions <- list()
 .slinker_unregister <- function() {
   for (key in names(namespaces)) {
     if (identical(.Internal(getRegisteredNamespace(key)), namespaces[[key]])) {
@@ -96,6 +97,13 @@ namespaces <- new.env(hash = TRUE, parent = emptyenv())
       getNativeSymbolInfo(symbols[[binding]], dll, withRegistrationInfo = TRUE),
       envir = namespace
     )
+  }
+}
+.slinker_define <- function(namespace, definitions) {
+  for (name in names(definitions)) {
+    definition <- definitions[[name]]
+    environment(definition) <- namespace
+    assign(name, definition, envir = namespace)
   }
 }
 .slinker_populate <- function(namespace, package, external) {

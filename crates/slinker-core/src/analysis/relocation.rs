@@ -138,10 +138,12 @@ impl PendingRelocation {
         }
     }
 
-    pub(super) fn reaches_removed_installation(&self) -> bool {
+    pub(super) fn replaces_observation(&self) -> bool {
         matches!(
             self,
             Self::ResourceAccess { .. }
+                | Self::AbsentResource { .. }
+                | Self::RequireNamespace { loaded: None, .. }
                 | Self::PackageVersion { .. }
                 | Self::DescriptionArgument { .. }
         )

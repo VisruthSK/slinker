@@ -137,7 +137,7 @@ fn library_build_uses_a_separate_worker_and_frozen_options() {
     prepared.build(&output).expect("library build");
     let prepared = SourceSession::prepare(&source, &original, r_home).expect("second capture");
     prepared.build(&output).expect("library rebuild");
-    assert!(output.join("R/zzz-slinker-generated.R").is_file());
+    assert!(output.join("R/00-slinker-runtime.R").is_file());
 }
 
 #[test]
