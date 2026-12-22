@@ -19,7 +19,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 const AIR_VERSION: &str = "0.11.0";
 pub(crate) const ANALYSIS_SCHEMA: &str = "slinker-analysis-v1";
@@ -362,7 +362,30 @@ impl<K: Eq + Hash + Clone, V: Clone> Memo<K, V> {
     }
 }
 
-type BindingBatcher = Batcher<String, Arc<PackageImage>>;
+type PrivateEnvironments = HashMap<EnvironmentLabel, Arc<PrivateEnvironmentImage>>;
+
+struct FetchedBinding {
+    raw: Mutex<Option<(WorkerBinding, PrivateEnvironments)>>,
+    image: OnceLock<std::result::Result<Arc<PackageImage>, String>>,
+}
+
+impl FetchedBinding {
+    fn from_worker(binding: WorkerBinding, environments: PrivateEnvironments) -> Arc<Self> {
+        Arc::new(Self {
+            raw: Mutex::new(Some((binding, environments))),
+            image: OnceLock::new(),
+        })
+    }
+
+    fn from_cache(image: Arc<PackageImage>) -> Arc<Self> {
+        Arc::new(Self {
+            raw: Mutex::new(None),
+            image: OnceLock::from(Ok(image)),
+        })
+    }
+}
+
+type BindingBatcher = Batcher<String, Arc<FetchedBinding>>;
 
 pub struct PackageStore {
     locator: Arc<FrozenPackages>,
@@ -623,12 +646,10 @@ impl PackageStore {
                 );
             }
         }
-        let mut fragment = binding.clone();
-        fragment.private_environments.clear();
         self.publish_cached_package(
             &self.binding_key(&package.identity, name),
             &package.identity,
-            fragment,
+            binding,
         );
     }
 
@@ -757,17 +778,39 @@ impl PackageStore {
 
     fn load_binding(&self, package: &InstalledPackage, name: &str) -> Result<Arc<PackageImage>> {
         let batcher = self.binding_batcher(&package.identity);
-        let query = name.to_owned();
-        if let Some(known) = batcher.known(&query) {
-            return known;
-        }
         let index = self.index(package)?;
-        let Some(slot) = self.submit_binding(&batcher, package, &index, name) else {
-            return batcher.known(&query).expect("a seeded binding is known");
-        };
-        batcher.drive(&self.lanes, &slot, &|client, names| {
-            self.execute_bindings(&batcher, package, &index, client, names)
-        })
+        let query = name.to_owned();
+        let fetched = match self.submit_binding(&batcher, package, &index, name) {
+            Some(slot) => batcher.drive(&self.lanes, &slot, &|client, names| {
+                self.fetch_bindings(&batcher, package, &index, client, names)
+            }),
+            None => batcher.known(&query).expect("a seeded binding is known"),
+        }?;
+        self.unpack_binding(package, &index, name, &fetched)
+    }
+
+    fn unpack_binding(
+        &self,
+        package: &InstalledPackage,
+        index: &Arc<PackageIndex>,
+        name: &str,
+        fetched: &FetchedBinding,
+    ) -> Result<Arc<PackageImage>> {
+        fetched
+            .image
+            .get_or_init(|| {
+                let (binding, environments) = fetched
+                    .raw
+                    .lock()
+                    .expect("fetched binding")
+                    .take()
+                    .expect("a binding without an image is still raw");
+                self.publish_binding(package, name, &binding, &environments);
+                Self::package_image(&package.identity, Arc::clone(index), binding, environments)
+                    .map_err(|error| error.to_string())
+            })
+            .clone()
+            .map_err(Error::Analysis)
     }
 
     fn binding_batcher(&self, identity: &PackageIdentity) -> Arc<BindingBatcher> {
@@ -827,29 +870,27 @@ impl PackageStore {
         reachable
     }
 
-    fn execute_bindings(
+    fn fetch_bindings(
         &self,
         batcher: &BindingBatcher,
         package: &InstalledPackage,
         index: &Arc<PackageIndex>,
         client: &mut WorkerClient,
         names: &[String],
-    ) -> Result<Vec<Arc<PackageImage>>> {
+    ) -> Result<Vec<Arc<FetchedBinding>>> {
         let refs = names.iter().map(String::as_str).collect::<Vec<_>>();
         let (bindings, reachable) = client.bindings(package, &refs)?;
         for name in reachable.iter().rev() {
             self.submit_binding(batcher, package, index, name);
         }
-        bindings
+        Ok(bindings
             .into_iter()
-            .zip(names)
-            .map(|(mut binding, name)| {
-                let privates = self.deliver(&package.identity, &mut binding);
+            .map(|mut binding| {
+                let environments = self.deliver(&package.identity, &mut binding);
                 self.adopt_worker_normalizations(std::mem::take(&mut binding.normalizations));
-                self.publish_binding(package, name, &binding, &privates);
-                Self::package_image(&package.identity, Arc::clone(index), binding, privates)
+                FetchedBinding::from_worker(binding, environments)
             })
-            .collect()
+            .collect())
     }
 
     fn submit_binding(
@@ -858,13 +899,13 @@ impl PackageStore {
         package: &InstalledPackage,
         index: &Arc<PackageIndex>,
         name: &str,
-    ) -> Option<Arc<Slot<Arc<PackageImage>>>> {
+    ) -> Option<Arc<Slot<Arc<FetchedBinding>>>> {
         let query = name.to_owned();
         if batcher.known(&query).is_some() {
             return None;
         }
         if let Some(image) = self.load_cached_binding(package, index, name) {
-            batcher.seed(&query, image);
+            batcher.seed(&query, FetchedBinding::from_cache(image));
             return None;
         }
         Some(batcher.submit(&query))
