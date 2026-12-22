@@ -3,13 +3,52 @@ use super::*;
 #[test]
 fn image_fingerprint_reads_current_bytes_even_when_length_is_unchanged() {
     let root = tempfile::tempdir().expect("fixture root");
-    let path = root.path().join("object.rdb");
+    let path = root.path().join("R/object.rdb");
+    fs::create_dir(root.path().join("R")).expect("code directory");
     fs::write(&path, b"before").expect("write first image");
     let before = fingerprint_image(root.path()).expect("fingerprint first image");
     fs::write(&path, b"after!").expect("rewrite same-length image");
     let after = fingerprint_image(root.path()).expect("fingerprint changed image");
 
     assert_ne!(before, after);
+}
+
+#[test]
+fn image_fingerprint_covers_contents_of_analyzed_files_and_only_names_and_sizes_of_the_rest() {
+    let root = tempfile::tempdir().expect("fixture root");
+    let write = |path: &str, contents: &str| {
+        let path = root.path().join(path);
+        fs::create_dir_all(path.parent().expect("parent")).expect("directory");
+        fs::write(path, contents).expect("write");
+    };
+    let fingerprint = || fingerprint_image(root.path()).expect("fingerprint");
+    for path in [
+        "DESCRIPTION",
+        "NAMESPACE",
+        "Meta/nsInfo.rds",
+        "R/sysdata.rdb",
+        "data/Rdata.rds",
+        "libs/x64/native.dll",
+    ] {
+        write(path, "before");
+        let before = fingerprint();
+        write(path, "after!");
+        assert_ne!(before, fingerprint(), "{path}");
+    }
+
+    write("help/topic.rdb", "before");
+    let before = fingerprint();
+    write("help/topic.rdb", "after!");
+    assert_eq!(before, fingerprint());
+    write("help/topic.rdb", "longer than before");
+    assert_ne!(before, fingerprint());
+    fs::rename(
+        root.path().join("help/topic.rdb"),
+        root.path().join("help/renamed.rdb"),
+    )
+    .expect("rename");
+    write("help/renamed.rdb", "before");
+    assert_ne!(before, fingerprint());
 }
 
 #[test]

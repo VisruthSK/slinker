@@ -134,13 +134,28 @@ impl PackageLocator {
 }
 
 pub fn tree_digest(root: &Path) -> Result<Digest> {
-    fingerprint_image(root)
+    digest_files(root, "slinker-tree-v1", |_| true)
 }
 
+const ANALYZED_ENTRIES: [&str; 6] = ["DESCRIPTION", "NAMESPACE", "Meta", "R", "data", "libs"];
+
 pub(crate) fn fingerprint_image(root: &Path) -> Result<Digest> {
+    digest_files(root, "slinker-installed-image-v1", |relative| {
+        relative
+            .split('/')
+            .next()
+            .is_some_and(|entry| ANALYZED_ENTRIES.contains(&entry))
+    })
+}
+
+fn digest_files(
+    root: &Path,
+    domain: &str,
+    reads_contents: impl Fn(&str) -> bool,
+) -> Result<Digest> {
     let _span = profile::span(Probe::PackageFingerprint);
     profile::count(Counter::FingerprintOperations);
-    let mut files = Vec::<(String, PathBuf, fs::FileType)>::new();
+    let mut files = Vec::<(String, PathBuf, Option<u64>)>::new();
     let mut pending = vec![root.to_path_buf()];
     let io = |path: &Path| {
         let path = path.to_path_buf();
@@ -166,10 +181,13 @@ pub(crate) fn fingerprint_image(root: &Path) -> Result<Digest> {
                     })
                     .collect::<Result<Vec<_>>>()?
                     .join("/");
-                if file_type.is_dir() {
+                let size = if file_type.is_dir() {
                     pending.push(path.clone());
-                }
-                files.push((relative, path, file_type));
+                    None
+                } else {
+                    Some(entry.metadata().map_err(io(&path))?.len())
+                };
+                files.push((relative, path, size));
             } else {
                 return Err(Error::Analysis(format!(
                     "package image contains an unsupported filesystem entry: {}",
@@ -180,15 +198,25 @@ pub(crate) fn fingerprint_image(root: &Path) -> Result<Digest> {
     }
     files.sort_unstable_by(|left, right| left.0.cmp(&right.0));
 
-    let mut image = Fingerprint::new("slinker-installed-image-v1");
+    let mut image = Fingerprint::new(domain);
     let mut buffer = vec![0u8; 128 * 1024];
     profile::add(
         Counter::FingerprintFiles,
-        files.iter().filter(|(_, _, kind)| kind.is_file()).count() as u64,
+        files
+            .iter()
+            .filter(|(relative, _, size)| size.is_some() && reads_contents(relative))
+            .count() as u64,
     );
-    for (relative, path, kind) in &files {
-        if kind.is_dir() {
+    for (relative, path, size) in &files {
+        let Some(size) = size else {
             image = image.field("directory").field(relative);
+            continue;
+        };
+        if !reads_contents(relative) {
+            image = image
+                .field("listed")
+                .field(relative)
+                .field(size.to_le_bytes());
             continue;
         }
         let mut hash = Sha256::new();
