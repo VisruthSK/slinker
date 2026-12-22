@@ -5,9 +5,16 @@ use std::collections::BTreeMap;
 fn undecoded_argument_names_block_instead_of_becoming_positional() {
     let result = OakParser.parse_binding(
         SourceId(0),
-        r#"f <- function() system.file("pack\x61ge"='dep')"#,
+        r#"f <- function() system.file("pack\xe9ge"='dep')"#,
     );
     assert!(result.unwrap_err().contains("argument name"));
+}
+
+#[test]
+fn an_escaped_argument_name_is_decoded() {
+    let parsed = parse_source(r#"f <- function() system.file("pack\x61ge"='dep')"#);
+    let argument = &parsed.expressions[0].calls[0].arguments[0];
+    assert_eq!(argument.name.as_deref(), Some("package"));
 }
 
 #[test]
@@ -781,6 +788,63 @@ fn an_abbreviated_environment_argument_is_not_a_local_binding() {
             .find(|call| call.callee == "x")
             .unwrap();
         assert_eq!(call.callee_kind, expected, "{body}");
+    }
+}
+
+#[test]
+fn string_literals_have_the_value_r_gives_them() {
+    let value = |literal: &str| {
+        let parsed = parse_source(&format!("f <- function() g(\"{literal}\")"));
+        let call = parsed.expressions[0]
+            .calls
+            .iter()
+            .find(|call| call.callee == "g")
+            .unwrap();
+        match &call.arguments[0].value {
+            Some(StaticArg::String(value)) => Some(value.to_string()),
+            _ => None,
+        }
+    };
+    for (literal, expected) in [
+        (r"\x41", "A"),
+        (r"\x4g", "\u{4}g"),
+        (r"\101", "A"),
+        (r"\18", "\u{1}8"),
+        (r"\u00e9", "é"),
+        (r"\u{e9}", "é"),
+        (r"\ue9z", "éz"),
+        (r"\U0001F600", "😀"),
+        (r"\U{1F600}", "😀"),
+        (r"\`\ \n", "` \n"),
+    ] {
+        assert_eq!(value(literal).as_deref(), Some(expected), "{literal}");
+    }
+    for unknown in [
+        r"\xe9",
+        r"\351",
+        r"\400",
+        r"\0",
+        r"\x00",
+        r"\u{1F600}",
+        r"\uD800",
+        r"\x41\u00e9",
+        r"\U00110000",
+        r"\U{0001F6001}",
+    ] {
+        assert_eq!(value(unknown), None, "{unknown}");
+    }
+}
+
+#[test]
+fn an_escaped_name_binds_the_name_it_denotes() {
+    for body in [r#""\x78" <- identity"#, r#"assign("\x78", identity)"#] {
+        let parsed = parse_source(&format!("f <- function() {{ {body}; x('local') }}"));
+        let call = parsed.expressions[0]
+            .calls
+            .iter()
+            .find(|call| call.callee == "x")
+            .unwrap();
+        assert_eq!(call.callee_kind, CalleeKind::DefinitelyLexical, "{body}");
     }
 }
 

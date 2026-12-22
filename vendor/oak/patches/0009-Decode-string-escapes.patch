@@ -1,0 +1,208 @@
+Subject: [PATCH] Decode string escapes
+
+---
+ crates/oak_semantic/src/builder.rs            |   3 +-
+ crates/oak_semantic/src/effects.rs            |   7 +-
+ crates/oak_semantic/src/effects/value_eval.rs |   6 +-
+ crates/oak_semantic/src/lib.rs                |   1 +
+ crates/oak_semantic/src/literal.rs            | 102 ++++++++++++++++++
+ 5 files changed, 110 insertions(+), 9 deletions(-)
+ create mode 100644 crates/oak_semantic/src/literal.rs
+
+diff --git a/crates/oak_semantic/src/builder.rs b/crates/oak_semantic/src/builder.rs
+index 2f1fd5e6..73cc7445 100644
+--- a/crates/oak_semantic/src/builder.rs
++++ b/crates/oak_semantic/src/builder.rs
+@@ -53,6 +53,7 @@ use scan::FlowState;
+ use scan::OpenScope;
+ use smallvec::SmallVec;
+ 
++use crate::literal::string_value;
+ use crate::resolver::ImportsResolver;
+ use crate::semantic_index::BindingTimelineBuilder;
+ use crate::semantic_index::CalleeDependency;
+@@ -460,7 +461,7 @@ fn assignment_name(target: &AnyRExpression) -> Option<(String, TextRange)> {
+         },
+         // `"x" <- 1` is equivalent to `x <- 1` in R
+         AnyRExpression::AnyRValue(AnyRValue::RStringValue(s)) => {
+-            let name = s.inner_string_text().ok()?.to_string();
++            let name = string_value(s).or_else(|| Some(s.inner_string_text().ok()?.to_string()))?;
+             let range = s.syntax().text_trimmed_range();
+             Some((name, range))
+         },
+diff --git a/crates/oak_semantic/src/effects.rs b/crates/oak_semantic/src/effects.rs
+index db460459..e730e389 100644
+--- a/crates/oak_semantic/src/effects.rs
++++ b/crates/oak_semantic/src/effects.rs
+@@ -17,6 +17,7 @@ use rustc_hash::FxHashMap;
+ 
+ use crate::arguments;
+ use crate::arguments::MatchScope;
++use crate::literal::string_value;
+ use crate::semantic_index::AmbiguityReason;
+ use crate::semantic_index::EvalEnv;
+ use crate::semantic_index::EvalTiming;
+@@ -474,7 +475,7 @@ fn argument_name(arg: &RArgument) -> Option<String> {
+     let name = match clause.name() {
+         Ok(AnyRArgumentName::RIdentifier(ident)) => Some(ident.name_text().to_string()),
+         Ok(AnyRArgumentName::RStringValue(value)) => {
+-            value.inner_string_text().ok().map(|text| text.to_string())
++            string_value(&value)
+         },
+         _ => None,
+     };
+@@ -720,9 +721,7 @@ impl AssignHandler for BindingOperatorHandler {
+ pub fn resolve_quoted_symbol_or_string(value: &AnyRExpression) -> Option<String> {
+     match value {
+         AnyRExpression::RIdentifier(ident) => Some(ident.name_text()),
+-        AnyRExpression::AnyRValue(AnyRValue::RStringValue(s)) => {
+-            Some(s.inner_string_text().ok()?.to_string())
+-        },
++        AnyRExpression::AnyRValue(AnyRValue::RStringValue(s)) => string_value(s),
+         _ => None,
+     }
+ }
+diff --git a/crates/oak_semantic/src/effects/value_eval.rs b/crates/oak_semantic/src/effects/value_eval.rs
+index 44a06829..e79f89d3 100644
+--- a/crates/oak_semantic/src/effects/value_eval.rs
++++ b/crates/oak_semantic/src/effects/value_eval.rs
+@@ -10,6 +10,7 @@ use crate::effects::CalleeOrigin;
+ use crate::effects::CalleeResolution;
+ use crate::effects::FunctionHandlers;
+ use crate::effects::StaticValue;
++use crate::literal::string_value;
+ use crate::semantic_index::AmbiguityReason;
+ 
+ /// Consulted only when an effect argument needs a pure call's static value.
+@@ -45,10 +46,7 @@ impl CallContext<'_> {
+     pub fn resolve_static_value(&mut self, value: &AnyRExpression) -> Option<StaticValue> {
+         match value {
+             AnyRExpression::AnyRValue(AnyRValue::RStringValue(s)) => {
+-                Some(StaticValue::Character(vec![s
+-                    .inner_string_text()
+-                    .ok()?
+-                    .to_string()]))
++                Some(StaticValue::Character(vec![string_value(s)?]))
+             },
+             AnyRExpression::RNullExpression(_) => Some(StaticValue::Null),
+             AnyRExpression::RCall(call) => {
+diff --git a/crates/oak_semantic/src/lib.rs b/crates/oak_semantic/src/lib.rs
+index cd2f9e1c..bd92546b 100644
+--- a/crates/oak_semantic/src/lib.rs
++++ b/crates/oak_semantic/src/lib.rs
+@@ -1,6 +1,7 @@
+ pub mod builder;
+ pub mod arguments;
+ pub mod effects;
++pub mod literal;
+ #[cfg(feature = "testing")]
+ pub mod fuzz;
+ pub mod resolver;
+diff --git a/crates/oak_semantic/src/literal.rs b/crates/oak_semantic/src/literal.rs
+new file mode 100644
+index 00000000..39494687
+--- /dev/null
++++ b/crates/oak_semantic/src/literal.rs
+@@ -0,0 +1,102 @@
++//! The value an R string literal denotes.
++
++use std::iter::Peekable;
++use std::str::Chars;
++
++use aether_syntax::RStringValue;
++
++/// The string `literal` evaluates to. `None` when R would reject the literal,
++/// or when its value depends on the encoding of the session, as `"\xe9"` does.
++pub fn string_value(literal: &RStringValue) -> Option<String> {
++    let content = literal.inner_string_text().ok()?;
++    let is_raw = literal
++        .value()
++        .ok()?
++        .text_trimmed()
++        .starts_with(['r', 'R']);
++    if is_raw {
++        return Some(content.to_string());
++    }
++    decode(&content.to_string())
++}
++
++fn decode(content: &str) -> Option<String> {
++    let mut characters = content.chars().peekable();
++    let mut decoded = String::with_capacity(content.len());
++    let mut has_byte_escape = false;
++    let mut has_unicode_escape = false;
++
++    while let Some(character) = characters.next() {
++        if character != '\\' {
++            decoded.push(character);
++            continue;
++        }
++        let value = match characters.next()? {
++            'n' => '\n',
++            'r' => '\r',
++            't' => '\t',
++            'b' => '\u{0008}',
++            'f' => '\u{000c}',
++            'a' => '\u{0007}',
++            'v' => '\u{000b}',
++            same @ ('\\' | '\'' | '"' | '`' | ' ' | '\n') => same,
++            'x' => {
++                has_byte_escape = true;
++                ascii(digits(&mut characters, 16, 2)?.0)?
++            },
++            first @ '0'..='7' => {
++                has_byte_escape = true;
++                let rest = digits(&mut characters, 8, 2);
++                let first = first.to_digit(8)?;
++                ascii(rest.map_or(first, |(value, count)| first * 8u32.pow(count) + value))?
++            },
++            'u' => {
++                has_unicode_escape = true;
++                unicode(&mut characters, 4)?
++            },
++            'U' => {
++                has_unicode_escape = true;
++                unicode(&mut characters, 8)?
++            },
++            _ => return None,
++        };
++        // R rejects an embedded nul.
++        if value == '\0' {
++            return None;
++        }
++        decoded.push(value);
++    }
++
++    // R rejects a literal that mixes the two kinds.
++    (!(has_byte_escape && has_unicode_escape)).then_some(decoded)
++}
++
++/// A code point given by up to `max` hex digits, optionally in braces.
++fn unicode(characters: &mut Peekable<Chars>, max: u32) -> Option<char> {
++    let in_braces = characters.next_if_eq(&'{').is_some();
++    let (value, _) = digits(characters, 16, max)?;
++    if in_braces {
++        characters.next_if_eq(&'}')?;
++    }
++    char::from_u32(value)
++}
++
++/// The value and count of up to `max` digits. `None` when there are none.
++fn digits(characters: &mut Peekable<Chars>, radix: u32, max: u32) -> Option<(u32, u32)> {
++    let mut value = 0;
++    let mut count = 0;
++    while count < max {
++        let Some(digit) = characters.peek().and_then(|next| next.to_digit(radix)) else {
++            break;
++        };
++        characters.next();
++        value = value * radix + digit;
++        count += 1;
++    }
++    (count > 0).then_some((value, count))
++}
++
++/// Larger byte values are characters only in some encodings.
++fn ascii(value: u32) -> Option<char> {
++    char::from_u32(value).filter(char::is_ascii)
++}

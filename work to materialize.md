@@ -181,7 +181,7 @@ Done when:
 Changes to Oak are patches in `vendor/oak/patches`, one per fix, each checked against R. `vendor/oak/update.py` applies them to the pinned Ark. Delete a patch when Ark fixes the same thing.
 
 - Use a complete upstream callable-syntax view for ordinary calls, operators, extraction/subsetting, replacement calls, and language control forms. Delete the competing local call discovery and node census when that API covers the same occurrences and shadowing rules.
-- Put decoded literal/name values in Oak, including raw strings and escaped names. Argument matching is already there, in `oak_semantic::arguments`. The current convenience helpers are not equivalent replacements.
+- Decode escapes in backtick names. Oak reads those names in `oak_core`, which slinker does not patch, so they still block.
 - Delegate generic assignment alias provenance and required-true branch facts to Oak. Keep namespace retention, package availability/activation, declarations, resource policy, and supported-profile decisions in slinker.
 - Keep the package-image/import snapshot as slinker's input to Oak; remove duplicated generic scope and resolution structures where upstream handles already preserve the required identity.
 
