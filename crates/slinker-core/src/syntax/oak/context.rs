@@ -3,7 +3,7 @@ use oak_semantic::{FunctionHandlers, ImportsResolver, SourceResolution};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub(super) enum ExternalNameOrigin {
     Base,
     Imported {
@@ -239,15 +239,28 @@ impl From<BTreeSet<BindingName>> for SharedNames {
     }
 }
 
+#[derive(Debug, Default, Clone, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Lookups(BTreeMap<String, ExternalNameOrigin>);
+
+impl Lookups {
+    pub(crate) fn matches(&self, context: &OakParseContext) -> bool {
+        self.0
+            .iter()
+            .all(|(name, origin)| context.resolve_origin(name) == *origin)
+    }
+}
+
 #[derive(Debug, Default, Clone)]
 pub struct OakParseContext {
-    pub(super) shadowed_names: SharedNames,
-    pub(super) imports: Arc<NamespaceImports>,
+    lookups: Option<std::cell::RefCell<Lookups>>,
+    shadowed_names: SharedNames,
+    imports: Arc<NamespaceImports>,
 }
 
 impl OakParseContext {
     pub fn new(shadowed_names: BTreeSet<BindingName>) -> Self {
         Self {
+            lookups: None,
             shadowed_names: shadowed_names.into(),
             imports: Arc::default(),
         }
@@ -258,6 +271,7 @@ impl OakParseContext {
         imports: Arc<NamespaceImports>,
     ) -> Self {
         Self {
+            lookups: None,
             shadowed_names,
             imports,
         }
@@ -274,7 +288,25 @@ impl OakParseContext {
             .add_import_from(package.into(), [(local.into(), remote.into())]);
     }
 
+    pub(crate) fn recording<T>(mut self, parse: impl FnOnce(&Self) -> T) -> (T, Lookups) {
+        self.lookups = Some(Default::default());
+        let result = parse(&self);
+        let lookups = self
+            .lookups
+            .expect("recording initialized above")
+            .into_inner();
+        (result, lookups)
+    }
+
     pub(super) fn origin(&self, name: &str) -> ExternalNameOrigin {
+        let origin = self.resolve_origin(name);
+        if let Some(log) = &self.lookups {
+            log.borrow_mut().0.insert(name.to_owned(), origin.clone());
+        }
+        origin
+    }
+
+    fn resolve_origin(&self, name: &str) -> ExternalNameOrigin {
         if self.shadowed_names.contains(name) {
             return ExternalNameOrigin::Shadowed;
         }

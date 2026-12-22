@@ -6,7 +6,6 @@ use crate::syntax::facts::{
     BindingDeclaration, CalleeKind, DeclaredCallable, DeclaredDomain, LexicalScopeId,
     SemanticIssue, SemanticIssueKind, StaticArg,
 };
-use crate::syntax::source::SourceId;
 use air_r_syntax::{AnyRExpression, RCall};
 use biome_rowan::{AstNode, AstSeparatedList};
 use oak_semantic::semantic_index::{ScopeId, SemanticIndex};
@@ -25,7 +24,6 @@ impl Declarations {
 }
 
 pub(super) fn collect_declarations(
-    source: &SourceId,
     calls: &[FunctionCall],
     context: &OakParseContext,
     index: &SemanticIndex,
@@ -84,14 +82,13 @@ pub(super) fn collect_declarations(
             if identifier_callee(&language).is_none_or(|callee| callee.as_str() != "slinker") {
                 continue;
             }
-            collect_slinker_declaration(source, index, (scope, lexical), &language, &mut collected);
+            collect_slinker_declaration(index, (scope, lexical), &language, &mut collected);
         }
     }
     collected
 }
 
 pub(super) fn collect_slinker_declaration(
-    source: &SourceId,
     index: &SemanticIndex,
     (scope, lexical): (ScopeId, LexicalScopeId),
     language: &RCall,
@@ -101,7 +98,7 @@ pub(super) fn collect_slinker_declaration(
         return;
     };
     for argument in arguments.items().iter().filter_map(std::result::Result::ok) {
-        let span = ast_span(source, &argument);
+        let span = ast_span(&argument);
         let name = argument
             .name_clause()
             .and_then(|clause| clause.name().ok())

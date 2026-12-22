@@ -9,7 +9,7 @@ use crate::syntax::facts::{
     NamespaceInfoReceiver, NamespaceUse, NamespaceUseKind, PackageRef, StaticArg,
     StaticEnvironment,
 };
-use crate::syntax::source::{SourceId, Span};
+use crate::syntax::source::TextRange;
 use air_r_syntax::{AnyRExpression, RBinaryExpression, RNamespaceExpression};
 use biome_rowan::{AstNode, AstSeparatedList};
 use oak_semantic::semantic_index::{CallKind, NamespaceAccessKind};
@@ -19,7 +19,6 @@ use rustc_hash::FxHashMap;
 const NAMESPACE_INFO: &str = ".__NAMESPACE__.";
 
 pub(super) fn collect_namespace_info_reads(
-    source: SourceId,
     expressions: &[AnyRExpression],
     declarations: &Declarations,
 ) -> Vec<NamespaceInfoRead> {
@@ -34,7 +33,7 @@ pub(super) fn collect_namespace_info_reads(
             reads.push(NamespaceInfoRead {
                 receiver: namespace_info_receiver(&receiver),
                 field: extracted_field(expression),
-                span: ast_span(&source, expression),
+                span: ast_span(expression),
             });
         } else if let AnyRExpression::RIdentifier(_) = &expression
             && node_name(expression).as_deref() == Some(NAMESPACE_INFO)
@@ -43,7 +42,7 @@ pub(super) fn collect_namespace_info_reads(
             reads.push(NamespaceInfoRead {
                 receiver: NamespaceInfoReceiver::Lexical,
                 field: Some(field),
-                span: ast_span(&source, expression),
+                span: ast_span(expression),
             });
         }
     }
@@ -113,7 +112,6 @@ pub(super) fn namespace_access_facts(
     live_calls: &mut Vec<CallSite>,
 ) -> Vec<PackageRef> {
     let Translation {
-        source,
         index,
         declarations,
         root,
@@ -157,11 +155,11 @@ pub(super) fn namespace_access_facts(
             symbol: symbol.into(),
             internal,
             guards: Vec::new(),
-            span: Span::new(*source, start, access_end),
+            span: TextRange::new(start, access_end),
         });
 
         if let Some(&(scope, raw)) = calls.get(&(start, access_end, is_replacement)) {
-            let Some(arguments) = call_arguments(source, values, index, scope, raw) else {
+            let Some(arguments) = call_arguments(values, index, scope, raw) else {
                 continue;
             };
             live_calls.push(CallSite {
@@ -176,7 +174,7 @@ pub(super) fn namespace_access_facts(
                 scope: lexical_scope(scope),
                 phase: phase_for_scope(index, scope),
                 guards: Vec::new(),
-                span: Span::new(*source, node_range(raw).start, node_range(raw).end),
+                span: TextRange::new(node_range(raw).start, node_range(raw).end),
             });
         }
     }
@@ -184,7 +182,6 @@ pub(super) fn namespace_access_facts(
 }
 
 pub(super) fn collect_active_bindings(
-    source: SourceId,
     context: &OakParseContext,
     calls: &Calls,
     values: &ValueOrigins<'_>,
@@ -212,17 +209,17 @@ pub(super) fn collect_active_bindings(
             continue;
         };
         let certain = !if_regions.iter().any(|region| {
-            region.then_branch.contains_range(call.span.range())
+            region.then_branch.contains_range(call.span)
                 || region
                     .else_branch
-                    .is_some_and(|branch| branch.contains_range(call.span.range()))
+                    .is_some_and(|branch| branch.contains_range(call.span))
         });
         bindings.push(ActiveBindingDef {
             name: name.clone(),
             target,
             certain,
             guards: call.guards.clone(),
-            span: Span::new(source, call.span.start, call.span.end),
+            span: TextRange::new(call.span.start, call.span.end),
         });
     }
     bindings
@@ -235,7 +232,7 @@ fn environment_target(
     expressions: &[AnyRExpression],
     argument: &CallArgument,
 ) -> Option<StaticEnvironment> {
-    let range = argument.span.as_ref()?.range();
+    let range = argument.span?;
     let expression = expressions
         .iter()
         .find(|expression| node_range(*expression) == range)?;
@@ -285,7 +282,6 @@ fn formal_argument<'a>(
 }
 
 pub(super) fn collect_namespace_uses(
-    source: SourceId,
     expressions: &[AnyRExpression],
     values: &ValueOrigins<'_>,
     calls: &Calls,
@@ -303,7 +299,7 @@ pub(super) fn collect_namespace_uses(
         Some((static_environment_candidate(call)?, call.id()))
     };
     for expression in expressions {
-        let span = ast_span(&source, expression);
+        let span = ast_span(expression);
         if declarations.is_inert(span.start) {
             continue;
         }
@@ -338,7 +334,7 @@ pub(super) fn collect_namespace_uses(
                         } else if member == NAMESPACE_INFO {
                             NamespaceUseKind::Metadata
                         } else {
-                            let span = ast_span(&source, &parent);
+                            let span = ast_span(&parent);
                             match calls.iter().find(|call| {
                                 call.span == span && matches!(call.callee.as_str(), "$" | "[[")
                             }) {
@@ -384,7 +380,7 @@ pub(super) fn collect_namespace_uses(
                 target,
                 producer,
                 operation,
-                span: span.clone(),
+                span,
             });
         }
     }

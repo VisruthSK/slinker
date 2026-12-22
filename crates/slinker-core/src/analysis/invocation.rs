@@ -239,7 +239,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
         site: ParsedSite<'_>,
         parsed: &ParsedRFile,
         expression: &ParsedExpression,
-        function_span: &Span,
+        function_span: &crate::syntax::TextRange,
     ) -> Result<Option<Invocation>> {
         for call in &expression.calls {
             if call.callee == "do.call" {
@@ -259,6 +259,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
             };
             if call.arg_span(function) != Some(function_span)
                 || !self.call_resolves_definitely_to_base(
+                    site.source,
                     site.package,
                     site.image,
                     site.lexical_environment,
@@ -300,7 +301,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
         parsed: &ParsedRFile,
         expression: &ParsedExpression,
         call: &CallSite,
-        function_span: &Span,
+        function_span: &crate::syntax::TextRange,
     ) -> Result<Option<Invocation>> {
         let formals = ["what", "args", "quote", "envir"];
         let span_of = |formal: &str| {
@@ -322,6 +323,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
         };
         let resolves_to_base = |state: &Self, call: &CallSite| {
             state.call_resolves_definitely_to_base(
+                site.source,
                 site.package,
                 site.image,
                 site.lexical_environment,
@@ -383,8 +385,9 @@ impl<P: PackageProvider> AnalyzerState<P> {
             let Some(callables) = declared_callables(parsed, call, function) else {
                 continue;
             };
-            if !self.guards_active(site, &call.guards, &call.span)?
+            if !self.guards_active(site, &call.guards, &call.span.in_source(site.source))?
                 || !self.call_resolves_definitely_to_base(
+                    site.source,
                     site.package,
                     site.image,
                     site.lexical_environment,
@@ -410,7 +413,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     site.package,
                     Some(site.binding),
                     resolution,
-                    call.span.clone(),
+                    call.span.in_source(site.source),
                     ReferenceUse::Recorded,
                 );
                 if let Some(target) = target {

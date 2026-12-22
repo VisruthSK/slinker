@@ -12,14 +12,20 @@ use crate::syntax::{CallSite, CalleeKind, PackageRef, StaticArg};
 use super::relocation::PendingRelocation;
 
 impl<P: PackageProvider> AnalyzerState<P> {
-    pub(super) fn dataset_access(&self, from: NodeId, package: PackageId, reference: &PackageRef) {
+    pub(super) fn dataset_access(
+        &self,
+        source_id: crate::syntax::SourceId,
+        from: NodeId,
+        package: PackageId,
+        reference: &PackageRef,
+    ) {
         let dataset = DatasetName::from(reference.symbol.as_str());
         self.require_at(
             from,
             Need::Activation { package },
             EdgeKind::NamespaceLoad,
             "qualified dataset access requires activation",
-            Some(reference.span.clone()),
+            Some(reference.span.in_source(source_id)),
         );
         self.require_at(
             from,
@@ -32,12 +38,12 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 "{}::{} resolves to a lazy-loaded dataset",
                 reference.package, reference.symbol
             ),
-            Some(reference.span.clone()),
+            Some(reference.span.in_source(source_id)),
         );
         self.relocations
             .lock()
             .push(PendingRelocation::DatasetAccess {
-                source: reference.span.clone(),
+                source: reference.span.in_source(source_id),
                 package,
                 dataset,
             });
@@ -46,6 +52,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
     pub(super) fn data_call(
         &self,
         caller @ Caller {
+            source: _,
             node: from,
             package: current,
             binding,
@@ -63,7 +70,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 Some(binding),
                 RejectCode::DynamicLookup,
                 "data() without `package` searches the attached packages, which can include a Linked package whose installation is removed",
-                Some(call.span.clone()),
+                Some(call.span.in_source(caller.source)),
             );
             return Ok(());
         };
@@ -72,16 +79,20 @@ impl<P: PackageProvider> AnalyzerState<P> {
             return Ok(());
         };
         let name = name.clone();
-        match self.discovered_package(from, current, call, &name)? {
+        match self.discovered_package(caller.source, from, current, call, &name)? {
             Discovered::Linked(target) => {
-                self.linked_data_call(from, current, call, package_index, target, &name)
+                self.linked_data_call(caller, call, package_index, target, &name)
             }
             Discovered::Missing => {
-                self.missing_package_call(from, current, call, &name);
+                self.missing_package_call(caller.source, from, current, call, &name);
                 Ok(())
             }
             Discovered::Optional => {
-                self.optional_availability_blocker(caller, &name, &call.span);
+                self.optional_availability_blocker(
+                    caller,
+                    &name,
+                    &call.span.in_source(caller.source),
+                );
                 Ok(())
             }
             Discovered::Settled => Ok(()),
@@ -90,13 +101,18 @@ impl<P: PackageProvider> AnalyzerState<P> {
 
     fn linked_data_call(
         &self,
-        from: NodeId,
-        current: PackageId,
+        caller: Caller<'_>,
         call: &CallSite,
         package_index: usize,
         target: PackageId,
         name: &str,
     ) -> Result<()> {
+        let Caller {
+            source: source_id,
+            node: from,
+            package: current,
+            ..
+        } = caller;
         let blocked = |state: &Self, code: RejectCode, problem: String| {
             state.diagnostic(
                 from,
@@ -104,7 +120,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 None,
                 code,
                 format!("data() on Linked `{name}` {problem}"),
-                Some(call.span.clone()),
+                Some(call.span.in_source(source_id)),
             );
         };
         let mut sets = Vec::<DataSetId>::new();
@@ -140,7 +156,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
             );
             return Ok(());
         }
-        let Some(source) = call.arg_span(package_index).cloned() else {
+        let Some(source) = call.arg_span(package_index).map(|r| r.in_source(source_id)) else {
             blocked(
                 self,
                 RejectCode::UnsupportedRootTransformation,
@@ -175,7 +191,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 Need::Activation { package: target },
                 EdgeKind::NamespaceLoad,
                 format!("data() names declared dependency `{name}`"),
-                Some(call.span.clone()),
+                Some(call.span.in_source(source_id)),
             );
         }
         for (set, object) in required {
@@ -187,7 +203,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 },
                 EdgeKind::Dataset,
                 format!("data({set}, package = \"{name}\") loads `{object}`"),
-                Some(call.span.clone()),
+                Some(call.span.in_source(source_id)),
             );
         }
         self.relocations
@@ -204,6 +220,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
 impl<P: PackageProvider> AnalyzerState<P> {
     pub(super) fn is_search_path_data_call(
         &self,
+        source_id: crate::syntax::SourceId,
         current: PackageId,
         image: &PackageImage,
         lexical_environment: &EnvironmentLabel,
@@ -216,7 +233,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
             return Ok(false);
         }
         Ok(matches!(
-            self.resolved_call(current, image, lexical_environment, call)?
+            self.resolved_call(source_id, current, image, lexical_environment, call)?
                 .target(),
             Some(Resolution::OpenDynamic(OpenReason::Unresolved(_)))
         ))

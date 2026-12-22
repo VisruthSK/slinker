@@ -1,31 +1,31 @@
 use crate::package::{Atom, BindingName, PackageName};
-use crate::syntax::source::{Span, TextRange};
+use crate::syntax::source::{SourceId, TextRange};
 
 use std::collections::BTreeSet;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NameRefKind {
     External,
     ConditionalFallthrough,
     MaybeLocal,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct NameRef {
     pub name: BindingName,
     pub kind: NameRefKind,
     pub phase: EvalPhase,
     pub guards: Vec<PackageGuard>,
-    pub span: Span,
+    pub span: TextRange,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EvalPhase {
     Materialization,
     Runtime,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub enum PackageGuard {
     Available(PackageName),
     Loaded(PackageName),
@@ -40,31 +40,31 @@ impl PackageGuard {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct PackageRef {
     pub package: PackageName,
     pub symbol: BindingName,
     pub internal: bool,
     pub guards: Vec<PackageGuard>,
-    pub span: Span,
+    pub span: TextRange,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CalleeKind {
     DefinitelyLexical,
     DefinitelyExternal,
     ConditionalFallthrough,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq, Hash)]
 pub enum QualifiedCall {
     Exported(Atom),
     Internal(Atom),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct CallId {
-    pub span: Span,
+    pub span: TextRange,
     pub callee: Atom,
     pub qualification: Option<QualifiedCall>,
 }
@@ -77,7 +77,7 @@ impl QualifiedCall {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct CallSite {
     pub callee: Atom,
     pub callee_kind: CalleeKind,
@@ -86,14 +86,14 @@ pub struct CallSite {
     pub scope: LexicalScopeId,
     pub phase: EvalPhase,
     pub guards: Vec<PackageGuard>,
-    pub span: Span,
+    pub span: TextRange,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct CallArgument {
     pub value: Option<StaticArg>,
     pub name: Option<Atom>,
-    pub span: Option<Span>,
+    pub span: Option<TextRange>,
     pub is_local_closure: bool,
     pub binding: Option<LexicalBindingId>,
 }
@@ -101,7 +101,7 @@ pub struct CallArgument {
 impl CallSite {
     pub fn id(&self) -> CallId {
         CallId {
-            span: self.span.clone(),
+            span: self.span,
             callee: self.callee.clone(),
             qualification: self.qualification.clone(),
         }
@@ -121,7 +121,7 @@ impl CallSite {
         self.arguments.get(index)?.name.as_deref()
     }
 
-    pub fn arg_span(&self, index: usize) -> Option<&Span> {
+    pub fn arg_span(&self, index: usize) -> Option<&TextRange> {
         self.arguments.get(index)?.span.as_ref()
     }
 
@@ -136,58 +136,58 @@ impl CallSite {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct ResourceRef {
     pub package: ResourcePackage,
     pub arguments: ResourceArguments,
     pub guards: Vec<PackageGuard>,
     pub scope: LexicalScopeId,
-    pub span: Span,
+    pub span: TextRange,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub enum ResourceArguments {
     Static { path: String, must_work: bool },
     Unsupported,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub enum ResourcePackage {
     Literal(String),
     Computed(Option<LexicalBindingId>),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub enum StaticArg {
     Logical(bool),
     String(Atom),
     Symbol(Atom),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub enum StaticEnvironment {
     Unproved,
     ClosureBinding(BindingName),
     Namespace(PackageName),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct ActiveBindingDef {
     pub name: Atom,
     pub target: StaticEnvironment,
     pub certain: bool,
     pub guards: Vec<PackageGuard>,
-    pub span: Span,
+    pub span: TextRange,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SyntaxEffectKind {
     SuperAssignment,
     IndirectPackageWrite,
     UnsupportedAssignmentTarget,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct SyntaxEffect {
     pub kind: SyntaxEffectKind,
     pub target: Option<Atom>,
@@ -195,10 +195,10 @@ pub struct SyntaxEffect {
     pub value_symbol: Option<Atom>,
     pub phase: EvalPhase,
     pub guards: Vec<PackageGuard>,
-    pub span: Span,
+    pub span: TextRange,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SemanticIssueKind {
     UnsupportedControl,
     AmbiguousEffect,
@@ -208,14 +208,14 @@ pub enum SemanticIssueKind {
     InvalidDeclaration,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct SemanticIssue {
     pub kind: SemanticIssueKind,
     pub message: String,
-    pub span: Option<Span>,
+    pub span: Option<TextRange>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone)]
 pub struct Calls(Vec<CallSite>);
 
 impl Calls {
@@ -250,7 +250,9 @@ impl Calls {
             .find(|call| call.span.end == range.end)
     }
 
-    pub(super) fn guards_mut(&mut self) -> impl Iterator<Item = (&Span, &mut Vec<PackageGuard>)> {
+    pub(super) fn guards_mut(
+        &mut self,
+    ) -> impl Iterator<Item = (&TextRange, &mut Vec<PackageGuard>)> {
         self.0.iter_mut().map(|call| (&call.span, &mut call.guards))
     }
 }
@@ -272,9 +274,9 @@ impl<'a> IntoIterator for &'a Calls {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone)]
 pub struct ParsedExpression {
-    pub span: Span,
+    pub span: TextRange,
     pub assigned_value_start: Option<usize>,
     pub parameters: Vec<Atom>,
     pub used_parameters: Vec<Atom>,
@@ -289,28 +291,28 @@ pub struct ParsedExpression {
     pub namespace_uses: Vec<NamespaceUse>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct PinnedDefault {
     pub name: Atom,
     pub value: Atom,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct NamespaceInfoRead {
     pub receiver: NamespaceInfoReceiver,
     pub field: Option<String>,
-    pub span: Span,
+    pub span: TextRange,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct NamespaceUse {
     pub target: StaticEnvironment,
     pub producer: CallId,
     pub operation: NamespaceUseKind,
-    pub span: Span,
+    pub span: TextRange,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub enum NamespaceUseKind {
     Read {
         binding: BindingName,
@@ -326,7 +328,7 @@ pub enum NamespaceUseKind {
     Escape,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub enum NamespaceInfoReceiver {
     Lexical,
     Namespace(PackageName),
@@ -335,37 +337,64 @@ pub enum NamespaceInfoReceiver {
 
 #[derive(Debug, Clone)]
 pub struct ParsedRFile {
+    pub source: SourceId,
+    pub facts: ParsedFacts,
+}
+
+impl std::ops::Deref for ParsedRFile {
+    type Target = ParsedFacts;
+    fn deref(&self) -> &ParsedFacts {
+        &self.facts
+    }
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct ParsedFacts {
     pub expressions: Vec<ParsedExpression>,
     pub issues: Vec<SemanticIssue>,
     pub scope_parents: Vec<Option<LexicalScopeId>>,
     pub declarations: Vec<BindingDeclaration>,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(
+    serde::Serialize,
+    serde::Deserialize,
+    Debug,
+    Clone,
+    Copy,
+    Default,
+    PartialEq,
+    Eq,
+    Hash,
+    PartialOrd,
+    Ord,
+)]
 pub struct LexicalScopeId(pub u32);
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct LexicalBindingId {
     pub defining_scope: LexicalScopeId,
     pub name: Atom,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct BindingDeclaration {
     pub declaring_scope: LexicalScopeId,
     pub binding: LexicalBindingId,
     pub domain: DeclaredDomain,
-    pub span: Span,
+    pub span: TextRange,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub enum DeclaredDomain {
     Classes(Vec<Vec<String>>),
     Strings(BTreeSet<String>),
     Callables(BTreeSet<DeclaredCallable>),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash,
+)]
 pub struct DeclaredCallable {
     pub package: Option<PackageName>,
     pub name: BindingName,

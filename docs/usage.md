@@ -117,7 +117,7 @@ Provenance explains a result and never decides one: finalization reads typed req
 
 ## Cache
 
-Slinker keeps a persistent cache of installed-package inspection results (package indexes, binding images, private environments, syntax normalizations, dispatch queries). Entries are keyed by the exact installed image, target R, and analyzer schema, and stored in a SQLite database per schema.
+Slinker caches package indexes, binding images, private environments, syntax normalizations, dispatch queries and parsed functions in a SQLite database per schema. Installed-package inspection results depend on the installed image and target R. A parsed function can be reused when its text and parser are unchanged and the names the parser consulted still resolve the same way.
 
 ```text
 slinker cache dir              print the cache directory

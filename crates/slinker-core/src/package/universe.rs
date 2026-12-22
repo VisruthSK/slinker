@@ -231,6 +231,15 @@ impl<P: PackageProvider> TargetUniverse<P> {
         self.store.inspect_dataset(&self.entry(id).package, name)
     }
 
+    pub(crate) fn parse_binding(
+        &self,
+        source: SourceId,
+        text: &str,
+        context: OakParseContext,
+    ) -> std::result::Result<ParsedRFile, String> {
+        self.store.parse_binding(source, text, context)
+    }
+
     pub fn validate_syntax(&self, source: &str) -> Result<SyntaxValidation> {
         self.store.validate_syntax(source)
     }
@@ -276,3 +285,4 @@ impl PackageSources {
 #[cfg(test)]
 #[path = "../../tests/unit/package/universe.rs"]
 mod tests;
+use crate::syntax::{OakParseContext, ParsedRFile, SourceId};

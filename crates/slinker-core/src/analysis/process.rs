@@ -15,7 +15,7 @@ use crate::package::{
 };
 use crate::profile::{self, Counter, Probe};
 use crate::syntax::{
-    ActiveBindingDef, NameRefKind, NamespaceInfoReceiver, OakParser, ParsedExpression, ParsedRFile,
+    ActiveBindingDef, NameRefKind, NamespaceInfoReceiver, ParsedExpression, ParsedRFile,
     SemanticIssueKind, SourceId, SourceKey, Span, StaticEnvironment, SyntaxEffect,
     SyntaxEffectKind,
 };
@@ -555,6 +555,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
         parsed: &ParsedRFile,
     ) -> Result<()> {
         let site = ParsedSite {
+            source: parsed.source,
             node,
             package,
             image,
@@ -566,13 +567,23 @@ impl<P: PackageProvider> AnalyzerState<P> {
             self.register_active_bindings(site, expression)?;
             self.process_package_refs(site, expression)?;
             for call in &expression.calls {
-                if self.guards_active(site, &call.guards, &call.span)? {
-                    self.resolved_call(site.package, site.image, site.lexical_environment, call)?;
+                if self.guards_active(site, &call.guards, &call.span.in_source(site.source))? {
+                    self.resolved_call(
+                        site.source,
+                        site.package,
+                        site.image,
+                        site.lexical_environment,
+                        call,
+                    )?;
                 }
             }
             self.process_references(site, parsed, expression)?;
             for resource in &expression.resource_refs {
-                if !self.guards_active(site, &resource.guards, &resource.span)? {
+                if !self.guards_active(
+                    site,
+                    &resource.guards,
+                    &resource.span.in_source(site.source),
+                )? {
                     continue;
                 }
                 self.resource_access(site, parsed, expression, resource)?;
@@ -602,7 +613,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 Some(site.binding),
                 code,
                 issue.message.clone(),
-                issue.span.clone(),
+                issue.span.map(|range| range.in_source(site.source)),
             );
         }
     }
@@ -616,7 +627,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
             if site.binding != ".onLoad" || !active.certain {
                 continue;
             }
-            if !self.guards_active(site, &active.guards, &active.span)? {
+            if !self.guards_active(site, &active.guards, &active.span.in_source(site.source))? {
                 continue;
             }
             if self.active_binding_targets_current_namespace(
@@ -643,7 +654,11 @@ impl<P: PackageProvider> AnalyzerState<P> {
         let _span = profile::span(Probe::ProcessReferences);
         let enclosure_known = !site.lexical_environment.is_unsupported();
         for reference in &expression.references {
-            if !self.guards_active(site, &reference.guards, &reference.span)? {
+            if !self.guards_active(
+                site,
+                &reference.guards,
+                &reference.span.in_source(site.source),
+            )? {
                 continue;
             }
             if expression.namespace_info_reads.iter().any(|read| {
@@ -698,7 +713,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 site.package,
                 Some(site.binding),
                 resolved,
-                reference.span.clone(),
+                reference.span.in_source(site.source),
                 ReferenceUse::Recorded,
             );
         }
@@ -711,7 +726,11 @@ impl<P: PackageProvider> AnalyzerState<P> {
         expression: &ParsedExpression,
     ) -> Result<()> {
         for reference in &expression.package_refs {
-            if !self.guards_active(site, &reference.guards, &reference.span)? {
+            if !self.guards_active(
+                site,
+                &reference.guards,
+                &reference.span.in_source(site.source),
+            )? {
                 continue;
             }
             let direct = expression
@@ -722,6 +741,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                         && call.callee.as_str() == reference.symbol.as_str()
                 });
             self.namespace_access(
+                site.source,
                 site.node,
                 site.package,
                 reference,
@@ -754,18 +774,28 @@ impl<P: PackageProvider> AnalyzerState<P> {
     ) -> Result<()> {
         let _span = profile::span(Probe::ProcessCalls);
         for call in &expression.calls {
-            if !self.guards_active(site, &call.guards, &call.span)? {
+            if !self.guards_active(site, &call.guards, &call.span.in_source(site.source))? {
                 continue;
             }
-            if let Some(callable) =
-                self.call_target(site.package, site.image, site.lexical_environment, call)?
-            {
+            if let Some(callable) = self.call_target(
+                site.source,
+                site.package,
+                site.image,
+                site.lexical_environment,
+                call,
+            )? {
                 self.record_invocation(parsed, callable, call)?;
             }
             self.retain_lexical_s3_methods(site, call)?;
             if matches!(call.callee.as_str(), "UseMethod" | "NextMethod")
                 && self
-                    .resolved_call(site.package, site.image, site.lexical_environment, call)?
+                    .resolved_call(
+                        site.source,
+                        site.package,
+                        site.image,
+                        site.lexical_environment,
+                        call,
+                    )?
                     .base()
             {
                 self.s3_dispatch(site, parsed, Some(&expression.parameters), call)?;
@@ -795,7 +825,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                             Some(site.binding),
                             RejectCode::UnsupportedRootTransformation,
                             format!("reads `.__NAMESPACE__.` field `{field}`, which the synthetic `{name}` namespace does not reproduce"),
-                            Some(read.span.clone()),
+                            Some(read.span.in_source(site.source)),
                         );
                     }
                 }
@@ -806,7 +836,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                             package: site.package,
                             binding: site.binding.into(),
                             field: field.into(),
-                            span: read.span.clone(),
+                            span: read.span.in_source(site.source),
                         },
                     );
                 }
@@ -833,6 +863,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 .map(|names| names.into_iter().map(Into::into).collect());
             self.reflection.lock().namespace_uses.push(
                 super::reflection::NamespaceUseObservation {
+                    source: site.source,
                     node: site.node,
                     owner: site.package,
                     binding: site.binding.into(),
@@ -848,7 +879,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
         let _span = profile::span(Probe::ProcessEffects);
         let enclosure_known = !site.lexical_environment.is_unsupported();
         for effect in &expression.effects {
-            if !self.guards_active(site, &effect.guards, &effect.span)? {
+            if !self.guards_active(site, &effect.guards, &effect.span.in_source(site.source))? {
                 continue;
             }
             match effect.kind {
@@ -863,14 +894,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                         });
                         continue;
                     }
-                    self.handle_superassignment(
-                        site.node,
-                        site.package,
-                        site.image,
-                        site.binding,
-                        site.lexical_environment,
-                        effect,
-                    )?;
+                    self.handle_superassignment(site, effect)?;
                 }
                 SyntaxEffectKind::IndirectPackageWrite
                 | SyntaxEffectKind::UnsupportedAssignmentTarget => {
@@ -880,7 +904,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                         Some(site.binding),
                         RejectCode::UnsupportedTopLevelEffect,
                         format!("unsupported R effect: {:?}", effect.kind),
-                        Some(effect.span.clone()),
+                        Some(effect.span.in_source(site.source)),
                     );
                 }
             }
@@ -911,7 +935,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
             return Ok(None);
         };
         let context = self.oak_parse_context(id, image, lexical_environment)?;
-        match OakParser.parse_binding_with_context(source, source_text.as_ref(), &context) {
+        match self.packages.parse_binding(source, source_text, context) {
             Ok(parsed) => {
                 let parsed = Arc::new(parsed);
                 self.parses.lock().store(key, Arc::clone(&parsed));
@@ -1093,15 +1117,15 @@ impl<P: PackageProvider> AnalyzerState<P> {
         })
     }
 
-    fn handle_superassignment(
-        &self,
-        from: NodeId,
-        package: PackageId,
-        image: &PackageImage,
-        binding: &str,
-        lexical_environment: &EnvironmentLabel,
-        effect: &SyntaxEffect,
-    ) -> Result<()> {
+    fn handle_superassignment(&self, site: ParsedSite<'_>, effect: &SyntaxEffect) -> Result<()> {
+        let ParsedSite {
+            source: source_id,
+            node: from,
+            package,
+            image,
+            binding,
+            lexical_environment,
+        } = site;
         if let Some(value) = &effect.value_symbol
             && !is_r_constant(value)
         {
@@ -1111,7 +1135,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 package,
                 Some(binding),
                 resolved,
-                effect.span.clone(),
+                effect.span.in_source(source_id),
                 ReferenceUse::Unrecorded,
             );
         }
@@ -1127,7 +1151,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 Some(binding),
                 RejectCode::EnvironmentMutation,
                 "dynamic superassignment target cannot be resolved",
-                Some(effect.span.clone()),
+                Some(effect.span.in_source(source_id)),
             );
             return Ok(());
         };
@@ -1144,7 +1168,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 },
                 EdgeKind::Effect,
                 format!("superassignment mutates enclosing binding `{target_binding}`"),
-                Some(effect.span.clone()),
+                Some(effect.span.in_source(source_id)),
             ),
             Resolution::Static(BindingTarget::Private {
                 package: owner,
@@ -1161,7 +1185,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 format!(
                     "superassignment mutates private binding `{target_binding}` in {environment}"
                 ),
-                Some(effect.span.clone()),
+                Some(effect.span.in_source(source_id)),
             ),
             _ => self.diagnostic(
                 from,
@@ -1171,7 +1195,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 format!(
                     "superassignment target `{target}` does not resolve to a mutable enclosing lexical/package/private binding"
                 ),
-                Some(effect.span.clone()),
+                Some(effect.span.in_source(source_id)),
             ),
         }
         Ok(())

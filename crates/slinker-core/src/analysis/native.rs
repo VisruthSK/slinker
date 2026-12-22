@@ -87,7 +87,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 Some(binding),
                 RejectCode::UnknownNativeEffects,
                 format!("native routine `{selector}` in `{component}` has no semantic summary"),
-                Some(call.span.clone()),
+                Some(call.span.in_source(parsed.source)),
             );
             return Ok(());
         };
@@ -100,7 +100,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     Some(binding),
                     RejectCode::UnknownNativeEffects,
                     format!("native routine `{selector}` has invalid callback argument position 0"),
-                    Some(call.span.clone()),
+                    Some(call.span.in_source(parsed.source)),
                 );
                 continue;
             }
@@ -115,7 +115,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     format!(
                         "native routine `{selector}` invokes callback argument #{position}, but the call site does not supply a statically known R callable"
                     ),
-                    Some(call.span.clone()),
+                    Some(call.span.in_source(parsed.source)),
                 );
                 continue;
             };
@@ -125,7 +125,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     callback_owner,
                     EdgeKind::Callback,
                     format!("native routine `{selector}` invokes locally defined callback argument #{position} `{callback_name}`"),
-                    Some(call.span.clone()),
+                    Some(call.span.in_source(parsed.source)),
                 );
                 continue;
             }
@@ -139,7 +139,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 binding,
                 selector,
                 position,
-                span: &call.span,
+                span: &call.span.in_source(parsed.source),
             };
             match declared {
                 Some(callables) => {
@@ -262,6 +262,7 @@ OpenReason::Unresolved(_)) => self.diagnostic(
 
     pub(super) fn linked_native_selector(
         &self,
+        source_id: crate::syntax::SourceId,
         from: NodeId,
         current: PackageId,
         image: &PackageImage,
@@ -295,7 +296,7 @@ OpenReason::Unresolved(_)) => self.diagnostic(
                     .any(|routine| routine.name == *symbol)
             })
             .map(|(interface, _)| interface);
-        let source = call.arg_span(index).cloned();
+        let source = call.arg_span(index).map(|r| r.in_source(source_id));
         match (native.library.name_lookup(), source, registered) {
             (Some(NameLookup::Forced), _, _) if !names_other_library => {}
             (Some(NameLookup::Allowed), Some(source), Some(interface)) if !names_other_library => {
@@ -316,13 +317,14 @@ OpenReason::Unresolved(_)) => self.diagnostic(
                     "{} selector \"{symbol}\" of Linked `{component}` cannot preserve registered lookup and argument validation through its own DLL copy",
                     call.callee
                 ),
-                Some(call.span.clone()),
+                Some(call.span.in_source(source_id)),
             ),
         }
     }
 
     pub(super) fn linked_native_symbol_query(
         &self,
+        source_id: crate::syntax::SourceId,
         from: NodeId,
         current: PackageId,
         image: &PackageImage,
@@ -355,7 +357,7 @@ OpenReason::Unresolved(_)) => self.diagnostic(
                         format!(
                             "getNativeSymbolInfo(\"{symbol}\") searches every loaded DLL, including another copy of this Linked package's"
                         ),
-                        Some(call.span.clone()),
+                        Some(call.span.in_source(source_id)),
                     );
                 }
             }
@@ -370,7 +372,7 @@ OpenReason::Unresolved(_)) => self.diagnostic(
                 };
                 match (
                     native.library.name_lookup(),
-                    call.arg_span(index).cloned(),
+                    call.arg_span(index).map(|r|r.in_source(source_id)),
                 ) {
                     (Some(NameLookup::Forced), _) => {}
                     (Some(NameLookup::Allowed), Some(source)) => {
@@ -389,7 +391,7 @@ OpenReason::Unresolved(_)) => self.diagnostic(
                         format!(
                             "getNativeSymbolInfo() names Linked DLL `{library}`, which cannot be resolved through its own copy"
                         ),
-                        Some(call.span.clone()),
+                        Some(call.span.in_source(source_id)),
                     ),
                 }
             }
@@ -399,7 +401,7 @@ OpenReason::Unresolved(_)) => self.diagnostic(
                 Some(binding),
                 RejectCode::DynamicLookup,
                 "getNativeSymbolInfo() with a computed PACKAGE can name a Linked DLL",
-                Some(call.span.clone()),
+                Some(call.span.in_source(source_id)),
             ),
         }
     }

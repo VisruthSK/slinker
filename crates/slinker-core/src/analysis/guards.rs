@@ -42,6 +42,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
     pub(super) fn optional_availability_blocker(
         &self,
         Caller {
+            source: _,
             node: from,
             package: current,
             binding,

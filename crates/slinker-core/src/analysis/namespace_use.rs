@@ -149,7 +149,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                         self.reflection.lock().written_callables.push((
                             package,
                             name.as_str().into(),
-                            call.span.clone(),
+                            call.span.in_source(mutation.source),
                         ));
                         safe = true;
                     }
@@ -159,7 +159,8 @@ impl<P: PackageProvider> AnalyzerState<P> {
                             .lock()
                             .values()
                             .find(|fact| {
-                                &fact.syntax().span == span
+                                fact.source == mutation.source
+                                    && &fact.syntax().span == span
                                     && fact.base()
                                     && fact.name().is_some_and(|name| {
                                         matches!(
@@ -230,7 +231,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                                 || self.calls.lock().values().any(|fact| {
                                     fact.base()
                                         && fact.syntax().qualification.is_none()
-                                        && fact.syntax().span.source == call.span.source
+                                        && fact.source == mutation.source
                                         && fact.name().is_some_and(|callee| callee == name.as_str())
                                 })
                         }
@@ -241,7 +242,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
             }
             if !safe {
                 self.diagnostic(mutation.node, mutation.package, Some(&mutation.binding), RejectCode::EnvironmentMutation,
-                    "namespace or frame mutation has no established stable callee and binding target", Some(call.span.clone()));
+                    "namespace or frame mutation has no established stable callee and binding target", Some(call.span.in_source(mutation.source)));
             }
         }
         let written_callables = std::mem::take(&mut self.reflection.lock().written_callables);
@@ -333,7 +334,12 @@ impl<P: PackageProvider> AnalyzerState<P> {
         let mut added = false;
         for observation in &observations {
             let usage = &observation.usage;
-            let Some(producer) = self.calls.lock().get(&usage.producer).cloned() else {
+            let Some(producer) = self
+                .calls
+                .lock()
+                .get(&(observation.source, usage.producer.clone()))
+                .cloned()
+            else {
                 continue;
             };
             if !producer.base() {
@@ -344,7 +350,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     if self
                         .calls
                         .lock()
-                        .get(accessor)
+                        .get(&(observation.source, accessor.clone()))
                         .is_some_and(|call| call.base())
                     {
                         NamespaceAction::Read(binding.as_str().into())
@@ -358,7 +364,12 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 NamespaceUseKind::Metadata | NamespaceUseKind::Alias => NamespaceAction::Supported,
                 NamespaceUseKind::Escape => NamespaceAction::Escape,
                 NamespaceUseKind::Argument { call, index } => {
-                    let Some(consumer) = self.calls.lock().get(call).cloned() else {
+                    let Some(consumer) = self
+                        .calls
+                        .lock()
+                        .get(&(observation.source, call.clone()))
+                        .cloned()
+                    else {
                         continue;
                     };
                     if !consumer.base() {
@@ -367,7 +378,9 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     {
                         let peer = consumer.syntax().arg_span(1 - index);
                         let other = peer.and_then(|span| {
-                            observations.iter().find(|other| &other.usage.span == span)
+                            observations.iter().find(|other| {
+                                other.source == observation.source && &other.usage.span == span
+                            })
                         });
                         let paired = match other {
                             Some(other) => matches!(
@@ -383,7 +396,8 @@ impl<P: PackageProvider> AnalyzerState<P> {
                                         .lock()
                                         .values()
                                         .find(|fact| {
-                                            &fact.syntax().span == span
+                                            fact.source == observation.source
+                                                && &fact.syntax().span == span
                                                 && fact.base()
                                                 && fact.name().is_some_and(|name| name == "topenv")
                                                 && fact.syntax().arg_count() == 0
@@ -433,7 +447,9 @@ impl<P: PackageProvider> AnalyzerState<P> {
             if matches!(&action, NamespaceAction::Write(_))
                 && let NamespaceUseKind::Argument { call, .. } = &usage.operation
             {
-                self.reflection.lock().prove_mutation(call.span.clone());
+                self.reflection
+                    .lock()
+                    .prove_mutation(call.span.in_source(observation.source));
             }
             let target = self.namespace_target(observation)?;
             let mut problem: Option<String> = None;
@@ -458,7 +474,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                         self.reflection.lock().written_callables.push((
                             package,
                             name.into(),
-                            usage.span.clone(),
+                            usage.span.in_source(observation.source),
                         ));
                     }
                 }
@@ -492,7 +508,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                                 },
                                 EdgeKind::Lexical,
                                 "namespace value exposes this binding".into(),
-                                Some(usage.span.clone()),
+                                Some(usage.span.in_source(observation.source)),
                                 ReferenceUse::Unrecorded,
                             );
                             added = true;
@@ -522,7 +538,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     Some(&observation.binding),
                     RejectCode::UnsupportedRootTransformation,
                     problem,
-                    Some(usage.span.clone()),
+                    Some(usage.span.in_source(observation.source)),
                 );
             }
         }

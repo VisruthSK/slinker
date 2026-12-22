@@ -6,7 +6,7 @@ use crate::syntax::facts::{
     ResourcePackage, ResourceRef, SemanticIssue, SemanticIssueKind, StaticArg, SyntaxEffect,
     SyntaxEffectKind,
 };
-use crate::syntax::source::{SourceId, Span, TextRange};
+use crate::syntax::source::{SourceId, TextRange};
 use air_r_parser::{RParserOptions, parse};
 use air_r_syntax::{AnyRExpression, RCall, RRoot};
 use biome_rowan::{AstNode, AstSeparatedList};
@@ -33,6 +33,7 @@ mod proofs;
 #[path = "../../../tests/unit/syntax/oak/parser.rs"]
 mod tests;
 
+pub(crate) use context::Lookups;
 pub use context::OakParseContext;
 pub(crate) use context::SharedNames;
 pub(crate) use context::{NamespaceImportResolution, NamespaceImports};
@@ -236,7 +237,7 @@ fn argument_binding(
 }
 
 fn with_value_start(mut parsed: ParsedRFile, value_start: Option<usize>) -> ParsedRFile {
-    if let Some(expression) = parsed.expressions.first_mut() {
+    if let Some(expression) = parsed.facts.expressions.first_mut() {
         expression.assigned_value_start = value_start;
     }
     parsed
@@ -280,7 +281,7 @@ fn translate_index(
     let if_regions = if_regions(&nodes, index);
     drop(regions_span);
     let declarations = profile::scoped(Probe::ParseDeclarations, || {
-        collect_declarations(&source, &function_calls, context, index)
+        collect_declarations(&function_calls, context, index)
     });
     let live_uses = collect_live_uses(index, context, &declarations);
     let values = ValueOrigins::new(root, index);
@@ -291,12 +292,11 @@ fn translate_index(
         .collect::<CallsByUse<'_>>();
 
     let mut references = profile::scoped(Probe::ParseReferences, || {
-        name_references(&source, &values, index, &calls_by_use, &live_uses)
+        name_references(&values, index, &calls_by_use, &live_uses)
     });
     let calls_span = profile::span(Probe::ParseCalls);
-    let mut live_calls = lexical_calls(&source, &values, index, &calls_by_use, &live_uses);
+    let mut live_calls = lexical_calls(&values, index, &calls_by_use, &live_uses);
     let translation = Translation {
-        source: &source,
         values: &values,
         root,
         nodes: &nodes,
@@ -328,15 +328,14 @@ fn translate_index(
             .map(|item| (&item.span, &mut item.guards)),
     );
 
-    let resource_refs = collect_resources(source, context, &calls);
+    let resource_refs = collect_resources(context, &calls);
     let active_bindings =
-        collect_active_bindings(source, context, &calls, &values, &expressions, &if_regions);
-    let namespace_uses =
-        collect_namespace_uses(source, &expressions, &values, &calls, &declarations);
+        collect_active_bindings(context, &calls, &values, &expressions, &if_regions);
+    let namespace_uses = collect_namespace_uses(&expressions, &values, &calls, &declarations);
     drop(guards_span);
 
     let effects_span = profile::span(Probe::ParseEffects);
-    let (mut effects, suppressed_reference_spans) = collect_superassignments(source, root, index);
+    let (mut effects, suppressed_reference_spans) = collect_superassignments(root, index);
     suppress_superassignment_references(&mut effects, &mut references, &suppressed_reference_spans);
     apply_guard_regions(
         &guard_regions,
@@ -358,11 +357,10 @@ fn translate_index(
                 .collect::<Vec<_>>()
         })
         .unwrap_or_default();
-    let namespace_info_reads = collect_namespace_info_reads(source, &expressions, &declarations);
-    let mut issues = translate_diagnostics(source, index);
+    let namespace_info_reads = collect_namespace_info_reads(&expressions, &declarations);
+    let mut issues = translate_diagnostics(index);
     issues.extend(declarations.issues);
     issues.extend(shadowed_control_forms(
-        &source,
         context,
         &nodes,
         index,
@@ -373,27 +371,30 @@ fn translate_index(
     let used_parameters = used_parameters(index);
     let pinned_defaults = pinned_defaults(root, index, &calls, &effects);
     Ok(ParsedRFile {
-        expressions: vec![ParsedExpression {
-            span: Span::new(source, 0, text.len()),
-            assigned_value_start: None,
-            parameters: parameters.into_iter().map(Atom::from).collect(),
-            used_parameters,
-            pinned_defaults,
-            references: exact(references),
-            package_refs: exact(package_refs),
-            resource_refs: exact(resource_refs),
-            calls,
-            active_bindings,
-            effects: exact(effects),
-            namespace_info_reads,
-            namespace_uses,
-        }],
-        issues,
-        scope_parents: index
-            .scope_ids()
-            .map(|scope| index.scope(scope).parent().map(lexical_scope))
-            .collect(),
-        declarations: exact(declarations.declarations),
+        source,
+        facts: crate::syntax::facts::ParsedFacts {
+            expressions: vec![ParsedExpression {
+                span: TextRange::new(0, text.len()),
+                assigned_value_start: None,
+                parameters: parameters.into_iter().map(Atom::from).collect(),
+                used_parameters,
+                pinned_defaults,
+                references: exact(references),
+                package_refs: exact(package_refs),
+                resource_refs: exact(resource_refs),
+                calls,
+                active_bindings,
+                effects: exact(effects),
+                namespace_info_reads,
+                namespace_uses,
+            }],
+            issues,
+            scope_parents: index
+                .scope_ids()
+                .map(|scope| index.scope(scope).parent().map(lexical_scope))
+                .collect(),
+            declarations: exact(declarations.declarations),
+        },
     })
 }
 
@@ -468,7 +469,6 @@ fn is_return_keyword(
 }
 
 fn name_references(
-    source: &SourceId,
     values: &ValueOrigins<'_>,
     index: &SemanticIndex,
     calls_by_use: &CallsByUse<'_>,
@@ -499,14 +499,13 @@ fn name_references(
                 kind,
                 phase: live_use.phase,
                 guards: Vec::new(),
-                span: Span::new(*source, live_use.start, live_use.end),
+                span: TextRange::new(live_use.start, live_use.end),
             })
         })
         .collect()
 }
 
 fn lexical_calls(
-    source: &SourceId,
     values: &ValueOrigins<'_>,
     index: &SemanticIndex,
     calls_by_use: &CallsByUse<'_>,
@@ -518,7 +517,7 @@ fn lexical_calls(
         let Some(&raw) = calls_by_use.get(&(live_use.scope, live_use.use_id)) else {
             continue;
         };
-        let Some(arguments) = call_arguments(source, values, index, live_use.scope, raw) else {
+        let Some(arguments) = call_arguments(values, index, live_use.scope, raw) else {
             continue;
         };
         live_calls.push(CallSite {
@@ -529,7 +528,7 @@ fn lexical_calls(
             scope: lexical_scope(live_use.scope),
             phase: live_use.phase,
             guards: Vec::new(),
-            span: Span::new(*source, node_range(raw).start, node_range(raw).end),
+            span: TextRange::new(node_range(raw).start, node_range(raw).end),
         });
     }
     live_calls
@@ -539,7 +538,6 @@ type CallsByUse<'a> = FxHashMap<(ScopeId, UseId), &'a RCall>;
 
 #[derive(Clone, Copy)]
 struct Translation<'a> {
-    source: &'a SourceId,
     values: &'a ValueOrigins<'a>,
     root: &'a RRoot,
     nodes: &'a IndexedNodes<'a>,
@@ -554,7 +552,6 @@ fn syntax_call_facts(
     live_calls: &mut Vec<CallSite>,
 ) {
     let Translation {
-        source,
         nodes,
         values,
         index,
@@ -569,7 +566,7 @@ fn syntax_call_facts(
             continue;
         };
         let node = nodes.of(call);
-        let span = ast_span(source, node);
+        let span = ast_span(node);
         if declarations.is_inert(span.start) {
             continue;
         }
@@ -590,7 +587,7 @@ fn syntax_call_facts(
                 kind,
                 phase,
                 guards: Vec::new(),
-                span: Span::new(*source, callee_range.start, callee_range.end),
+                span: TextRange::new(callee_range.start, callee_range.end),
             });
         }
         let arguments = match node {
@@ -605,14 +602,14 @@ fn syntax_call_facts(
                             binding: argument_binding(index, call.scope, value.as_ref()),
                             value,
                             name: None,
-                            span: Some(ast_span(source, &operand)),
+                            span: Some(ast_span(&operand)),
                             is_local_closure: false,
                         }
                     })
                     .into()
             }
             AnyRExpression::RCall(target) => {
-                match call_arguments(source, values, index, call.scope, target) {
+                match call_arguments(values, index, call.scope, target) {
                     Some(arguments) => arguments,
                     None => continue,
                 }
@@ -642,7 +639,6 @@ fn syntax_callee(index: &SemanticIndex, scope: ScopeId, use_id: UseId) -> (&str,
 }
 
 fn shadowed_control_forms(
-    source: &SourceId,
     context: &OakParseContext,
     nodes: &IndexedNodes<'_>,
     index: &SemanticIndex,
@@ -665,13 +661,13 @@ fn shadowed_control_forms(
             let (name, _) = syntax_callee(index, call.scope, use_id);
             let is_base = context.resolves_to_base(name)
                 && callee_kind(index, call.scope, use_id) == CalleeKind::DefinitelyExternal;
-            (!is_base).then(|| issue(name, ast_span(source, nodes.of(call))))
+            (!is_base).then(|| issue(name, ast_span(nodes.of(call))))
         });
     let returns = live_uses
         .iter()
         .filter(|live_use| live_use.name == "return")
         .filter_map(|live_use| calls_by_use.get(&(live_use.scope, live_use.use_id)))
-        .map(|call| issue("return", ast_span(source, *call)));
+        .map(|call| issue("return", ast_span(*call)));
     forms.chain(returns).collect()
 }
 
@@ -706,13 +702,9 @@ fn suppress_superassignment_references(
     });
 }
 
-fn ast_span(source: &SourceId, node: &impl AstNode<Language = air_r_syntax::RLanguage>) -> Span {
+fn ast_span(node: &impl AstNode<Language = air_r_syntax::RLanguage>) -> TextRange {
     let range = node.syntax().text_trimmed_range();
-    Span::new(
-        *source,
-        text_offset(range.start()),
-        text_offset(range.end()),
-    )
+    TextRange::new(text_offset(range.start()), text_offset(range.end()))
 }
 
 fn phase_for_scope(index: &SemanticIndex, scope: ScopeId) -> EvalPhase {
@@ -727,11 +719,7 @@ fn text_offset(offset: impl Into<u32>) -> usize {
     offset.into() as usize
 }
 
-fn collect_resources(
-    source: SourceId,
-    context: &OakParseContext,
-    calls: &[CallSite],
-) -> Vec<ResourceRef> {
+fn collect_resources(context: &OakParseContext, calls: &[CallSite]) -> Vec<ResourceRef> {
     let mut resources = Vec::new();
     for call in calls {
         if call.callee != "system.file" || !is_base_call(context, call) {
@@ -761,14 +749,13 @@ fn collect_resources(
                 .unwrap_or(ResourceArguments::Unsupported),
             guards: call.guards.clone(),
             scope: call.scope,
-            span: Span::new(source, call.span.start, call.span.end),
+            span: TextRange::new(call.span.start, call.span.end),
         });
     }
     resources
 }
 
 fn collect_superassignments(
-    source: SourceId,
     root: &RRoot,
     index: &SemanticIndex,
 ) -> (Vec<SyntaxEffect>, Vec<(Atom, usize, usize)>) {
@@ -817,16 +804,16 @@ fn collect_superassignments(
                 value_symbol,
                 phase: phase_for_scope(index, site),
                 guards: Vec::new(),
-                span: Span::new(source, span_start, span_end),
+                span: TextRange::new(span_start, span_end),
             });
         }
     }
     (effects, suppressed)
 }
 
-fn translate_diagnostics(source: SourceId, index: &SemanticIndex) -> Vec<SemanticIssue> {
+fn translate_diagnostics(index: &SemanticIndex) -> Vec<SemanticIssue> {
     let span = |range: biome_rowan::TextRange| {
-        Span::new(source, text_offset(range.start()), text_offset(range.end()))
+        TextRange::new(text_offset(range.start()), text_offset(range.end()))
     };
     index
         .diagnostics()
@@ -919,7 +906,6 @@ fn resource_arguments(arguments: &[CallArgument]) -> Option<ResourceArguments> {
 }
 
 fn call_arguments(
-    source: &SourceId,
     values: &ValueOrigins<'_>,
     index: &SemanticIndex,
     scope: ScopeId,
@@ -942,7 +928,7 @@ fn call_arguments(
                     .and_then(|clause| clause.name().ok())
                     .and_then(|name| census::argument_name(&name))
                     .map(Atom::from),
-                span: value.as_ref().map(|value| ast_span(source, value)),
+                span: value.as_ref().map(ast_span),
                 is_local_closure: matches!(value, Some(AnyRExpression::RIdentifier(_)))
                     && value
                         .as_ref()
