@@ -815,6 +815,30 @@ fn conditional_outer_assignment_does_not_fake_capture() {
 }
 
 #[test]
+fn superassignment_needs_a_binding_that_exists_when_the_closure_runs() {
+    let established = |body: &str| {
+        let parsed = parse_source(&format!("outer <- function() {{ {body} }}"));
+        let effects = &parsed.expressions[0].effects;
+        assert_eq!(effects.len(), 1, "{body}");
+        effects[0].target_enclosing_local
+    };
+    for body in [
+        "while (FALSE) x <- 1; function() x <<- 2",
+        "FALSE && (x <- 1); function() x <<- 2",
+        "repeat { break; x <- 1 }; function() x <<- x + 1",
+        "g <- function() x <<- 2; g(); x <- 1; g()",
+    ] {
+        assert!(!established(body), "{body}");
+    }
+    for body in [
+        "x <- 1; function() x <<- 2",
+        "if (runif(1) > 0) x <- 1 else x <- 2; function() x <<- x + 1",
+    ] {
+        assert!(established(body), "{body}");
+    }
+}
+
+#[test]
 fn uncaptured_superassignment_remains_unresolved() {
     let parsed = parse_source("outer <- function() { function() x <<- 1 }");
     let effect = parsed.expressions[0]

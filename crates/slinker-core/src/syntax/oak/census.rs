@@ -3,9 +3,9 @@ use crate::package::Atom;
 use crate::syntax::facts::StaticArg;
 use crate::syntax::source::TextRange;
 use air_r_syntax::{
-    AnyRArgumentName, AnyRExpression, AnyRForVariable, AnyRParameterName, AnyRValue,
-    RBinaryExpression, RCall, RForStatement, RFunctionDefinition, RIdentifier, RIfStatement,
-    RLanguage, RNamespaceExpression, RRoot, RStatementList, RStringValue, RSyntaxKind,
+    AnyRArgumentName, AnyRExpression, AnyRParameterName, AnyRValue, RBinaryExpression, RCall,
+    RFunctionDefinition, RIdentifier, RIfStatement, RLanguage, RNamespaceExpression, RRoot,
+    RStatementList, RStringValue, RSyntaxKind,
 };
 use biome_rowan::{AstNode, AstNodeList, AstSeparatedList};
 use oak_core::syntax_ext::{AnyRStatementExt, RIdentifierExt};
@@ -18,7 +18,6 @@ pub(super) struct Census {
     pub(super) namespaces: HashMap<usize, RNamespaceExpression>,
     by_callee: HashMap<(usize, usize), usize>,
     pub(super) functions: Vec<FunctionRegion>,
-    pub(super) fors: Vec<ForRegion>,
     pub(super) ifs: Vec<IfRegion>,
 }
 
@@ -28,13 +27,6 @@ pub(super) struct FunctionRegion {
     pub(super) formals: TextRange,
     pub(super) body: TextRange,
     pub(super) parameters: BTreeSet<String>,
-}
-
-#[derive(Debug, Clone)]
-pub(super) struct ForRegion {
-    pub(super) variable: String,
-    pub(super) variable_start: usize,
-    pub(super) body: TextRange,
 }
 
 #[derive(Debug, Clone)]
@@ -52,7 +44,6 @@ impl Census {
             namespaces: HashMap::new(),
             by_callee: HashMap::new(),
             functions: Vec::new(),
-            fors: Vec::new(),
             ifs: Vec::new(),
         };
         for node in root.syntax().descendants() {
@@ -84,11 +75,6 @@ impl Census {
                     census.functions.extend(
                         RFunctionDefinition::cast(node).and_then(|node| function_region(&node)),
                     );
-                }
-                RSyntaxKind::R_FOR_STATEMENT => {
-                    census
-                        .fors
-                        .extend(RForStatement::cast(node).and_then(|node| for_region(&node)));
                 }
                 RSyntaxKind::R_IF_STATEMENT => {
                     census.ifs.extend(
@@ -291,18 +277,6 @@ pub(super) fn statement_expressions(
     statements
         .iter()
         .filter_map(|statement| statement.expression())
-}
-
-fn for_region(statement: &RForStatement) -> Option<ForRegion> {
-    let AnyRForVariable::RIdentifier(variable) = statement.variable().ok()? else {
-        return None;
-    };
-    let body = statement.body().ok()?;
-    Some(ForRegion {
-        variable: identifier_name(&variable)?,
-        variable_start: node_range(&variable).start,
-        body: node_range(&body),
-    })
 }
 
 fn if_region(statement: &RIfStatement) -> Option<IfRegion> {

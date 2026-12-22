@@ -11,14 +11,14 @@ use air_r_syntax::{AnyRExpression, RCall, RRoot};
 use biome_rowan::{AstNode, AstSeparatedList};
 use oak_semantic::build_index;
 use oak_semantic::semantic_index::{
-    DefinitionKind, ScopeId, ScopeKind, SemanticDiagnostic, SemanticIndex, UseId,
+    DefinitionKind, ScopeId, SemanticDiagnostic, SemanticIndex, UseId,
 };
 use std::collections::{BTreeSet, HashMap};
 
 mod census;
 use census::{
-    Census, ForRegion, FunctionRegion, IfRegion, assignment_of, node_name, node_range,
-    parameter_name, statement_expressions, static_arg_of,
+    Census, FunctionRegion, IfRegion, assignment_of, node_name, node_range, parameter_name,
+    statement_expressions, static_arg_of,
 };
 mod context;
 mod declarations;
@@ -45,9 +45,8 @@ use namespace::{
     collect_namespace_uses, namespace_access_facts,
 };
 use proofs::{
-    ControlRegions, assignment_may_be_skipped, definition_must_execute_before_position,
-    for_binding_is_unproved, formal_default_use_is_bound, is_base_call,
-    recursive_closure_binding_is_initialized,
+    assignment_may_be_skipped, for_binding_is_unproved, formal_default_use_is_bound, is_base_call,
+    recursive_closure_binding_is_initialized, superassignment_target_is_established,
 };
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -343,8 +342,7 @@ fn translate_index(
     });
     let mut live_uses = collect_live_uses(root, index, context, &declarations)?;
 
-    let (function_regions, for_regions, if_regions) =
-        (&census.functions, &census.fors, &census.ifs);
+    let (function_regions, if_regions) = (&census.functions, &census.ifs);
     profile::scoped(Probe::ParseRegions, || {
         refine_callee_kinds(root, index, function_regions, &mut live_uses);
     });
@@ -402,14 +400,8 @@ fn translate_index(
     drop(guards_span);
 
     let effects_span = profile::span(Probe::ParseEffects);
-    let (mut effects, suppressed_reference_spans) = collect_superassignments(
-        source,
-        root,
-        index,
-        function_regions,
-        for_regions,
-        if_regions,
-    );
+    let (mut effects, suppressed_reference_spans) =
+        collect_superassignments(source, root, index, context);
     suppress_superassignment_references(&mut effects, &mut references, &suppressed_reference_spans);
     apply_guard_regions_to_effects(&guard_regions, &mut effects);
     drop(effects_span);
@@ -855,12 +847,11 @@ fn collect_superassignments(
     source: SourceId,
     root: &RRoot,
     index: &SemanticIndex,
-    function_regions: &[FunctionRegion],
-    for_regions: &[ForRegion],
-    if_regions: &[IfRegion],
+    context: &OakParseContext,
 ) -> (Vec<SyntaxEffect>, Vec<(Atom, usize, usize)>) {
     let mut effects = Vec::new();
     let mut suppressed = Vec::new();
+    let mut seen = BTreeSet::new();
 
     for scope in index.scope_ids() {
         for (_definition_id, definition) in index.definitions(scope).iter() {
@@ -875,6 +866,10 @@ fn collect_superassignments(
             let range = definition.range();
             let target_start = text_offset(range.start());
             let target_end = text_offset(range.end());
+            if !seen.insert(target_start) {
+                continue;
+            }
+            let (site, _) = index.scope_at(range.start());
             let parts = superassignment_parts(root, definition.kind(), target_start, target_end);
             let (span_start, span_end, value_symbol) = match parts {
                 Some(parts) => {
@@ -889,115 +884,20 @@ fn collect_superassignments(
                 }
                 None => (target_start, target_end, None),
             };
-            let target_enclosing_local = superassignment_targets_captured_activation(
-                index,
-                function_regions,
-                ControlRegions {
-                    for_regions,
-                    if_regions,
-                },
-                scope,
-                target_start,
-                &target,
-            );
+            let target_enclosing_local =
+                superassignment_target_is_established(root, index, context, site, &target, range);
             effects.push(SyntaxEffect {
                 kind: SyntaxEffectKind::SuperAssignment,
                 target: Some(Atom::from(target)),
                 target_enclosing_local,
                 value_symbol,
-                phase: phase_for_scope(index, scope),
+                phase: phase_for_scope(index, site),
                 guards: Vec::new(),
                 span: Span::new(source, span_start, span_end),
             });
         }
     }
     (effects, suppressed)
-}
-
-fn superassignment_targets_captured_activation(
-    index: &SemanticIndex,
-    function_regions: &[FunctionRegion],
-    regions: ControlRegions<'_>,
-    scope: ScopeId,
-    target_start: usize,
-    target: &str,
-) -> bool {
-    if index.scope(scope).kind() != ScopeKind::Function {
-        return false;
-    }
-
-    let Some(current_function) = innermost_function_region(function_regions, target_start) else {
-        return false;
-    };
-
-    let mut ancestors = function_regions
-        .iter()
-        .filter(|region| {
-            region.function_start != current_function.function_start
-                && region.body.start <= current_function.function_start
-                && current_function.function_start < region.body.end
-        })
-        .collect::<Vec<_>>();
-    ancestors.sort_by_key(|region| region.body.end.saturating_sub(region.body.start));
-
-    for ancestor in ancestors {
-        if ancestor.parameters.contains(target) {
-            return true;
-        }
-
-        let child_start = direct_child_function_start(function_regions, ancestor, current_function)
-            .unwrap_or(current_function.function_start);
-
-        for definition_scope in index.scope_ids() {
-            if index.scope(definition_scope).kind() != ScopeKind::Function {
-                continue;
-            }
-            for (_definition_id, definition) in index.definitions(definition_scope).iter() {
-                let symbol = index.symbols(definition_scope).symbol(definition.symbol());
-                if symbol.name() != target {
-                    continue;
-                }
-
-                let definition_start = text_offset(definition.range().start());
-                if definition_start < ancestor.body.start || definition_start >= ancestor.body.end {
-                    continue;
-                }
-                if innermost_function_region(function_regions, definition_start)
-                    .is_some_and(|owner| owner.function_start != ancestor.function_start)
-                {
-                    continue;
-                }
-
-                match definition.kind() {
-                    DefinitionKind::Parameter(_) => return true,
-                    DefinitionKind::Assignment(_) | DefinitionKind::Assign { .. } => {
-                        if definition_must_execute_before_position(
-                            definition_start,
-                            child_start,
-                            regions.for_regions,
-                            regions.if_regions,
-                        ) {
-                            return true;
-                        }
-                    }
-                    DefinitionKind::ForVariable(_) => {
-                        if regions.for_regions.iter().any(|region| {
-                            region.variable == target
-                                && region.variable_start >= ancestor.body.start
-                                && region.variable_start < ancestor.body.end
-                                && child_start >= region.body.start
-                                && child_start < region.body.end
-                        }) {
-                            return true;
-                        }
-                    }
-                    DefinitionKind::SuperAssignment(_) | DefinitionKind::Import { .. } => {}
-                }
-            }
-        }
-    }
-
-    false
 }
 
 fn innermost_function_region(
@@ -1008,24 +908,6 @@ fn innermost_function_region(
         .iter()
         .filter(|region| position >= region.body.start && position < region.body.end)
         .min_by_key(|region| region.body.end.saturating_sub(region.body.start))
-}
-
-fn direct_child_function_start(
-    regions: &[FunctionRegion],
-    ancestor: &FunctionRegion,
-    descendant: &FunctionRegion,
-) -> Option<usize> {
-    regions
-        .iter()
-        .filter(|candidate| {
-            candidate.function_start != ancestor.function_start
-                && candidate.function_start >= ancestor.body.start
-                && candidate.body.end <= ancestor.body.end
-                && candidate.body.start <= descendant.function_start
-                && descendant.function_start < candidate.body.end
-        })
-        .max_by_key(|candidate| candidate.body.end.saturating_sub(candidate.body.start))
-        .map(|candidate| candidate.function_start)
 }
 
 fn translate_diagnostics(source: SourceId, index: &SemanticIndex) -> Vec<SemanticIssue> {
