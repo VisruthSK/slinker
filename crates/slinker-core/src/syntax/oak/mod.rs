@@ -730,7 +730,7 @@ fn binary_operator_facts(
             scope: lexical_scope,
             phase: phase_for_scope(index, scope),
             guards: Vec::new(),
-            span: span.clone(),
+            span,
         });
     }
 }
