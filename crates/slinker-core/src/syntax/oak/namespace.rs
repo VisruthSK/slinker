@@ -14,7 +14,7 @@ use air_r_syntax::{AnyRExpression, RBinaryExpression, RNamespaceExpression};
 use biome_rowan::{AstNode, AstSeparatedList};
 use oak_semantic::semantic_index::{CallKind, NamespaceAccessKind};
 use oak_semantic::value_origins::ValueOrigins;
-use std::collections::HashMap;
+use rustc_hash::FxHashMap;
 
 const NAMESPACE_INFO: &str = ".__NAMESPACE__.";
 
@@ -134,7 +134,7 @@ pub(super) fn namespace_access_facts(
                 (call.scope, node),
             ))
         })
-        .collect::<HashMap<_, _>>();
+        .collect::<FxHashMap<_, _>>();
     let mut package_refs = Vec::new();
     for access in index.namespace_accesses() {
         let start = text_offset(access.offset());

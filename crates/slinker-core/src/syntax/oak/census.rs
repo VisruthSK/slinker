@@ -10,7 +10,7 @@ use biome_rowan::{AstNode, AstNodeList, AstPtr, AstSeparatedList};
 use oak_core::syntax_ext::AnyRStatementExt;
 use oak_semantic::names::RIdentifierExt;
 use oak_semantic::semantic_index::{Call, CallKind, ScopeId, SemanticIndex, UseId};
-use std::collections::HashMap;
+use rustc_hash::{FxBuildHasher, FxHashMap};
 
 #[derive(Debug, Clone)]
 pub(super) struct IfRegion {
@@ -38,11 +38,11 @@ pub(super) fn expressions(root: &RRoot) -> Result<Vec<AnyRExpression>, String> {
         .collect()
 }
 
-pub(super) struct IndexedNodes<'a>(HashMap<AstPtr<AnyRExpression>, &'a AnyRExpression>);
+pub(super) struct IndexedNodes<'a>(FxHashMap<AstPtr<AnyRExpression>, &'a AnyRExpression>);
 
 impl<'a> IndexedNodes<'a> {
     pub(super) fn new(expressions: &'a [AnyRExpression]) -> Self {
-        let mut nodes = HashMap::with_capacity(expressions.len());
+        let mut nodes = FxHashMap::with_capacity_and_hasher(expressions.len(), FxBuildHasher);
         for expression in expressions {
             nodes.entry(AstPtr::new(expression)).or_insert(expression);
         }
