@@ -42,10 +42,6 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: foil
-
       - run: cargo install --locked --git https://github.com/VisruthSK/foil --rev 86b0f3afda60093764ebb633a8d38b9e01a29882 foil-bench
 
       - env:
