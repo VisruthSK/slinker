@@ -19,6 +19,17 @@ pub struct SourcePackageSnapshot {
     fingerprint: crate::package::Digest,
 }
 
+const FREEZE_SOURCE: &str = r#"
+args <- commandArgs(TRUE)
+tools:::.build_packages(
+  c("--no-build-vignettes", "--no-manual", "--no-resave-data", args[[1L]]),
+  no.q = TRUE
+)
+archive <- list.files(pattern = "[.]tar[.]gz$")
+stopifnot(length(archive) == 1L)
+utils::untar(archive, exdir = args[[2L]], tar = "internal")
+"#;
+
 impl SourcePackageSnapshot {
     pub fn capture(path: impl AsRef<Path>, r_home: &Path) -> Result<Self, SourcePackageError> {
         let source = dunce::canonicalize(path.as_ref()).map_err(|source_error| {
@@ -60,54 +71,27 @@ impl SourcePackageSnapshot {
             .version_parsed()
             .ok_or(SourcePackageError::MissingDescriptionField("Version"))?
             .map_err(|error| SourcePackageError::InvalidVersion(error.to_string()))?;
-        let build = Command::new(&executable)
-            .args([
-                "CMD",
-                "build",
-                "--no-build-vignettes",
-                "--no-manual",
-                "--no-resave-data",
-                "--no-clean",
-            ])
-            .arg(&source)
-            .current_dir(owner.path())
-            .env_remove("R_HOME")
-            .output()?;
-        if !build.status.success() {
-            return Err(SourcePackageError::Build(format!(
-                "{}\n{}",
-                String::from_utf8_lossy(&build.stdout),
-                String::from_utf8_lossy(&build.stderr)
-            )));
-        }
-        let archive = fs::read_dir(owner.path())?
-            .collect::<Result<Vec<_>, _>>()?
-            .into_iter()
-            .map(|entry| entry.path())
-            .find(|path| path.extension().is_some_and(|extension| extension == "gz"))
-            .ok_or_else(|| {
-                SourcePackageError::Build("R CMD build produced no source archive".into())
-            })?;
-        let unpack = owner.path().join("unpack.R");
-        fs::write(
-            &unpack,
-            "args <- commandArgs(TRUE)\nutils::untar(args[[1L]], exdir = args[[2L]], tar = 'internal')\n",
-        )?;
         let destination = owner.path().join("source");
         fs::create_dir(&destination)?;
-        let extract = Command::new(executable)
-            .args(["--vanilla", "--slave", "-f"])
-            .arg(unpack)
+        let script = owner.path().join("freeze.R");
+        fs::write(&script, FREEZE_SOURCE)?;
+        let freeze = Command::new(executable)
+            .args(["CMD", "R", "--no-restore", "--no-echo", "-f"])
+            .arg(&script)
             .arg("--args")
-            .arg(&archive)
+            .arg(&source)
             .arg(&destination)
+            .current_dir(owner.path())
             .env("R_DEFAULT_PACKAGES", "NULL")
+            .env("LC_COLLATE", "C")
             .env_remove("R_HOME")
             .output()?;
-        if !extract.status.success() {
-            return Err(SourcePackageError::Build(
-                String::from_utf8_lossy(&extract.stderr).into_owned(),
-            ));
+        if !freeze.status.success() {
+            return Err(SourcePackageError::Build(format!(
+                "{}\n{}",
+                String::from_utf8_lossy(&freeze.stdout),
+                String::from_utf8_lossy(&freeze.stderr)
+            )));
         }
         let frozen = destination.join(&package);
         // R owns source selection; keep the author's DESCRIPTION rather than build timestamps.
