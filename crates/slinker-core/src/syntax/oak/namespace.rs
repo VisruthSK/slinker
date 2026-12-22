@@ -1,12 +1,13 @@
 use super::{
-    Declarations, IfRegion, OakParseContext, Translation, ast_span, call_arguments, call_spanning,
-    is_base_call, lexical_scope, node_name, node_range, phase_for_scope, sole_positional_argument,
-    static_arg_of, text_offset,
+    Declarations, IfRegion, OakParseContext, Translation, ast_span, call_arguments, is_base_call,
+    lexical_scope, node_name, node_range, phase_for_scope, sole_positional_argument, static_arg_of,
+    text_offset,
 };
 use crate::package::Atom;
 use crate::syntax::facts::{
-    ActiveBindingDef, CallArgument, CallSite, CalleeKind, NamespaceInfoRead, NamespaceInfoReceiver,
-    NamespaceUse, NamespaceUseKind, PackageRef, StaticArg, StaticEnvironment,
+    ActiveBindingDef, CallArgument, CallSite, CalleeKind, Calls, NamespaceInfoRead,
+    NamespaceInfoReceiver, NamespaceUse, NamespaceUseKind, PackageRef, StaticArg,
+    StaticEnvironment,
 };
 use crate::syntax::source::{SourceId, Span};
 use air_r_syntax::{AnyRExpression, RBinaryExpression, RCall, RNamespaceExpression};
@@ -184,7 +185,7 @@ pub(super) fn namespace_access_facts(
 pub(super) fn collect_active_bindings(
     source: SourceId,
     context: &OakParseContext,
-    calls: &[CallSite],
+    calls: &Calls,
     values: &ValueOrigins<'_>,
     expressions: &[AnyRExpression],
     if_regions: &[IfRegion],
@@ -228,7 +229,7 @@ pub(super) fn collect_active_bindings(
 
 fn environment_target(
     context: &OakParseContext,
-    calls: &[CallSite],
+    calls: &Calls,
     values: &ValueOrigins<'_>,
     expressions: &[AnyRExpression],
     argument: &CallArgument,
@@ -244,7 +245,7 @@ fn environment_target(
     if !origins.is_complete {
         return None;
     }
-    static_environment(context, call_spanning(calls, node_range(producer))?)
+    static_environment(context, calls.spanning(node_range(producer))?)
 }
 
 fn static_environment(context: &OakParseContext, call: &CallSite) -> Option<StaticEnvironment> {
@@ -286,7 +287,7 @@ pub(super) fn collect_namespace_uses(
     source: SourceId,
     expressions: &[AnyRExpression],
     values: &ValueOrigins<'_>,
-    calls: &[CallSite],
+    calls: &Calls,
     declarations: &Declarations,
 ) -> Vec<NamespaceUse> {
     let mut uses = Vec::new();
@@ -297,7 +298,7 @@ pub(super) fn collect_namespace_uses(
         return uses;
     }
     let produced_by = |expression: &AnyRExpression| {
-        let call = call_spanning(calls, node_range(expression))?;
+        let call = calls.spanning(node_range(expression))?;
         Some((static_environment_candidate(call)?, call.id()))
     };
     for expression in expressions {
