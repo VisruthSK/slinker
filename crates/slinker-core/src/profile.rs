@@ -37,7 +37,6 @@ named_variants! {
     PackageFingerprint => "package_fingerprint",
     Finalize => "finalize",
     StoreBindingImage => "binding_image.store",
-    ObjectsMerge => "binding_image.objects_merge",
     ImageExtend => "binding_image.image_extend",
     ProcessReferences => "process_references",
     ProcessCalls => "process_calls",

@@ -164,27 +164,33 @@ fn analyze_edit(r_home: &Path, package: &str) {
     let work = tempfile::tempdir().expect("edit work directory");
     let edited = work.path().join(package);
     copy_directory(&source, &edited);
-    let cache = work.path().join("cache");
-    let timed = |label: &str| {
+    let analyze = |cache: &str| {
         let start = Instant::now();
         let result = Command::new(env!("CARGO_BIN_EXE_slinker"))
             .arg("analyze")
             .arg(&edited)
             .arg("--lib")
             .arg(&library)
-            .env("SLINKER_CACHE_DIR", &cache)
+            .arg("--json")
+            .env("SLINKER_CACHE_DIR", work.path().join(cache))
             .output()
             .expect("run slinker analyze");
         let elapsed = start.elapsed();
         common::assert_success(&result, &format!("slinker analyze {package}"));
+        (elapsed, analysis_result(&result.stdout))
+    };
+    let print = |label: &str, elapsed: Duration| {
         println!(
             "{:<32} {:>9.3} s",
             format!("analyze {package} {label}"),
             elapsed.as_secs_f64()
         );
     };
-    timed("source cold");
-    timed("source warm");
+    let (cold_time, cold) = analyze("cache");
+    print("source cold", cold_time);
+    let (warm_time, warm) = analyze("cache");
+    print("source warm", warm_time);
+    assert!(cold == warm, "{package}: a warm run changed the result");
     let entry = std::fs::read_dir(edited.join("R"))
         .expect("package R directory")
         .filter_map(std::result::Result::ok)
@@ -198,7 +204,23 @@ fn analyze_edit(r_home: &Path, package: &str) {
 ",
     );
     std::fs::write(&entry, text).expect("edit source file");
-    timed("one-edit");
+    let (edit_time, incremental) = analyze("cache");
+    print("one-edit", edit_time);
+    let (_, fresh) = analyze("fresh-cache");
+    assert!(
+        incremental == fresh,
+        "{package}: an edit on a warm cache disagrees with a cold run"
+    );
+}
+
+fn analysis_result(document: &[u8]) -> [serde_json::Value; 5] {
+    let mut document =
+        serde_json::from_slice::<serde_json::Value>(document).expect("analysis document");
+    ["members", "components", "edges", "roots", "diagnostics"].map(|part| {
+        let value = document[part].take();
+        assert!(value.is_array(), "analysis document has no {part}");
+        value
+    })
 }
 
 fn copy_directory(from: &Path, to: &Path) {
