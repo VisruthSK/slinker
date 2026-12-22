@@ -74,23 +74,17 @@ impl EntryName {
         let kind = EntryKind::ALL
             .into_iter()
             .find(|kind| name.ends_with(kind.suffix()))?;
-        let stem = name.strip_suffix(kind.suffix())?;
-        if kind.per_package() {
-            let (package, rest) = stem.split_once('-')?;
-            let key = rest.split('-').next()?;
-            Some(Self {
-                kind,
-                package: Some(package.to_owned()),
-                key: key.to_owned(),
-            })
+        let (prefix, rest) = name.strip_suffix(kind.suffix())?.split_once('-')?;
+        let (package, key) = if kind.per_package() {
+            (Some(prefix.to_owned()), rest.split('-').next()?)
         } else {
-            let key = stem.split_once('-')?.1;
-            Some(Self {
-                kind,
-                package: None,
-                key: key.to_owned(),
-            })
-        }
+            (None, rest)
+        };
+        Some(Self {
+            kind,
+            package,
+            key: key.to_owned(),
+        })
     }
 }
 

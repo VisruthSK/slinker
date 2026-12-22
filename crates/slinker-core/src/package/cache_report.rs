@@ -1,9 +1,9 @@
+use crate::Result;
 use crate::cache::{
     Cache, CacheLocation, SchemaDirectory, cache_root, clear_schemas, schema_directories,
 };
 use crate::package::cache_names::{EntryKind, EntryName};
 use crate::package::store::ANALYSIS_SCHEMA;
-use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -70,9 +70,7 @@ struct IndexIdentity {
 }
 
 fn schema_report(location: &CacheLocation, schema: SchemaDirectory) -> Result<SchemaCacheReport> {
-    let root =
-        cache_root(location).ok_or_else(|| Error::Analysis("the cache is disabled".into()))?;
-    let cache = Cache::new(CacheLocation::Directory(root), &schema.schema)?;
+    let cache = Cache::new(location.clone(), &schema.schema)?;
     let mut by_kind = BTreeMap::<EntryKind, KindTotals>::new();
     let mut packages = BTreeMap::<(String, String), PackageCacheReport>::new();
     let mut unrecognized = 0;
@@ -146,26 +144,17 @@ pub fn clear_cache(location: &CacheLocation, scope: &ClearScope) -> Result<Clear
                 if keep_current && schema.schema == ANALYSIS_SCHEMA {
                     continue;
                 }
-                let entries = Cache::new(
-                    CacheLocation::Directory(
-                        cache_root(location)
-                            .ok_or_else(|| Error::Analysis("the cache is disabled".into()))?,
-                    ),
-                    &schema.schema,
-                )?
-                .entries()
-                .len();
-                outcome.entries_removed += entries;
+                outcome.entries_removed += Cache::new(location.clone(), &schema.schema)?
+                    .entries()
+                    .len();
             }
             outcome.bytes_removed =
                 clear_schemas(location, |schema| keep_current && schema == ANALYSIS_SCHEMA)?;
         }
         ClearScope::Packages(names) => {
-            let root = cache_root(location)
-                .ok_or_else(|| Error::Analysis("the cache is disabled".into()))?;
             for schema in schema_directories(location) {
                 let before = schema.bytes;
-                let cache = Cache::new(CacheLocation::Directory(root.clone()), &schema.schema)?;
+                let cache = Cache::new(location.clone(), &schema.schema)?;
                 outcome.entries_removed += cache.remove_where(|entry| {
                     EntryName::parse(entry)
                         .and_then(|parsed| parsed.package)

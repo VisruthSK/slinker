@@ -186,11 +186,11 @@ impl<P: PackageProvider> AnalyzerState<P> {
                             .find(|pinned| pinned.name == binding.name)
                     });
                     let Some(pinned) = pinned else {
-                        self.relocations.lock().defer_dynamic_resource_lookup(
+                        self.relocations.lock().dynamic_resource_lookups.push((
                             from,
                             current,
                             resource.span.clone(),
-                        );
+                        ));
                         return Ok(());
                     };
                     self.invocations.lock().pin_default(PinnedUse {
@@ -209,12 +209,15 @@ impl<P: PackageProvider> AnalyzerState<P> {
                         value: pinned.value.as_str().to_owned(),
                         span: resource.span.clone(),
                     });
-                    self.relocations.lock().defer_resource(DefaultedResource {
-                        node: from,
-                        owner: current,
-                        package: pinned.value.as_str().into(),
-                        reference: resource.clone(),
-                    });
+                    self.relocations
+                        .lock()
+                        .defaulted_resources
+                        .push(DefaultedResource {
+                            node: from,
+                            owner: current,
+                            package: pinned.value.as_str().into(),
+                            reference: resource.clone(),
+                        });
                     return Ok(());
                 };
                 for name in names {
