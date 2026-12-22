@@ -168,7 +168,6 @@ fn shortened(text: &str, full: bool) -> &str {
 }
 
 fn render(report: &CacheReport, full: bool) -> String {
-    use std::fmt::Write;
     let mut out = cache_header(report);
     if report.schemas.is_empty() {
         out.push_str("empty\n");
