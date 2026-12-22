@@ -122,7 +122,33 @@ jobs:
 
       - uses: r-lib/actions/setup-r-dependencies@v2
         with:
-          packages: any::rlang, any::testthat, any::rebus.numbers, any::rslurm, any::represtools, any::qrcode, any::pkgcond, any::doubt, any::config, any::here, any::voucher
+          packages: |
+            any::rlang
+            any::testthat
+            any::rebus.numbers
+            any::rslurm
+            any::represtools
+            any::qrcode
+            any::pkgcond
+            any::doubt
+            any::config
+            any::here
+            any::voucher
+            any::conflicted
+            any::covr
+            any::fs
+            any::httr
+            any::jpeg
+            any::knitr
+            any::markdown
+            any::palmerpenguins
+            any::plyr
+            any::png
+            any::readr
+            any::rmarkdown
+            any::rsvg
+            any::uuid
+            any::withr
 
       - uses: dtolnay/rust-toolchain@stable
 
