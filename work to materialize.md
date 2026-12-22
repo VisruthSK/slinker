@@ -98,7 +98,54 @@ acceptance cases here.
 
 ## Next up
 
-1. Track K: support S4 class objects and closed generics, with voucher (fs Linked) as the milestone.
+1. Track L: save parsed functions between runs. The key and the parser fingerprint need the author's decision first.
+2. Track K: support S4 class objects and closed generics, with voucher (fs Linked) as the milestone.
+
+---
+
+## Track L: Save parsed functions between runs
+
+Every run parses every retained function again, even when nothing changed. On a warm testthat run
+that is about 2.5 s of CPU over four threads, and loading saved results takes about 0.37 s. Save each
+`ParsedRFile` in the analysis cache and load it instead.
+
+Where it goes: `parsed_source` in `analysis/process.rs` is the only caller of
+`OakParser::parse_binding_with_context`. `ParsedRFile` and its parts are in `syntax/facts.rs`, rows
+in `cache.rs`, and typed reads and writes in `package/store.rs`.
+
+1. **Store positions without their source.** Every `Span` in `ParsedRFile` repeats a `SourceId`, which
+   is only valid for one run. A parsed file has one source, so keep that source once and use `TextRange`
+   for positions. Saved rows then need no rewriting when loaded, and get smaller.
+2. **Add the cache.** Derive serde for the parsed types, add an `ArtifactKind` for them, and use it
+   from `parsed_source`.
+
+A parse depends on exactly these, and the key must cover all of them:
+- the source text;
+- `OakParseContext`: the shadowed names, including those from enclosing private environments, and the
+  ordered imports with their exports and exceptions. Imports whose exports are unknown must not match
+  known ones;
+- the parser itself: `syntax/`, `vendor/oak`, and the pinned Air and biome revisions.
+
+Traps:
+- The cache schema stays at v1, so a changed parser would silently reuse old results unless the key
+  names the parser. A crate version is not enough, because it does not change between commits.
+- Look up a saved parse only after `admit_source` accepts the source. A hit must still register the
+  source and record its shape.
+- Do not save rejected sources. Their diagnostics depend on target R.
+- A row that fails its digest or does not decode is a miss, as for every other kind.
+
+Decisions for the author:
+- How to fingerprint the parser. Suggested: a build script hashes `syntax/`, `vendor/oak`, and the
+  lockfile.
+- Whether the key covers the whole context or only the names the function looked up. Suggested: the
+  whole context. It is simpler, but a changed import re-parses its whole package.
+- Whether a slower cold run is acceptable. Saving costs about 0.12 s of CPU plus the database writes.
+
+Done when:
+- analysis output is byte-identical with the cache disabled, cold, warm, and after a one-file edit;
+- tests show that changing the text, a shadowed name, an import, or the parser fingerprint each causes
+  a new parse;
+- Foil reports warm and cold times against `main`, and the warm gain is worth the cold cost.
 
 ---
 
