@@ -135,10 +135,7 @@ jobs:
         with:
           tool: nextest
 
-      - run: cargo nextest run --locked --workspace --tests --all-features --no-fail-fast --test-threads 8
-        env:
-          TEMP: ${{ runner.temp }}
-          TMP: ${{ runner.temp }}
+      - run: cargo nextest run --locked --workspace --tests --all-features --no-fail-fast
 
   release:
     name: Release build
