@@ -1,6 +1,6 @@
 mod common;
 
-use common::{assert_success, discover_r_home, install_package, run_r};
+use common::{assert_success, discover_r_home, install_package, install_packages, run_r};
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
@@ -190,8 +190,7 @@ fn source_installation_inputs_are_reobserved_on_every_build() {
     assert_success(&build(&source, &output, &library, &cache), "first build");
 
     package(&dependency, "capturedep", "", "run <- function() 2L\n");
-    install_package(&r_home, &dependency, &library);
-    install_package(&r_home, &source, &library);
+    install_packages(&r_home, &[&dependency, &source], &library);
     run_r(
         &r_home,
         &library,
@@ -384,8 +383,7 @@ fn foreign_closure_inspection_does_not_execute_namespace_hooks() {
         "alias <- hookdep::run\nrun <- function() alias()\n",
     );
     let r_home = discover_r_home();
-    install_package(&r_home, &dependency, &library);
-    install_package(&r_home, &source, &library);
+    install_packages(&r_home, &[&dependency, &source], &library);
     assert_eq!(fs::read_to_string(&marker).unwrap().lines().count(), 1);
     fs::remove_file(&marker).unwrap();
     let installed = Command::new(env!("CARGO_BIN_EXE_slinker"))

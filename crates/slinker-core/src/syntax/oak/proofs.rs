@@ -1,4 +1,6 @@
-use super::census::{Census, IfRegion, assignment_of, node_name, node_range, static_arg_of};
+use super::census::{
+    Census, IfRegion, assignment_of, node_name, node_range, statement_expressions, static_arg_of,
+};
 use super::census::{ForRegion, FunctionRegion};
 use super::context::OakParseContext;
 use super::{LiveUse, innermost_function_region, text_offset};
@@ -7,7 +9,7 @@ use crate::syntax::source::TextRange;
 use air_r_syntax::{
     AnyRExpression, RArgument, RFunctionDefinition, RIfStatement, RParameterDefault, RRoot,
 };
-use biome_rowan::{AstNode, AstNodeList};
+use biome_rowan::AstNode;
 use oak_semantic::semantic_index::{DefinitionKind, ScopeId, SemanticIndex, UseId};
 
 #[derive(Clone, Copy)]
@@ -50,7 +52,7 @@ pub(super) fn for_binding_is_unproved(
                     };
                     match AnyRExpression::cast(node.clone()) {
                         Some(
-                            AnyRExpression::RBracedExpressions(_)
+                            AnyRExpression::RBracedStatements(_)
                             | AnyRExpression::RIfStatement(_)
                             | AnyRExpression::RForStatement(_)
                             | AnyRExpression::RWhileStatement(_)
@@ -268,9 +270,7 @@ pub(super) fn definition_is_top_level_in_branch(
         return false;
     };
     match expression {
-        AnyRExpression::RBracedExpressions(block) => block
-            .expressions()
-            .iter()
+        AnyRExpression::RBracedStatements(block) => statement_expressions(&block.statements())
             .any(|expression| node_range(&expression).start == definition_start),
         expression => node_range(&expression).start == definition_start,
     }
@@ -322,7 +322,9 @@ pub(super) fn branch_exits_current_function(
 
 fn last_expression(expression: AnyRExpression) -> Option<AnyRExpression> {
     match expression {
-        AnyRExpression::RBracedExpressions(block) => block.expressions().iter().last(),
+        AnyRExpression::RBracedStatements(block) => {
+            statement_expressions(&block.statements()).last()
+        }
         expression => Some(expression),
     }
 }
