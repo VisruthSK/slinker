@@ -4,8 +4,7 @@ use crate::syntax::facts::StaticArg;
 use crate::syntax::source::TextRange;
 use air_r_syntax::{
     AnyRArgumentName, AnyRExpression, AnyRParameterName, AnyRValue, RBinaryExpression, RCall,
-    RIdentifier, RIfStatement, RLanguage, RNamespaceExpression, RRoot, RStatementList,
-    RStringValue, RSyntaxKind,
+    RIdentifier, RIfStatement, RLanguage, RNamespaceExpression, RRoot, RStatementList, RSyntaxKind,
 };
 use biome_rowan::{AstNode, AstNodeList, AstSeparatedList};
 use oak_core::syntax_ext::{AnyRStatementExt, RIdentifierExt};
@@ -160,7 +159,7 @@ pub(super) fn argument_name(name: &AnyRArgumentName) -> Option<String> {
         AnyRArgumentName::RIdentifier(identifier) => identifier_name(identifier),
         AnyRArgumentName::RDots(_) => Some("...".to_owned()),
         AnyRArgumentName::RDotDotI(index) => Some(index.syntax().text_trimmed().to_string()),
-        AnyRArgumentName::RStringValue(value) => string_value(value),
+        AnyRArgumentName::RStringValue(value) => oak_semantic::literal::string_value(value),
         AnyRArgumentName::RNullExpression(_) => Some("NULL".into()),
     }
 }
@@ -170,7 +169,8 @@ pub(super) fn static_arg_of(expression: &AnyRExpression) -> Option<StaticArg> {
         AnyRExpression::RTrueExpression(_) => Some(StaticArg::Logical(true)),
         AnyRExpression::RFalseExpression(_) => Some(StaticArg::Logical(false)),
         AnyRExpression::AnyRValue(AnyRValue::RStringValue(value)) => {
-            string_value(value).map(|string| StaticArg::String(Atom::from(string)))
+            oak_semantic::literal::string_value(value)
+                .map(|string| StaticArg::String(Atom::from(string)))
         }
         AnyRExpression::RIdentifier(node) => {
             identifier_name(node).map(|name| StaticArg::Symbol(name.into()))
@@ -188,41 +188,12 @@ pub(super) fn identifier_name(identifier: &RIdentifier) -> Option<String> {
     (!name.contains(['\\', '`'])).then_some(name)
 }
 
-// Air has already lexed and validated this entire token. Only literal value
-// decoding belongs here; expression boundaries and names come from AST nodes.
-fn string_value(value: &RStringValue) -> Option<String> {
-    let content = value.inner_string_text().ok()?;
-    if value.value().ok()?.text_trimmed().starts_with(['r', 'R']) {
-        return Some(content.to_string());
-    }
-    let mut characters = content.chars();
-    let mut decoded = String::new();
-    while let Some(character) = characters.next() {
-        decoded.push(if character == '\\' {
-            match characters.next()? {
-                '\\' => '\\',
-                '\'' => '\'',
-                '"' => '"',
-                'n' => '\n',
-                'r' => '\r',
-                't' => '\t',
-                'b' => '\u{0008}',
-                'f' => '\u{000c}',
-                'a' => '\u{0007}',
-                'v' => '\u{000b}',
-                _ => return None,
-            }
-        } else {
-            character
-        });
-    }
-    Some(decoded)
-}
-
 pub(super) fn node_name(node: &impl AstNode<Language = RLanguage>) -> Option<String> {
     match AnyRExpression::cast(node.syntax().clone())? {
         AnyRExpression::RIdentifier(identifier) => identifier_name(&identifier),
-        AnyRExpression::AnyRValue(AnyRValue::RStringValue(value)) => string_value(&value),
+        AnyRExpression::AnyRValue(AnyRValue::RStringValue(value)) => {
+            oak_semantic::literal::string_value(&value)
+        }
         _ => None,
     }
 }

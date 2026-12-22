@@ -10,6 +10,7 @@ use crate::effects::CalleeOrigin;
 use crate::effects::CalleeResolution;
 use crate::effects::FunctionHandlers;
 use crate::effects::StaticValue;
+use crate::literal::string_value;
 use crate::semantic_index::AmbiguityReason;
 
 /// Consulted only when an effect argument needs a pure call's static value.
@@ -45,10 +46,7 @@ impl CallContext<'_> {
     pub fn resolve_static_value(&mut self, value: &AnyRExpression) -> Option<StaticValue> {
         match value {
             AnyRExpression::AnyRValue(AnyRValue::RStringValue(s)) => {
-                Some(StaticValue::Character(vec![s
-                    .inner_string_text()
-                    .ok()?
-                    .to_string()]))
+                Some(StaticValue::Character(vec![string_value(s)?]))
             },
             AnyRExpression::RNullExpression(_) => Some(StaticValue::Null),
             AnyRExpression::RCall(call) => {

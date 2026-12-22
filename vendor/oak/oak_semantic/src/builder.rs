@@ -53,6 +53,7 @@ use scan::FlowState;
 use scan::OpenScope;
 use smallvec::SmallVec;
 
+use crate::literal::string_value;
 use crate::resolver::ImportsResolver;
 use crate::semantic_index::BindingTimelineBuilder;
 use crate::semantic_index::CalleeDependency;
@@ -460,7 +461,7 @@ fn assignment_name(target: &AnyRExpression) -> Option<(String, TextRange)> {
         },
         // `"x" <- 1` is equivalent to `x <- 1` in R
         AnyRExpression::AnyRValue(AnyRValue::RStringValue(s)) => {
-            let name = s.inner_string_text().ok()?.to_string();
+            let name = string_value(s).or_else(|| Some(s.inner_string_text().ok()?.to_string()))?;
             let range = s.syntax().text_trimmed_range();
             Some((name, range))
         },

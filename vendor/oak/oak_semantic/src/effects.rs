@@ -17,6 +17,7 @@ use rustc_hash::FxHashMap;
 
 use crate::arguments;
 use crate::arguments::MatchScope;
+use crate::literal::string_value;
 use crate::semantic_index::AmbiguityReason;
 use crate::semantic_index::EvalEnv;
 use crate::semantic_index::EvalTiming;
@@ -474,7 +475,7 @@ fn argument_name(arg: &RArgument) -> Option<String> {
     let name = match clause.name() {
         Ok(AnyRArgumentName::RIdentifier(ident)) => Some(ident.name_text().to_string()),
         Ok(AnyRArgumentName::RStringValue(value)) => {
-            value.inner_string_text().ok().map(|text| text.to_string())
+            string_value(&value)
         },
         _ => None,
     };
@@ -720,9 +721,7 @@ impl AssignHandler for BindingOperatorHandler {
 pub fn resolve_quoted_symbol_or_string(value: &AnyRExpression) -> Option<String> {
     match value {
         AnyRExpression::RIdentifier(ident) => Some(ident.name_text()),
-        AnyRExpression::AnyRValue(AnyRValue::RStringValue(s)) => {
-            Some(s.inner_string_text().ok()?.to_string())
-        },
+        AnyRExpression::AnyRValue(AnyRValue::RStringValue(s)) => string_value(s),
         _ => None,
     }
 }
