@@ -3,7 +3,6 @@ use crate::package::{Digest, InstalledPackage, PackageIdentity, PackageLocation}
 use crate::profile::{self, Counter, Probe};
 use crate::{Description, Error, Result, TargetEnvironment};
 use rayon::prelude::*;
-use sha2::{Digest as _, Sha256};
 use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{BufReader, Read};
@@ -219,7 +218,7 @@ fn digest_files(
                 .field(size.to_le_bytes());
             continue;
         }
-        let mut hash = Sha256::new();
+        let mut hash = blake3::Hasher::new();
         let mut reader = BufReader::new(File::open(path).map_err(io(path))?);
         loop {
             let read = reader.read(&mut buffer).map_err(io(path))?;
@@ -232,23 +231,23 @@ fn digest_files(
         image = image
             .field("file")
             .field(relative)
-            .field(Digest::finish(hash).as_str());
+            .field(Digest::from(hash.finalize()).as_str());
     }
     Ok(image.finish())
 }
 
-pub struct Fingerprint(Sha256);
+pub struct Fingerprint(blake3::Hasher);
 
 impl Fingerprint {
     #[must_use]
     pub fn new(domain: &str) -> Self {
-        Self(Sha256::new()).field(domain)
+        Self(blake3::Hasher::new()).field(domain)
     }
 
     #[must_use]
     pub fn field(mut self, value: impl AsRef<[u8]>) -> Self {
         let value = value.as_ref();
-        self.0.update((value.len() as u64).to_le_bytes());
+        self.0.update(&(value.len() as u64).to_le_bytes());
         self.0.update(value);
         self
     }
@@ -256,7 +255,7 @@ impl Fingerprint {
     #[must_use]
     pub fn list<T: AsRef<[u8]>>(mut self, items: impl IntoIterator<Item = T>) -> Self {
         let items = items.into_iter().collect::<Vec<_>>();
-        self.0.update((items.len() as u64).to_le_bytes());
+        self.0.update(&(items.len() as u64).to_le_bytes());
         for item in &items {
             self = self.field(item);
         }
@@ -265,18 +264,18 @@ impl Fingerprint {
 
     #[must_use]
     pub fn finish(self) -> Digest {
-        Digest::finish(self.0)
+        Digest::from(self.0.finalize())
     }
 }
 
 pub(crate) fn fingerprint_strings(values: impl IntoIterator<Item = impl AsRef<str>>) -> Digest {
-    let mut hash = Sha256::new();
+    let mut hash = blake3::Hasher::new();
     hash.update(b"slinker-key-v1\0");
     for value in values {
         hash.update(value.as_ref().as_bytes());
-        hash.update([0]);
+        hash.update(&[0]);
     }
-    Digest::finish(hash)
+    Digest::from(hash.finalize())
 }
 
 #[cfg(test)]

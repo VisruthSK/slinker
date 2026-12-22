@@ -1,8 +1,7 @@
 use crate::package::PackageName;
 use crate::{Description, Version};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest as _, Sha256};
-use std::fmt::{self, Write as _};
+use std::fmt;
 use std::path::PathBuf;
 
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
@@ -11,22 +10,17 @@ pub struct Digest(String);
 
 impl Digest {
     pub fn of(bytes: impl AsRef<[u8]>) -> Self {
-        Self::finish(Sha256::new_with_prefix(bytes))
-    }
-
-    pub(crate) fn finish(hash: Sha256) -> Self {
-        Self(
-            hash.finalize()
-                .iter()
-                .fold(String::with_capacity(64), |mut hex, byte| {
-                    let _ = write!(hex, "{byte:02x}");
-                    hex
-                }),
-        )
+        Self::from(blake3::hash(bytes.as_ref()))
     }
 
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+}
+
+impl From<blake3::Hash> for Digest {
+    fn from(hash: blake3::Hash) -> Self {
+        Self(hash.to_hex().to_string())
     }
 }
 
