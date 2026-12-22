@@ -56,7 +56,7 @@ jobs:
             echo "$branch already proposed"
             exit 0
           fi
-          cargo update --workspace
+          cargo update --workspace || cargo update
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git switch -c "$branch"
