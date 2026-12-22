@@ -12,11 +12,12 @@ use air_r_syntax::{AnyRExpression, RCall, RRoot};
 use biome_rowan::{AstNode, AstSeparatedList};
 use oak_semantic::build_index;
 use oak_semantic::semantic_index::{
-    CallKind, DefinitionKind, ScopeId, ScopeKind, SemanticDiagnostic, SemanticIndex, UseId,
+    CallKind, DefinitionKind, ScopeId, ScopeKind, SemanticDiagnostic, SemanticIndex, SymbolFlags,
+    UseId,
 };
 use oak_semantic::value_origins::{Origins, ValueOrigins, assigned_value};
-use rustc_hash::FxHashMap;
-use std::collections::{BTreeSet, HashSet};
+use rustc_hash::{FxHashMap, FxHashSet};
+use std::collections::BTreeSet;
 
 mod census;
 use census::{
@@ -49,8 +50,8 @@ use proofs::is_base_call;
 pub struct OakParser;
 
 #[derive(Debug, Clone)]
-struct LiveUse {
-    name: String,
+struct LiveUse<'a> {
+    name: &'a str,
     start: usize,
     end: usize,
     scope: ScopeId,
@@ -99,23 +100,24 @@ impl OakParser {
     }
 }
 
-fn used_parameters(index: &SemanticIndex) -> Vec<String> {
+fn used_parameters(index: &SemanticIndex) -> Vec<Atom> {
     let mut used = BTreeSet::new();
     for scope in index.scope_ids() {
-        for (_, use_site) in index.uses(scope).iter() {
-            let name = index.symbols(scope).symbol(use_site.symbol()).name();
-            if let Some((owner, _, definition)) = index.resolve(name, scope)
+        for (_, symbol) in index.symbols(scope).iter() {
+            let name = symbol.name();
+            if symbol.flags().contains(SymbolFlags::IS_USED)
+                && let Some((owner, _, definition)) = index.resolve(name, scope)
                 && matches!(definition.kind(), DefinitionKind::Parameter(_))
                 && index
                     .scope(owner)
                     .parent()
                     .is_some_and(|file| index.scope(file).parent().is_none())
             {
-                used.insert(name.to_owned());
+                used.insert(name);
             }
         }
     }
-    used.into_iter().collect()
+    used.into_iter().map(Atom::from).collect()
 }
 
 const FRAME_REBINDING_CALLEES: &[&str] = &[
@@ -375,7 +377,7 @@ fn translate_index(
             span: Span::new(source, 0, text.len()),
             assigned_value_start: None,
             parameters: parameters.into_iter().map(Atom::from).collect(),
-            used_parameters: used_parameters.into_iter().map(Atom::from).collect(),
+            used_parameters,
             pinned_defaults,
             references: exact(references),
             package_refs: exact(package_refs),
@@ -400,18 +402,18 @@ fn exact<T>(mut values: Vec<T>) -> Vec<T> {
     values
 }
 
-fn collect_live_uses(
-    index: &SemanticIndex,
+fn collect_live_uses<'a>(
+    index: &'a SemanticIndex,
     context: &OakParseContext,
     declarations: &Declarations,
-) -> Vec<LiveUse> {
+) -> Vec<LiveUse<'a>> {
     let mut live_uses = Vec::new();
     let syntax_uses = index
         .calls()
         .iter()
         .filter(|call| call.kind != CallKind::Function)
         .filter_map(|call| Some((call.scope, call.use_id?)))
-        .collect::<HashSet<_>>();
+        .collect::<FxHashSet<_>>();
 
     for scope in index.scope_ids() {
         let phase = phase_for_scope(index, scope);
@@ -422,8 +424,8 @@ fn collect_live_uses(
                 continue;
             }
             let symbol = index.symbols(scope).symbol(use_site.symbol());
-            let name = symbol.name().to_owned();
-            if is_dots_element(&name) || is_return_keyword(index, context, &name, scope, use_id) {
+            let name = symbol.name();
+            if is_dots_element(name) || is_return_keyword(index, context, name, scope, use_id) {
                 continue;
             }
             let range = use_site.range();
@@ -470,7 +472,7 @@ fn name_references(
     values: &ValueOrigins<'_>,
     index: &SemanticIndex,
     calls_by_use: &CallsByUse<'_>,
-    live_uses: &[LiveUse],
+    live_uses: &[LiveUse<'_>],
 ) -> Vec<NameRef> {
     live_uses
         .iter()
@@ -493,7 +495,7 @@ fn name_references(
                 CalleeKind::ConditionalFallthrough => NameRefKind::ConditionalFallthrough,
             };
             Some(NameRef {
-                name: BindingName::from(live_use.name.as_str()),
+                name: BindingName::from(live_use.name),
                 kind,
                 phase: live_use.phase,
                 guards: Vec::new(),
@@ -508,7 +510,7 @@ fn lexical_calls(
     values: &ValueOrigins<'_>,
     index: &SemanticIndex,
     calls_by_use: &CallsByUse<'_>,
-    live_uses: &[LiveUse],
+    live_uses: &[LiveUse<'_>],
 ) -> Vec<CallSite> {
     let mut live_calls = Vec::new();
 
@@ -520,7 +522,7 @@ fn lexical_calls(
             continue;
         };
         live_calls.push(CallSite {
-            callee: Atom::from(live_use.name.as_str()),
+            callee: Atom::from(live_use.name),
             callee_kind: live_use.callee_kind,
             qualification: None,
             arguments,
@@ -645,7 +647,7 @@ fn shadowed_control_forms(
     nodes: &IndexedNodes<'_>,
     index: &SemanticIndex,
     calls_by_use: &CallsByUse<'_>,
-    live_uses: &[LiveUse],
+    live_uses: &[LiveUse<'_>],
 ) -> Vec<SemanticIssue> {
     let issue = |name: &str, span| SemanticIssue {
         kind: SemanticIssueKind::UnsupportedControl,

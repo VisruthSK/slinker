@@ -1,7 +1,10 @@
 use super::index::worker_package_index;
 use super::scan::ObjectScanner;
+use super::sexp::names;
 use super::{Coded, InspectionError, WorkerOperationError, field, protocol};
 use super::{InspectionResult, OperationResult};
+use harp::environment::{Environment, R_ENVS};
+use harp::environment_iter::BindingValue;
 use harp::{RFunctionExt, RObjectExt};
 use protocol::{
     NormalizeOutcome, WorkerErrorCode, WorkerPackageIndex, WorkerRequest, WorkerResponse,
@@ -14,6 +17,7 @@ struct PackageImageContext {
     image: harp::object::RObject,
     index: WorkerPackageIndex,
     unreached: HashSet<BindingName>,
+    sysdata: HashSet<String>,
     delivered: HashSet<EnvironmentLabel>,
     labels: HashMap<libr::SEXP, EnvironmentLabel>,
 }
@@ -186,12 +190,16 @@ impl WorkerRuntime {
                 })?;
             let index = worker_package_index(&image)?;
             let unreached = index.binding_names.iter().cloned().collect();
+            let sysdata = Vec::<String>::try_from(&image.elt("sysdata_names")?)?
+                .into_iter()
+                .collect();
             self.contexts.insert(
                 key.clone(),
                 PackageImageContext {
                     image,
                     index,
                     unreached,
+                    sysdata,
                     delivered: HashSet::new(),
                     labels: HashMap::new(),
                 },
@@ -224,7 +232,7 @@ impl WorkerRuntime {
             .coded(WorkerErrorCode::PackageMetadata)?;
         let image_environment =
             field(&context.image, "image_env").coded(WorkerErrorCode::PackageMetadata)?;
-        if !harp::environment::Environment::new(image_environment).exists(name) {
+        if !Environment::new(image_environment).exists(name) {
             return Err(WorkerOperationError::new(
                 WorkerErrorCode::MissingBinding,
                 format!("installed image has no binding {name}"),
@@ -308,11 +316,9 @@ impl WorkerRuntime {
                     .coded(WorkerErrorCode::PackageMetadata)?;
                 field(&context.image, "image_env").coded(WorkerErrorCode::PackageMetadata)?
             }
-            None => harp::RFunction::new("base", "baseenv")
-                .call()
-                .coded(WorkerErrorCode::PackageMetadata)?,
+            None => harp::object::RObject::view(R_ENVS.base),
         };
-        if !harp::environment::Environment::new(environment.clone()).exists(name) {
+        if !Environment::new(environment.clone()).exists(name) {
             return Err(WorkerOperationError::new(
                 WorkerErrorCode::MissingBinding,
                 format!("installed image has no binding {name}"),
@@ -334,13 +340,10 @@ impl WorkerRuntime {
         let context = self.context(package)?;
         let image_environment = harp::RObjectExt::elt(&context.image, "image_env")
             .map_err(|error| format!("installed image has no image environment: {error}"))?;
-        let environment = harp::environment::Environment::new(image_environment);
+        let environment = Environment::new(image_environment);
         let binding = harp::environment_iter::Binding::new(&environment, name.into())
             .map_err(|error| format!("failed to inspect binding {name}: {error}"))?;
-        let origin = if Vec::<String>::try_from(&context.image.elt("sysdata_names")?)?
-            .iter()
-            .any(|candidate| candidate == name)
-        {
+        let origin = if context.sysdata.contains(name) {
             BindingOrigin::Sysdata
         } else {
             BindingOrigin::Code
@@ -351,19 +354,24 @@ impl WorkerRuntime {
             if let Some(label) = labels.get(&environment) {
                 return Ok(label.clone());
             }
-            let key = harp::RFunction::new("", ".slinker_environment_key")
-                .add(registries.sexp)
-                .add(environment)
-                .call()
-                .and_then(String::try_from)?;
-            if key.is_empty() {
-                return Err("a private environment has no lazy-load identity"
-                    .to_owned()
-                    .into());
+            let environments = Vec::<harp::object::RObject>::try_from(&registries)?;
+            for (database, registry) in names(registries.sexp).iter().zip(environments) {
+                for binding in Environment::new(registry).iter() {
+                    let binding = binding?;
+                    if let BindingValue::Standard { object } = binding.value {
+                        labels.entry(object.sexp).or_insert_with(|| {
+                            let key = binding.name.to_string();
+                            let key = key.strip_prefix("env::").unwrap_or(&key);
+                            EnvironmentLabel::private(format!("{database}:{key}"))
+                        });
+                    }
+                }
             }
-            let label = EnvironmentLabel::private(key);
-            labels.insert(environment, label.clone());
-            Ok(label)
+            labels.get(&environment).cloned().ok_or_else(|| {
+                "a private environment has no lazy-load identity"
+                    .to_owned()
+                    .into()
+            })
         };
         let mut scanner = ObjectScanner::new(
             environment.inner.sexp,

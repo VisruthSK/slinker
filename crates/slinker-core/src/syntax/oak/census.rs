@@ -25,7 +25,11 @@ pub(super) fn expressions(root: &RRoot) -> Result<Vec<AnyRExpression>, String> {
         .filter_map(AnyRExpression::cast)
         .map(|expression| {
             let is_readable = match &expression {
-                AnyRExpression::RIdentifier(name) => identifier_name(name).is_some(),
+                AnyRExpression::RIdentifier(name) => {
+                    name.name_token()
+                        .is_ok_and(|token| !token.text_trimmed().starts_with('`'))
+                        || identifier_name(name).is_some()
+                }
                 AnyRExpression::RNamespaceExpression(access) => [access.left(), access.right()]
                     .into_iter()
                     .all(|name| name.is_ok_and(|name| node_name(&name).is_some())),

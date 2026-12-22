@@ -19,10 +19,11 @@ pub trait RIdentifierExt {
 
 impl RIdentifierExt for RIdentifier {
     fn symbol_name(&self) -> Option<String> {
-        let text = self.syntax().text_trimmed().to_string();
-        match quoted(&text) {
+        let name = self.name_token().ok()?;
+        let text = name.text_trimmed();
+        match quoted(text) {
             Some(content) => decode_name(content),
-            None => Some(text),
+            None => Some(text.to_string()),
         }
     }
 
