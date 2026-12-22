@@ -1,5 +1,4 @@
-use crate::cache::{Cache, CacheLocation};
-use crate::package::cache_names::EntryKind;
+use crate::cache::{ArtifactKey, ArtifactKind, Cache, CacheLocation};
 use crate::package::inspection::{Batcher, Lanes, Slot};
 use crate::package::locator::fingerprint_strings;
 use crate::package::{
@@ -555,7 +554,7 @@ impl PackageStore {
         self.locator.target()
     }
 
-    fn cache_key(&self, identity: &PackageIdentity) -> String {
+    fn package_digest(&self, identity: &PackageIdentity) -> Digest {
         fingerprint_strings([
             self.target_fingerprint.as_str(),
             AIR_VERSION,
@@ -564,31 +563,46 @@ impl PackageStore {
             identity.version.as_ref(),
             identity.image_fingerprint.as_str(),
         ])
-        .to_string()
     }
 
-    fn index_cache_name(&self, identity: &PackageIdentity) -> String {
-        EntryKind::index_name(identity.name.as_str(), &self.cache_key(identity))
+    fn index_key(&self, identity: &PackageIdentity) -> ArtifactKey {
+        ArtifactKey {
+            kind: ArtifactKind::Index,
+            package: Some(identity.name.clone()),
+            digest: self.package_digest(identity),
+        }
     }
 
-    fn binding_cache_name(&self, identity: &PackageIdentity, binding: &str) -> String {
-        let binding = fingerprint_strings([binding]).to_string();
-        EntryKind::Binding.member_name(identity.name.as_str(), &self.cache_key(identity), &binding)
+    fn member_key(
+        &self,
+        kind: ArtifactKind,
+        identity: &PackageIdentity,
+        member: &str,
+    ) -> ArtifactKey {
+        ArtifactKey {
+            kind,
+            package: Some(identity.name.clone()),
+            digest: fingerprint_strings([self.package_digest(identity).as_str(), member]),
+        }
+    }
+
+    fn binding_key(&self, identity: &PackageIdentity, binding: &str) -> ArtifactKey {
+        self.member_key(ArtifactKind::Binding, identity, binding)
     }
 
     fn load_cached_index(&self, package: &InstalledPackage) -> Option<Arc<PackageIndex>> {
         let worker =
-            self.load_cached_package(&self.index_cache_name(&package.identity), &package.identity)?;
+            self.load_cached_package(&self.index_key(&package.identity), &package.identity)?;
         self.package_index(worker, package).ok()
     }
 
     fn load_cached_package<T: DeserializeOwned>(
         &self,
-        name: &str,
+        key: &ArtifactKey,
         identity: &PackageIdentity,
     ) -> Option<T> {
         self.cache
-            .read::<CachedPackage<T>>(name)
+            .read::<CachedPackage<T>>(key)
             .filter(|entry| {
                 entry.target == self.target_fingerprint
                     && entry.package_fingerprint == identity.image_fingerprint
@@ -598,12 +612,12 @@ impl PackageStore {
 
     fn publish_cached_package<T: Serialize>(
         &self,
-        name: &str,
+        key: &ArtifactKey,
         identity: &PackageIdentity,
         value: T,
     ) {
         self.cache.publish(
-            name,
+            key,
             &CachedPackage {
                 target: self.target_fingerprint.clone(),
                 package_fingerprint: identity.image_fingerprint.clone(),
@@ -612,17 +626,8 @@ impl PackageStore {
         );
     }
 
-    fn environment_cache_name(
-        &self,
-        identity: &PackageIdentity,
-        label: &EnvironmentLabel,
-    ) -> String {
-        let label = fingerprint_strings([label.to_string().as_str()]).to_string();
-        EntryKind::Environment.member_name(
-            identity.name.as_str(),
-            &self.cache_key(identity),
-            &label,
-        )
+    fn environment_key(&self, identity: &PackageIdentity, label: &EnvironmentLabel) -> ArtifactKey {
+        self.member_key(ArtifactKind::Environment, identity, &label.to_string())
     }
 
     fn publish_binding(
@@ -640,7 +645,7 @@ impl PackageStore {
                 .insert((package.identity.clone(), label.clone()));
             if fresh {
                 self.publish_cached_package(
-                    &self.environment_cache_name(&package.identity, label),
+                    &self.environment_key(&package.identity, label),
                     &package.identity,
                     environment.as_ref(),
                 );
@@ -649,7 +654,7 @@ impl PackageStore {
         let mut fragment = binding.clone();
         fragment.private_environments.clear();
         self.publish_cached_package(
-            &self.binding_cache_name(&package.identity, name),
+            &self.binding_key(&package.identity, name),
             &package.identity,
             fragment,
         );
@@ -669,7 +674,7 @@ impl PackageStore {
                 continue;
             }
             let environment: PrivateEnvironmentImage = self.load_cached_package(
-                &self.environment_cache_name(&package.identity, &label),
+                &self.environment_key(&package.identity, &label),
                 &package.identity,
             )?;
             if environment.id != label {
@@ -694,7 +699,7 @@ impl PackageStore {
         binding: &str,
     ) -> Option<Arc<PackageImage>> {
         let cached: WorkerBinding = self.load_cached_package(
-            &self.binding_cache_name(&package.identity, binding),
+            &self.binding_key(&package.identity, binding),
             &package.identity,
         )?;
         if cached.binding.name != binding {
@@ -712,23 +717,33 @@ impl PackageStore {
         Self::package_image(&package.identity, Arc::clone(index), cached, environments).ok()
     }
 
-    fn dispatch_cache_name(&self, identity: Option<&PackageIdentity>, binding: &str) -> String {
-        let owner = identity.map_or_else(
-            || self.target_fingerprint.to_string(),
-            |identity| self.cache_key(identity),
-        );
-        EntryKind::dispatch_name(&fingerprint_strings([owner.as_str(), binding]).to_string())
+    fn dispatch_key(&self, identity: Option<&PackageIdentity>, binding: &str) -> ArtifactKey {
+        identity.map_or_else(
+            || ArtifactKey {
+                kind: ArtifactKind::Dispatch,
+                package: None,
+                digest: fingerprint_strings([self.target_fingerprint.as_str(), binding]),
+            },
+            |identity| self.member_key(ArtifactKind::Dispatch, identity, binding),
+        )
     }
 
-    fn normalization_cache_name(&self, source: &str) -> String {
-        let key = fingerprint_strings([self.target_fingerprint.as_str(), ANALYSIS_SCHEMA, source]);
-        EntryKind::normalization_name(&key.to_string())
+    fn normalization_key(&self, source: &str) -> ArtifactKey {
+        ArtifactKey {
+            kind: ArtifactKind::Normalization,
+            package: None,
+            digest: fingerprint_strings([
+                self.target_fingerprint.as_str(),
+                ANALYSIS_SCHEMA,
+                source,
+            ]),
+        }
     }
 
     fn load_cached_normalization(&self, source: &str) -> Option<Normalization> {
         let cached = self
             .cache
-            .read::<CachedNormalization>(&self.normalization_cache_name(source))
+            .read::<CachedNormalization>(&self.normalization_key(source))
             .filter(|entry| entry.target == self.target_fingerprint && entry.source == source)?;
         Some(Ok(cached
             .canonical
@@ -752,7 +767,7 @@ impl PackageStore {
 
     fn persist_normalization(&self, source: &str, result: &CanonicalSyntax) {
         self.cache.publish(
-            &self.normalization_cache_name(source),
+            &self.normalization_key(source),
             &CachedNormalization {
                 target: self.target_fingerprint.clone(),
                 source: source.to_owned(),
@@ -947,7 +962,7 @@ impl PackageProvider for PackageStore {
         name: &super::DatasetName,
     ) -> Result<Vec<super::ObjectIssue>> {
         self.lanes
-            .lane(self.affine_lane(&package.identity))
+            .acquire(self.affine_lane(&package.identity))
             .client()?
             .inspect_dataset(package, name)
     }
@@ -964,10 +979,10 @@ impl PackageProvider for PackageStore {
                 Some(index) => Ok(index),
                 None => {
                     let lane = self.affine_lane(&package.identity);
-                    let worker = self.lanes.lane(lane).client()?.package_index(package)?;
+                    let worker = self.lanes.acquire(lane).client()?.package_index(package)?;
                     let index = self.package_index(worker.clone(), package)?;
                     self.publish_cached_package(
-                        &self.index_cache_name(&package.identity),
+                        &self.index_key(&package.identity),
                         &package.identity,
                         worker,
                     );
@@ -1017,10 +1032,10 @@ impl PackageProvider for PackageStore {
             binding.to_owned(),
         );
         self.dispatch.get_or_compute(&key, || {
-            let name = self.dispatch_cache_name(package.map(|package| &package.identity), binding);
+            let artifact = self.dispatch_key(package.map(|package| &package.identity), binding);
             if let Some(cached) = self
                 .cache
-                .read::<CachedDispatch>(&name)
+                .read::<CachedDispatch>(&artifact)
                 .filter(|entry| entry.target == self.target_fingerprint)
             {
                 return Ok(cached.observation);
@@ -1028,11 +1043,11 @@ impl PackageProvider for PackageStore {
             let lane = package.map_or(0, |package| self.affine_lane(&package.identity));
             let observation = self
                 .lanes
-                .lane(lane)
+                .acquire(lane)
                 .client()?
                 .dispatch_generics(package, binding)?;
             self.cache.publish(
-                &name,
+                &artifact,
                 &CachedDispatch {
                     target: self.target_fingerprint.clone(),
                     observation: observation.clone(),
@@ -1043,7 +1058,7 @@ impl PackageProvider for PackageStore {
     }
 
     fn validate_syntax(&self, source: &str) -> Result<SyntaxValidation> {
-        self.lanes.lane(0).client()?.validate_syntax(source)
+        self.lanes.acquire(0).client()?.validate_syntax(source)
     }
 
     fn canonical_syntax(&self, source: &str) -> Result<CanonicalSyntax> {

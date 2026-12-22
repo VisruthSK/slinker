@@ -45,15 +45,12 @@ pub fn run(args: &CacheArgs, location: &CacheLocation) -> Result<(), Box<dyn Err
             println!("removed {}", size(clear_schemas(location)?));
         }
         CacheCommand::Clean { packages } => {
-            let prefixes = packages
-                .iter()
-                .map(|package| format!("{package}-"))
-                .collect::<Vec<_>>();
             let mut removed = 0;
             for schema in schema_directories(location) {
-                removed += Cache::new(location.clone(), &schema.schema)?.remove_where(|entry| {
-                    prefixes.iter().any(|prefix| entry.starts_with(prefix))
-                })?;
+                let cache = Cache::new(location.clone(), &schema.schema)?;
+                for package in packages {
+                    removed += cache.remove_package(package)?;
+                }
             }
             println!("removed {removed} entries");
         }

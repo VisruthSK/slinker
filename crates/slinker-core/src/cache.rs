@@ -1,5 +1,5 @@
-use crate::package::Digest;
 use crate::package::store::ANALYSIS_SCHEMA;
+use crate::package::{Digest, PackageName};
 use crate::{Error, Result};
 use rusqlite::{Connection, OptionalExtension};
 use serde::Serialize;
@@ -13,6 +13,44 @@ pub enum CacheLocation {
     Default,
     Directory(PathBuf),
     Disabled,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArtifactKind {
+    Index,
+    Binding,
+    Environment,
+    Normalization,
+    Dispatch,
+}
+
+impl ArtifactKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Index => "index",
+            Self::Binding => "binding",
+            Self::Environment => "environment",
+            Self::Normalization => "normalization",
+            Self::Dispatch => "dispatch",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArtifactKey {
+    pub kind: ArtifactKind,
+    pub package: Option<PackageName>,
+    pub digest: Digest,
+}
+
+impl ArtifactKey {
+    fn columns(&self) -> (&'static str, &str, &str) {
+        (
+            self.kind.as_str(),
+            self.package.as_ref().map_or("", PackageName::as_str),
+            self.digest.as_str(),
+        )
+    }
 }
 
 #[derive(Debug)]
@@ -46,18 +84,20 @@ impl Cache {
         }
         // These artifacts are disposable. A damaged or unavailable database is a cache miss.
         let database = Connection::open(directory.join("cache.sqlite")).and_then(|database| {
-            database.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; CREATE TABLE IF NOT EXISTS entries (name TEXT PRIMARY KEY, bytes BLOB NOT NULL, digest TEXT NOT NULL) WITHOUT ROWID; BEGIN DEFERRED;")?;
+            database.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; CREATE TABLE IF NOT EXISTS artifacts (package TEXT NOT NULL, kind TEXT NOT NULL, key TEXT NOT NULL, bytes BLOB NOT NULL, digest TEXT NOT NULL, PRIMARY KEY (package, kind, key)) WITHOUT ROWID; BEGIN DEFERRED;")?;
             Ok(Mutex::new(database))
         }).ok();
         Ok(Self { database })
     }
 
-    pub fn read<T: DeserializeOwned>(&self, name: &str) -> Option<T> {
+    pub fn read<T: DeserializeOwned>(&self, key: &ArtifactKey) -> Option<T> {
         let database = self.database.as_ref()?.lock().ok()?;
         let (bytes, digest): (Vec<u8>, String) = database
-            .prepare_cached("SELECT bytes, digest FROM entries WHERE name=?1")
+            .prepare_cached(
+                "SELECT bytes, digest FROM artifacts WHERE kind=?1 AND package=?2 AND key=?3",
+            )
             .ok()?
-            .query_row([name], |row| Ok((row.get(0)?, row.get(1)?)))
+            .query_row(key.columns(), |row| Ok((row.get(0)?, row.get(1)?)))
             .optional()
             .ok()??;
         drop(database);
@@ -67,39 +107,7 @@ impl Cache {
         serde_json::from_slice(&bytes).ok()
     }
 
-    #[must_use]
-    pub fn entries(&self) -> Vec<(String, usize)> {
-        let Some(database) = self
-            .database
-            .as_ref()
-            .and_then(|database| database.lock().ok())
-        else {
-            return Vec::new();
-        };
-        let Ok(mut statement) =
-            database.prepare_cached("SELECT name, length(bytes) FROM entries ORDER BY name")
-        else {
-            return Vec::new();
-        };
-        let Ok(rows) = statement.query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
-        }) else {
-            return Vec::new();
-        };
-        rows.filter_map(|row| {
-            let (name, length) = row.ok()?;
-            Some((name, usize::try_from(length).ok()?))
-        })
-        .collect()
-    }
-
-    pub fn remove_where(&self, remove: impl Fn(&str) -> bool) -> Result<usize> {
-        let names = self
-            .entries()
-            .into_iter()
-            .map(|(name, _)| name)
-            .filter(|name| remove(name))
-            .collect::<Vec<_>>();
+    pub fn remove_package(&self, package: &PackageName) -> Result<usize> {
         let Some(database) = self.database.as_ref() else {
             return Ok(0);
         };
@@ -107,11 +115,8 @@ impl Cache {
             .lock()
             .expect("cache database lock is never poisoned");
         let delete = || -> rusqlite::Result<usize> {
-            let mut statement = database.prepare_cached("DELETE FROM entries WHERE name=?1")?;
-            let mut removed = 0;
-            for name in names {
-                removed += statement.execute([name])?;
-            }
+            let removed =
+                database.execute("DELETE FROM artifacts WHERE package=?1", [package.as_str()])?;
             database.execute_batch("COMMIT; BEGIN DEFERRED;")?;
             Ok(removed)
         };
@@ -119,7 +124,7 @@ impl Cache {
             .map_err(|error| Error::Analysis(format!("failed to remove cached artifacts: {error}")))
     }
 
-    pub fn publish<T: Serialize>(&self, name: &str, value: &T) {
+    pub fn publish<T: Serialize>(&self, key: &ArtifactKey, value: &T) {
         let Some(database) = self.database.as_ref() else {
             return;
         };
@@ -131,9 +136,10 @@ impl Cache {
             return;
         };
         if let Ok(mut statement) = database
-            .prepare_cached("INSERT OR IGNORE INTO entries(name,bytes,digest) VALUES (?1,?2,?3)")
+            .prepare_cached("INSERT OR IGNORE INTO artifacts(kind,package,key,bytes,digest) VALUES (?1,?2,?3,?4,?5)")
         {
-            let _ = statement.execute((name, bytes, digest.as_str()));
+            let (kind, package, key) = key.columns();
+            let _ = statement.execute((kind, package, key, bytes, digest.as_str()));
         }
     }
 }

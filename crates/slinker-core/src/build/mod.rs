@@ -150,9 +150,6 @@ impl BuildContext {
             resources.insert(id, frozen);
         }
 
-        if let Some(changed) = sources.changed()? {
-            return Err(BuildContextError::TargetUniverseChanged(changed.name.to_string()).into());
-        }
         let generated_r = generate_r_source(program, &code)?;
         let namespace = render_namespace(program);
         for source in generated_r.values().chain([&namespace]) {
@@ -179,8 +176,6 @@ pub enum BuildContextError {
     Package(#[from] crate::Error),
     #[error("failed to freeze package input: {0}")]
     Io(#[from] std::io::Error),
-    #[error("selected package image changed during the invocation: {0}")]
-    TargetUniverseChanged(String),
     #[error("emitted code failed target-R verification: {0}")]
     InvalidCode(String),
 }
