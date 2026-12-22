@@ -1,4 +1,4 @@
-use super::census::{ForRegion, FunctionRegion, IfRegion, assignment_of, node_range};
+use super::census::{FunctionRegion, assignment_of, node_range};
 use super::context::OakParseContext;
 use super::{LiveUse, innermost_function_region};
 use crate::syntax::facts::{CallSite, CalleeKind};
@@ -7,13 +7,9 @@ use air_r_syntax::{
     AnyRExpression, RArgument, RFunctionDefinition, RParameterDefault, RRoot, RSyntaxNode,
 };
 use biome_rowan::AstNode;
-use oak_semantic::semantic_index::{DefinitionKind, ScopeId, SemanticIndex, UseId};
-
-#[derive(Clone, Copy)]
-pub(super) struct ControlRegions<'a> {
-    pub(super) for_regions: &'a [ForRegion],
-    pub(super) if_regions: &'a [IfRegion],
-}
+use oak_semantic::semantic_index::{
+    DefinitionKind, ScopeId, ScopeKind, SemanticDiagnostic, SemanticIndex, UseId,
+};
 
 pub(super) fn for_binding_is_unproved(
     root: &RRoot,
@@ -61,6 +57,67 @@ pub(super) fn assignment_may_be_skipped(
             | DefinitionKind::Parameter(_)
             | DefinitionKind::ForVariable(_)
             | DefinitionKind::Import { .. } => false,
+        })
+}
+
+pub(super) fn superassignment_target_is_established(
+    root: &RRoot,
+    index: &SemanticIndex,
+    context: &OakParseContext,
+    site: ScopeId,
+    name: &str,
+    range: biome_rowan::TextRange,
+) -> bool {
+    let ambiguous = index.diagnostics().iter().any(|diagnostic| {
+        matches!(diagnostic, SemanticDiagnostic::AmbiguousSuperAssignment { range: at, .. } if *at == range)
+    });
+    let owner = index.ancestor_scope_ids(site).skip(1).find(|scope| {
+        index.scope(*scope).kind() == ScopeKind::Function
+            && index.definitions(*scope).iter().any(|(_, definition)| {
+                definition.range() == range
+                    && matches!(definition.kind(), DefinitionKind::SuperAssignment(_))
+            })
+    });
+    let Some(owner) = owner.filter(|_| !ambiguous) else {
+        return false;
+    };
+    let read_is_bound = index.uses(site).iter().any(|(use_id, use_site)| {
+        index.symbols(site).symbol(use_site.symbol()).name() == name
+            && index
+                .enclosing_bindings(site, use_id)
+                .is_some_and(|(scope, bindings)| scope == owner && !bindings.may_be_unbound())
+            && !assignment_may_be_skipped(root, index, context, site, use_id)
+    });
+    read_is_bound
+        || index.definitions(owner).iter().any(|(_, definition)| {
+            index.symbols(owner).symbol(definition.symbol()).name() == name
+                && match definition.kind() {
+                    DefinitionKind::Parameter(_) => true,
+                    DefinitionKind::Assignment(pointer) => {
+                        let assignment = pointer.to_node(root.syntax());
+                        definition.range().end() <= range.start()
+                            && !may_be_skipped_before(assignment.syntax(), range, index, context)
+                            && !is_conditional_before(assignment.syntax(), range)
+                    }
+                    _ => false,
+                }
+        })
+}
+
+fn is_conditional_before(definition: &RSyntaxNode, position: biome_rowan::TextRange) -> bool {
+    definition
+        .ancestors()
+        .skip(1)
+        .take_while(|node| !node.text_trimmed_range().contains_range(position))
+        .any(|node| {
+            matches!(
+                AnyRExpression::cast(node),
+                Some(
+                    AnyRExpression::RIfStatement(_)
+                        | AnyRExpression::RForStatement(_)
+                        | AnyRExpression::RWhileStatement(_)
+                )
+            )
         })
 }
 
@@ -143,46 +200,6 @@ pub(super) fn recursive_closure_binding_is_initialized(
                     if node_range(value).start == function.function_start)
             })
         })
-}
-
-pub(super) fn definition_must_execute_before_position(
-    definition_start: usize,
-    position: usize,
-    for_regions: &[ForRegion],
-    if_regions: &[IfRegion],
-) -> bool {
-    if definition_start >= position {
-        return false;
-    }
-
-    for region in for_regions {
-        if definition_start >= region.body.start
-            && definition_start < region.body.end
-            && !(position >= region.body.start && position < region.body.end)
-        {
-            return false;
-        }
-    }
-
-    for region in if_regions {
-        let in_then = definition_start >= region.then_branch.start
-            && definition_start < region.then_branch.end;
-        if in_then && !(position >= region.then_branch.start && position < region.then_branch.end) {
-            return false;
-        }
-        if let Some(TextRange {
-            start: else_start,
-            end: else_end,
-        }) = region.else_branch
-        {
-            let in_else = definition_start >= else_start && definition_start < else_end;
-            if in_else && !(position >= else_start && position < else_end) {
-                return false;
-            }
-        }
-    }
-
-    true
 }
 
 pub(super) fn is_base_call(context: &OakParseContext, call: &CallSite) -> bool {

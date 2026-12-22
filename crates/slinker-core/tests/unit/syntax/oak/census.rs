@@ -77,10 +77,6 @@ fn regions_are_the_syntax_nodes_not_scanned_text() {
     assert_eq!(slice(node_range(&branch.condition)), "a");
     assert_eq!(slice(branch.then_branch), "1");
     assert_eq!(branch.else_branch.map(slice), Some("2"));
-
-    let loop_region = &census.fors[0];
-    assert_eq!(loop_region.variable, "i");
-    assert_eq!(slice(loop_region.body), "i");
 }
 
 #[test]
