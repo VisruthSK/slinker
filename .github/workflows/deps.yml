@@ -1,0 +1,68 @@
+name: Dependency updates
+
+on:
+  schedule:
+    - cron: "0 6 1,15 * *"
+  workflow_dispatch:
+
+permissions:
+  actions: write
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: ${{ github.workflow }}
+
+jobs:
+  ark:
+    name: Ark, Air, and biome pins
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Move the pins to Ark main
+        id: pins
+        run: |
+          ark=$(gh api repos/posit-dev/ark/commits/main --jq .sha)
+          manifest=$(gh api -H 'Accept: application/vnd.github.raw' "repos/posit-dev/ark/contents/Cargo.toml?ref=$ark")
+          pin() { sed -n -E "s/^$1 = .*rev = \"([0-9a-f]{40})\".*/\1/p" <<< "$2"; }
+          current=$(pin oak_semantic "$(cat Cargo.toml)")
+          air=$(pin aether_syntax "$manifest")
+          biome=$(pin biome_rowan "$manifest")
+          test -n "$current" && test -n "$air" && test -n "$biome"
+          echo "current=$current" >> "$GITHUB_OUTPUT"
+          echo "latest=$ark" >> "$GITHUB_OUTPUT"
+          sed -i -E \
+            -e "/posit-dev\/ark\"/s/rev = \"[0-9a-f]+\"/rev = \"$ark\"/" \
+            -e "/posit-dev\/air\"/s/rev = \"[0-9a-f]+\"/rev = \"$air\"/" \
+            -e "/^biome_rowan = /s#git = \"[^\"]+\", rev = \"[0-9a-f]+\"#git = \"https://github.com/biomejs/biome\", rev = \"$biome\"#" \
+            Cargo.toml
+
+      - name: Open a draft pull request
+        if: steps.pins.outputs.latest != steps.pins.outputs.current
+        env:
+          CURRENT: ${{ steps.pins.outputs.current }}
+          LATEST: ${{ steps.pins.outputs.latest }}
+        run: |
+          branch="ark-${LATEST:0:7}"
+          if git ls-remote --exit-code --heads origin "$branch" > /dev/null; then
+            echo "$branch already proposed"
+            exit 0
+          fi
+          cargo update --workspace
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$branch"
+          git commit -am "Update Ark pins to ${LATEST:0:7}"
+          git push -u origin "$branch"
+          gh pr create --draft --head "$branch" \
+            --title "Update Ark pins to ${LATEST:0:7}" \
+            --body "Moves Ark to ${LATEST:0:7}, with the Air and biome revisions Ark uses there. [Upstream changes](https://github.com/posit-dev/ark/compare/$CURRENT...$LATEST). Upstream API changes may need matching source changes before CI passes."
+          gh workflow run ci.yml --ref "$branch"
