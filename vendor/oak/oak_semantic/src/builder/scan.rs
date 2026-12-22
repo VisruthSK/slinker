@@ -401,20 +401,29 @@ impl<R: ImportsResolver> SemanticIndexBuilder<R> {
     /// record its decisions for the walk to reuse. The callee is resolved once
     /// through [`resolve_effects`].
     fn scan_call(&mut self, call: &RCall) {
-        let (arg_effects, attach, source, assign) = match self.resolve_effects(call) {
+        let (arg_effects, attach, source, assign, ends_path) = match self.resolve_effects(call) {
             Some(effects) => (
                 effects.arguments,
                 effects.attach,
                 effects.source,
                 effects.assign,
+                effects.ends_path,
             ),
-            None => (None, None, None, None),
+            None => (None, None, None, None, false),
         };
 
         // Eager argument bodies must not see the enclosing call's attach,
         // source, or assign effects. For example, `local()` in
         // `assign("local", local({ ... }))` resolves before the new binding.
         self.scan_call_arguments(call, arg_effects);
+
+        if ends_path {
+            self.scan
+                .call_resolutions
+                .entry(call.syntax().text_trimmed_range())
+                .or_default()
+                .ends_path = true;
+        }
 
         if let Some(package) = attach {
             let call_range = call.syntax().text_trimmed_range();
@@ -971,6 +980,7 @@ pub(super) struct CallResolution {
     pub(super) attach: Option<String>,
     pub(super) source: Vec<SourcedFile>,
     pub(super) assign: Vec<AssignBinding>,
+    pub(super) ends_path: bool,
 }
 
 /// A single file a `source()` call brings in: its statically-extracted path and

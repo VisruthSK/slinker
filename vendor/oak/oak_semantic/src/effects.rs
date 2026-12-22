@@ -15,6 +15,8 @@ pub use oak_core::range::RangedAstPtr;
 use oak_core::syntax_ext::RIdentifierExt;
 use rustc_hash::FxHashMap;
 
+use crate::arguments;
+use crate::arguments::MatchScope;
 use crate::semantic_index::AmbiguityReason;
 use crate::semantic_index::EvalEnv;
 use crate::semantic_index::EvalTiming;
@@ -68,6 +70,8 @@ pub struct Effects {
     /// vector so a multi-binding callee stays expressible; base `assign` and
     /// `delayedAssign` resolve to one.
     pub assign: Option<Vec<AssignBinding>>,
+    /// The call never returns to its caller
+    pub ends_path: bool,
 }
 
 /// One name an assign call binds, with the syntax handles its consumers need.
@@ -124,6 +128,9 @@ pub struct EffectsHandlers {
     pub attach: Option<&'static dyn EffectHandler<Output = String>>,
     pub source: Option<&'static dyn EffectHandler<Output = Vec<SourcePath>>>,
     pub assign: Option<&'static dyn AssignHandler>,
+    /// Whether a call never returns to its caller. This is not an effect that
+    /// needs an ambiguity diagnostic, because ignoring it is always safe.
+    pub ends_path: bool,
 }
 
 impl EffectsHandlers {
@@ -132,6 +139,7 @@ impl EffectsHandlers {
         attach: None,
         source: None,
         assign: None,
+        ends_path: false,
     };
 
     pub fn is_empty(&self) -> bool {
@@ -434,74 +442,43 @@ impl BoundArguments {
     }
 }
 
-/// Exact named matches take priority over positional matches. Unnamed arguments
-/// fill remaining slots in signature order, stopping at `"..."`.
-///
-/// Each result entry is a formal index or `None` for an unmatched argument,
-/// including arguments belonging to `...`. Unmatched names may repeat.
-/// The entire result is `None` if multiple named arguments match the same
-/// declared formal or the call has no argument list.
+/// The formal each argument matched, in call order. `None` for an argument that
+/// matched nothing, including those that belong to `...`. The entire result is
+/// `None` when R would reject the match or the call has no argument list.
 fn match_arguments(call: &RCall, formals: Formals) -> Option<Vec<Option<usize>>> {
     let items = call.arguments().ok()?.items();
-
-    let arg_count = items.iter().count();
-    let mut matched: Vec<Option<usize>> = vec![None; arg_count];
-    let mut consumed = vec![false; formals.len()];
-
-    for (i, item) in items.iter().enumerate() {
-        let Ok(arg) = item else { continue };
-        let Some(formal_idx) = match_named(&arg, formals) else {
-            continue;
-        };
-        // TODO: Diagnose duplicate formal matches, which R rejects. Handlers
-        // have no diagnostic channel, and `Formals` may omit unread formals,
-        // so a general lint needs the resolved callee's full signature.
-        if consumed[formal_idx] {
-            return None;
-        }
-        consumed[formal_idx] = true;
-        matched[i] = Some(formal_idx);
-    }
-
-    // Unnamed arguments cannot have a named match, so `matched[i]` needs no check.
-    let positional = formals
+    let names: Vec<Option<String>> = items
         .iter()
-        .position(|formal| *formal == "...")
-        .unwrap_or(formals.len());
-    let mut next_slot = 0usize;
-    for (i, item) in items.iter().enumerate() {
-        let Ok(arg) = item else { continue };
-        if arg.name_clause().is_some() {
-            continue;
+        .map(|item| item.ok().map_or(Some(UNMATCHED.into()), |arg| argument_name(&arg)))
+        .collect();
+    let bound = arguments::match_arguments(
+        names.iter().map(Option::as_deref),
+        formals,
+        MatchScope::Projection,
+    )
+    .ok()?;
+    let mut matched = vec![None; names.len()];
+    for formal in 0..formals.len() {
+        if let Some(argument) = bound.argument(formal) {
+            matched[argument] = Some(formal);
         }
-        while next_slot < positional && consumed[next_slot] {
-            next_slot += 1;
-        }
-        let Some(formal_idx) = (next_slot < positional).then_some(next_slot) else {
-            continue;
-        };
-        consumed[formal_idx] = true;
-        matched[i] = Some(formal_idx);
-        next_slot += 1;
     }
-
     Some(matched)
 }
 
-/// Only exact names match. Partial argument matching is not supported.
-///
-/// TODO: Decide whether to support partial matching or rely on linting it.
-fn match_named(arg: &RArgument, formals: Formals) -> Option<usize> {
+/// A name no formal can match.
+const UNMATCHED: &str = "...";
+
+fn argument_name(arg: &RArgument) -> Option<String> {
     let clause = arg.name_clause()?;
-    let name = clause.name().ok()?;
-    let name_text = match &name {
-        AnyRArgumentName::RIdentifier(ident) => ident.name_text(),
-        AnyRArgumentName::RStringValue(s) => s.inner_string_text().ok()?.to_string(),
-        _ => return None,
+    let name = match clause.name() {
+        Ok(AnyRArgumentName::RIdentifier(ident)) => Some(ident.name_text().to_string()),
+        Ok(AnyRArgumentName::RStringValue(value)) => {
+            value.inner_string_text().ok().map(|text| text.to_string())
+        },
+        _ => None,
     };
-    formals
-        .iter()
-        .position(|formal| *formal != "..." && *formal == name_text.as_str())
+    Some(name.unwrap_or_else(|| UNMATCHED.into()))
 }
 
 /// A call's resolved argument effects: for each argument in call order, the

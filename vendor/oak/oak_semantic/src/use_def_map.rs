@@ -314,6 +314,9 @@ fn sorted_union(a: &[DefinitionId], b: &[DefinitionId]) -> SmallVec<[DefinitionI
 /// builder is pushed onto a stack and a fresh one takes over.
 #[derive(Debug)]
 pub(crate) struct UseDefMapBuilder {
+    /// Whether the current path has ended, e.g. after `stop()`. Joining a
+    /// path that has ended contributes nothing.
+    ended: bool,
     symbol_states: IndexVec<SymbolId, Bindings>,
     bindings_by_use: IndexVec<UseId, Bindings>,
     /// `Current + Lazy` assignments. They reach lazy snapshots and final
@@ -329,6 +332,7 @@ pub(crate) struct UseDefMapBuilder {
 impl UseDefMapBuilder {
     pub(crate) fn new() -> Self {
         Self {
+            ended: false,
             symbol_states: IndexVec::new(),
             bindings_by_use: IndexVec::new(),
             lazy_defs: FxHashMap::default(),
@@ -456,13 +460,20 @@ impl UseDefMapBuilder {
     /// Take a snapshot of the current symbol states.
     pub(crate) fn snapshot(&self) -> FlowSnapshot {
         FlowSnapshot {
+            ended: self.ended,
             symbol_states: self.symbol_states.clone(),
         }
+    }
+
+    /// Record that the current path never reaches the code after it.
+    pub(crate) fn end_path(&mut self) {
+        self.ended = true;
     }
 
     /// Restore state to a previously taken snapshot.
     pub(crate) fn restore(&mut self, snapshot: FlowSnapshot) {
         let num_symbols = self.symbol_states.len();
+        self.ended = snapshot.ended;
         self.symbol_states = snapshot.symbol_states;
 
         // New symbols may have been interned between snapshot and restore.
@@ -476,6 +487,14 @@ impl UseDefMapBuilder {
     /// definition sets and OR the `may_be_unbound` flags. This reflects that
     /// control flow could have taken either path to reach this point.
     pub(crate) fn merge(&mut self, snapshot: FlowSnapshot) {
+        if snapshot.ended {
+            return;
+        }
+        if self.ended {
+            self.restore(snapshot);
+            return;
+        }
+
         let mut snap_iter = snapshot.symbol_states.into_iter();
 
         for i in 0..self.symbol_states.len() {
@@ -608,5 +627,6 @@ impl UseDefMapBuilder {
 /// A snapshot of all symbol states at a particular point in control flow.
 #[derive(Clone, Debug)]
 pub(crate) struct FlowSnapshot {
+    ended: bool,
     symbol_states: IndexVec<SymbolId, Bindings>,
 }

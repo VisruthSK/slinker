@@ -121,12 +121,12 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 "assignInNamespace" => (&["x", "value", "ns", "pos", "envir"], &["ns"]),
                 _ => continue,
             };
-            let matched = crate::arguments::match_arguments(
+            let matched = oak_semantic::arguments::match_arguments(
                 call.arguments
                     .iter()
                     .map(|argument| argument.name.as_deref()),
                 formals,
-                crate::arguments::MatchScope::Signature,
+                oak_semantic::arguments::MatchScope::Signature,
             );
             let mut safe = false;
             if let Ok(matched) = matched {

@@ -637,7 +637,7 @@ fn broader_later_guard_does_not_hide_real_fallthrough() {
 }
 
 #[test]
-fn exhaustive_dispatch_with_stop_keeps_the_namespace_fallback() {
+fn exhaustive_dispatch_ending_in_stop_binds_every_remaining_path() {
     let parsed = parse_source(
         r#"f <- function(direction) {
             if (direction == "below") showprob <- 1
@@ -648,7 +648,7 @@ fn exhaustive_dispatch_with_stop_keeps_the_namespace_fallback() {
             showprob
         }"#,
     );
-    assert!(reference_names(&parsed).contains(&"showprob"));
+    assert!(!reference_names(&parsed).contains(&"showprob"));
 }
 
 #[test]
@@ -717,6 +717,70 @@ fn an_assignment_that_may_not_run_keeps_the_namespace_fallback() {
             CalleeKind::ConditionalFallthrough,
             "{skipped}"
         );
+    }
+}
+
+#[test]
+fn only_a_base_call_that_leaves_the_function_ends_a_path() {
+    let kind = |body: &str| {
+        let parsed = parse_source(&format!(
+            "f <- function(flag, other) {{ {body}; x('local') }}"
+        ));
+        parsed.expressions[0]
+            .calls
+            .iter()
+            .find(|call| call.callee == "x")
+            .unwrap()
+            .callee_kind
+    };
+    for ends in [
+        "if (flag) x <- identity else stop('no')",
+        "if (flag) x <- identity else return('left')",
+        "if (flag) return('left') else x <- identity",
+        "if (flag) x <- identity else base::stop('no')",
+        "if (flag) x <- identity else { if (other) stop('a') else return('left') }",
+    ] {
+        assert_eq!(kind(ends), CalleeKind::DefinitelyLexical, "{ends}");
+    }
+    for continues in [
+        "tryCatch(if (flag) x <- identity else stop('no'), error = function(e) NULL)",
+        "evalq(if (flag) x <- identity else return('left'))",
+        "local(if (flag) return('left')); if (flag) x <- identity",
+        "stop <- function(...) NULL; if (flag) x <- identity else stop('no')",
+        "if (other) stop <- function(...) NULL; if (flag) x <- identity else stop('no')",
+        "ignore <- function(value) NULL; if (flag) x <- identity else ignore(stop('no'))",
+        "if (flag) x <- identity else function() stop('no')",
+        "for (i in 1) { if (flag) x <- identity else break }",
+    ] {
+        assert_eq!(
+            kind(continues),
+            CalleeKind::ConditionalFallthrough,
+            "{continues}"
+        );
+    }
+}
+
+#[test]
+fn an_abbreviated_environment_argument_is_not_a_local_binding() {
+    for (body, expected) in [
+        ("assign('x', identity)", CalleeKind::DefinitelyLexical),
+        ("assign(val = identity, 'x')", CalleeKind::DefinitelyLexical),
+        (
+            "assign('x', identity, env = other)",
+            CalleeKind::DefinitelyExternal,
+        ),
+        (
+            "delayedAssign('x', identity, assign = other)",
+            CalleeKind::DefinitelyExternal,
+        ),
+    ] {
+        let parsed = parse_source(&format!("f <- function(other) {{ {body}; x('local') }}"));
+        let call = parsed.expressions[0]
+            .calls
+            .iter()
+            .find(|call| call.callee == "x")
+            .unwrap();
+        assert_eq!(call.callee_kind, expected, "{body}");
     }
 }
 

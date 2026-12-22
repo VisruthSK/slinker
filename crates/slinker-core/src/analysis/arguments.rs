@@ -1,7 +1,7 @@
 use super::relocation::NamespaceCall;
-pub(super) use crate::arguments::{MatchScope, match_arguments};
 use crate::ir::NamespaceOperation;
 use crate::syntax::{CallSite, DeclaredCallable, ParsedRFile, StaticArg};
+pub(super) use oak_semantic::arguments::{MatchScope, match_arguments};
 use std::collections::BTreeSet;
 
 #[cfg(test)]

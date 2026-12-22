@@ -80,6 +80,10 @@ pub(crate) static ENTRIES: &[Entry] = &[
         function: "c",
         handlers: FunctionHandlers::with_value(&CHandler),
     },
+    ending_entry("stop"),
+    ending_entry("return"),
+    ending_entry("q"),
+    ending_entry("quit"),
 ];
 
 /// Build the attach [`Entry`] for a base function served by [`LibraryHandler`].
@@ -88,6 +92,17 @@ const fn attach_entry(function: &'static str) -> Entry {
         function,
         handlers: FunctionHandlers::with_effects(EffectsHandlers {
             attach: Some(&LibraryHandler),
+            ..EffectsHandlers::EMPTY
+        }),
+    }
+}
+
+/// Build the [`Entry`] for a base function that never returns to its caller.
+const fn ending_entry(function: &'static str) -> Entry {
+    Entry {
+        function,
+        handlers: FunctionHandlers::with_effects(EffectsHandlers {
+            ends_path: true,
             ..EffectsHandlers::EMPTY
         }),
     }

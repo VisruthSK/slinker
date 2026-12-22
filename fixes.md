@@ -1531,7 +1531,7 @@ The scanner replacement is not completion of language-analysis ownership. Track 
 | Package images/store | 3,082 | Frozen package identity/location, inspection caching/batching, installed metadata and object images. Package/image policy stays here; generic object access belongs to Harp. |
 | R worker | 2,595 | Target-R observations, payload serialization, native registration and member traversal. Harp owns object access; protocol and supported-profile policy stay here. |
 | Build/materialization | 1,657 | Execute checked IR, emit files, stage and publish output. Separate from Air/Oak ownership. |
-| Sessions/cache/metadata and other core entry points | 1,549 | Session boundaries, cache, target environment and metadata constraints; includes the 100-line generic argument matcher. |
+| Sessions/cache/metadata and other core entry points | 1,549 | Session boundaries, cache, target environment and metadata constraints. |
 | Worker client/protocol | 1,239 | Process/epoch management and validated messages. Neither parser nor semantic analysis. |
 | Construction IR | 1,181 | Typed checked construction records. |
 | CLI | 971 | Arguments, diagnostics and presentation. |
@@ -1554,7 +1554,7 @@ The scanner replacement is not completion of language-analysis ownership. Track 
 | `mod.rs` | 15 | Slinker | Public exports. |
 | Total | 3,716 | | These rows partition syntax; do not add them to the whole-tree table again. |
 
-Other mixed consumers are `arguments.rs` (100 lines), `analysis/arguments.rs` (172), `analysis/invocation.rs` (399), and `analysis/resolution.rs` (502). Their full sizes are not deletion estimates: caller coverage, package roles and retention obligations remain slinker responsibilities. Only generic argument matching, binding resolution and language-value facts should move to Oak.
+Other mixed consumers are `analysis/arguments.rs` (172), `analysis/invocation.rs` (399), and `analysis/resolution.rs` (502). Their full sizes are not deletion estimates: caller coverage, package roles and retention obligations remain slinker responsibilities. Only generic argument matching, binding resolution and language-value facts should move to Oak.
 
 The main sources of language-layer complexity are structural rather than file size alone:
 
@@ -1572,8 +1572,6 @@ The pin is Ark `f9c03a51e6eee989b4d28a29fc8a6172ed2b9cac` (2026-12-15). It has s
 
 - `SemanticIndex::semantic_calls` records selected cross-file semantic calls, not every ordinary/operator/subset/control occurrence slinker consumes. A complete typed callable-syntax view is still needed.
 - Air's `inner_string_text` strips ordinary and raw delimiters but does not decode R escapes, so slinker still decodes them.
-- `CallContext` argument binding is not a complete R matcher with partial matching, dots and explicit invalid outcomes. The 100-line local matcher cannot safely disappear against that API.
-- Oak does not treat base `stop`, `q`, `quit` or `return` as ending a path. After an `if` chain whose last branch calls `stop`, a variable bound in every other branch is reported as possibly unbound, so slinker keeps its namespace fallback.
 - Generic assignment provenance must preserve aliases, reassignment alternatives and producer identity; slinker then attaches namespace obligations to those producers.
 
 Binding, evaluation order and `<<-` targets now come from Oak through the patches in `vendor/oak/patches`, and slinker has no flow analysis of its own. The remaining items above should be patches too.
