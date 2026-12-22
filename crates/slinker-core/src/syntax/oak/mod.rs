@@ -8,7 +8,7 @@ use crate::syntax::facts::{
 use crate::syntax::source::{SourceId, Span, TextRange};
 use air_r_parser::{RParserOptions, parse};
 use air_r_syntax::{AnyRExpression, RCall, RRoot};
-use biome_rowan::{AstNode, AstNodeList, AstSeparatedList};
+use biome_rowan::{AstNode, AstSeparatedList};
 use oak_semantic::build_index;
 use oak_semantic::semantic_index::{
     DefinitionKind, ScopeId, ScopeKind, SemanticDiagnostic, SemanticIndex, UseId,
@@ -18,7 +18,7 @@ use std::collections::{BTreeSet, HashMap};
 mod census;
 use census::{
     Census, ForRegion, FunctionRegion, IfRegion, assignment_of, node_name, node_range,
-    parameter_name, static_arg_of,
+    parameter_name, statement_expressions, static_arg_of,
 };
 mod context;
 mod declarations;
@@ -91,8 +91,8 @@ impl OakParser {
         let parsed = profile::scoped(Probe::ParseSyntax, || {
             parse(text, RParserOptions::default())
         });
-        if let Some(error) = parsed.error() {
-            return Err(error.to_string());
+        if let Some(error) = parsed.diagnostics().first() {
+            return Err(error.message.to_string());
         }
         let root = parsed.tree();
         let value_start = assignment_value_start(&root);
@@ -175,9 +175,7 @@ fn pinned_defaults(
     calls: &[CallSite],
     effects: &[SyntaxEffect],
 ) -> Vec<PinnedDefault> {
-    let Some(function) = root
-        .expressions()
-        .iter()
+    let Some(function) = statement_expressions(&root.statements())
         .find_map(|expression| outer_function(&expression))
     else {
         return Vec::new();
@@ -308,10 +306,8 @@ fn with_value_start(mut parsed: ParsedRFile, value_start: Option<usize>) -> Pars
 }
 
 fn assignment_value_start(root: &RRoot) -> Option<usize> {
-    let assignment = root
-        .expressions()
-        .iter()
-        .find_map(|expression| match expression {
+    let assignment =
+        statement_expressions(&root.statements()).find_map(|expression| match expression {
             AnyRExpression::RBinaryExpression(binary) => Some(binary),
             _ => None,
         })?;
@@ -418,9 +414,7 @@ fn translate_index(
     apply_guard_regions_to_effects(&guard_regions, &mut effects);
     drop(effects_span);
 
-    let parameters = root
-        .expressions()
-        .iter()
+    let parameters = statement_expressions(&root.statements())
         .find_map(|expression| outer_function(&expression))
         .and_then(|function| function.parameters().ok())
         .map(|parameters| {
@@ -439,11 +433,13 @@ fn translate_index(
     for expression in &census.expressions {
         let name = match &expression {
             AnyRExpression::RIfStatement(_) => "if",
-            AnyRExpression::RReturnExpression(_) => "return",
+            AnyRExpression::RCall(call) if identifier_callee(call).as_deref() == Some("return") => {
+                "return"
+            }
             AnyRExpression::RForStatement(_) => "for",
             AnyRExpression::RWhileStatement(_) => "while",
             AnyRExpression::RRepeatStatement(_) => "repeat",
-            AnyRExpression::RBracedExpressions(_) => "{",
+            AnyRExpression::RBracedStatements(_) => "{",
             AnyRExpression::RParenthesizedExpression(_) => "(",
             _ => continue,
         };
@@ -504,7 +500,7 @@ fn collect_live_uses(
             }
             let symbol = index.symbols(scope).symbol(use_site.symbol());
             let name = symbol.name().to_owned();
-            if is_dots_element(&name) {
+            if is_dots_element(&name) || is_return_keyword(index, context, &name, scope, use_id) {
                 continue;
             }
             let range = use_site.range();
@@ -538,6 +534,18 @@ fn collect_live_uses(
         }
     }
     Ok(live_uses)
+}
+
+fn is_return_keyword(
+    index: &SemanticIndex,
+    context: &OakParseContext,
+    name: &str,
+    scope: ScopeId,
+    use_id: UseId,
+) -> bool {
+    name == "return"
+        && context.resolves_to_base(name)
+        && index.reaching_definitions(scope, use_id).next().is_none()
 }
 
 fn refine_callee_kinds(
@@ -1028,51 +1036,49 @@ fn direct_child_function_start(
 }
 
 fn translate_diagnostics(source: SourceId, index: &SemanticIndex) -> Vec<SemanticIssue> {
+    let span = |range: biome_rowan::TextRange| {
+        Span::new(source, text_offset(range.start()), text_offset(range.end()))
+    };
     index
         .diagnostics()
         .iter()
-        .map(|diagnostic| match diagnostic {
-            SemanticDiagnostic::AmbiguousEffect {
-                name,
-                call_range,
-                reason,
-            } => SemanticIssue {
-                kind: SemanticIssueKind::AmbiguousEffect,
-                message: format!(
-                    "Oak could not prove one evaluation effect for `{name}`: {reason:?}"
+        .filter_map(|diagnostic| {
+            let (kind, message, span) = match diagnostic {
+                SemanticDiagnostic::AmbiguousCalleeResolution {
+                    name,
+                    call_range,
+                    reason,
+                } => (
+                    SemanticIssueKind::AmbiguousEffect,
+                    format!("Oak could not prove one evaluation effect for `{name}`: {reason:?}"),
+                    Some(span(*call_range)),
                 ),
-                span: Some(Span::new(
-                    source,
-                    text_offset(call_range.start()),
-                    text_offset(call_range.end()),
-                )),
-            },
-            SemanticDiagnostic::AmbiguousAttachOrder { packages, range } => SemanticIssue {
-                kind: SemanticIssueKind::AmbiguousAttachOrder,
-                message: format!(
-                    "Oak found path-dependent search-path attachment order for {}",
-                    packages.join(", ")
+                SemanticDiagnostic::AmbiguousAttachOrder { packages, range } => (
+                    SemanticIssueKind::AmbiguousAttachOrder,
+                    format!(
+                        "Oak found path-dependent search-path attachment order for {}",
+                        packages.join(", ")
+                    ),
+                    Some(span(*range)),
                 ),
-                span: Some(Span::new(
-                    source,
-                    text_offset(range.start()),
-                    text_offset(range.end()),
-                )),
-            },
-            SemanticDiagnostic::UninstalledPackage { package, range } => SemanticIssue {
-                kind: SemanticIssueKind::UninstalledPackage,
-                message: format!("Oak could not resolve attached package `{package}`"),
-                span: Some(Span::new(
-                    source,
-                    text_offset(range.start()),
-                    text_offset(range.end()),
-                )),
-            },
-            SemanticDiagnostic::SourceCycle => SemanticIssue {
-                kind: SemanticIssueKind::SourceCycle,
-                message: "Oak detected a source() cycle while building semantic imports".into(),
-                span: None,
-            },
+                SemanticDiagnostic::UninstalledPackage { package, range } => (
+                    SemanticIssueKind::UninstalledPackage,
+                    format!("Oak could not resolve attached package `{package}`"),
+                    Some(span(*range)),
+                ),
+                SemanticDiagnostic::SourceCycle => (
+                    SemanticIssueKind::SourceCycle,
+                    "Oak detected a source() cycle while building semantic imports".into(),
+                    None,
+                ),
+                SemanticDiagnostic::AmbiguousSuperAssignment { .. }
+                | SemanticDiagnostic::LockedSuperAssignment { .. } => return None,
+            };
+            Some(SemanticIssue {
+                kind,
+                message,
+                span,
+            })
         })
         .collect()
 }

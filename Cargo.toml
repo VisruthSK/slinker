@@ -5,7 +5,7 @@ members = ["crates/*"]
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.94"
+rust-version = "1.95"
 license = "MIT OR Apache-2.0"
 publish = false
 repository = "https://github.com/VisruthSK/slinker"
@@ -32,15 +32,15 @@ criterion = { version = "0.8.2", default-features = false, features = ["cargo_be
 
 # Keep slinker's direct Air crates on the exact parser revision used by the
 # pinned Ark/Oak revision. Do not reintroduce an independent Air tag/version.
-air_r_parser = { git = "https://github.com/posit-dev/air", rev = "d2659d5b158374bf486b594625ca50abbd0ac879" }
-air_r_syntax = { git = "https://github.com/posit-dev/air", rev = "d2659d5b158374bf486b594625ca50abbd0ac879" }
-biome_rowan = { git = "https://github.com/lionel-/biome", rev = "a1296ea6ba363d8b8d8f02181b2a4ce9315c5ef9" }
+air_r_parser = { git = "https://github.com/posit-dev/air", rev = "1fb34aa2eecc7ac187c2b661a9044c99e9551aaa" }
+air_r_syntax = { git = "https://github.com/posit-dev/air", rev = "1fb34aa2eecc7ac187c2b661a9044c99e9551aaa" }
+biome_rowan = { git = "https://github.com/biomejs/biome", rev = "8c43bc0b620e0db4ec841ae20756acedcead9599" }
 
 # Oak semantic analysis only. Do not pull Ark runtime/LSP/Jupyter crates.
-oak_semantic = { git = "https://github.com/posit-dev/ark", rev = "37fe33a19c4fc678da32c5c23111306b52019f4a" }
-oak_core = { git = "https://github.com/posit-dev/ark", rev = "37fe33a19c4fc678da32c5c23111306b52019f4a" }
-harp = { git = "https://github.com/posit-dev/ark", rev = "37fe33a19c4fc678da32c5c23111306b52019f4a" }
-libr = { git = "https://github.com/posit-dev/ark", rev = "37fe33a19c4fc678da32c5c23111306b52019f4a" }
+oak_semantic = { git = "https://github.com/posit-dev/ark", rev = "f9c03a51e6eee989b4d28a29fc8a6172ed2b9cac" }
+oak_core = { git = "https://github.com/posit-dev/ark", rev = "f9c03a51e6eee989b4d28a29fc8a6172ed2b9cac" }
+harp = { git = "https://github.com/posit-dev/ark", rev = "f9c03a51e6eee989b4d28a29fc8a6172ed2b9cac" }
+libr = { git = "https://github.com/posit-dev/ark", rev = "f9c03a51e6eee989b4d28a29fc8a6172ed2b9cac" }
 
 [workspace.lints.clippy]
 assigning_clones = "warn"
@@ -60,6 +60,9 @@ semicolon_if_nothing_returned = "warn"
 unnecessary_wraps = "warn"
 unnested_or_patterns = "warn"
 used_underscore_binding = "warn"
+
+[profile.test]
+opt-level = 2
 
 [profile.dist]
 inherits = "release"
