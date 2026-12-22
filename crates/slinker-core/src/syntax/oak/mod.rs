@@ -1,9 +1,10 @@
 use crate::package::{Atom, BindingName};
 use crate::profile::{self, Probe};
 use crate::syntax::facts::{
-    CallArgument, CallSite, CalleeKind, EvalPhase, LexicalBindingId, LexicalScopeId, NameRef,
-    NameRefKind, ParsedExpression, ParsedRFile, PinnedDefault, ResourceArguments, ResourcePackage,
-    ResourceRef, SemanticIssue, SemanticIssueKind, StaticArg, SyntaxEffect, SyntaxEffectKind,
+    CallArgument, CallSite, CalleeKind, Calls, EvalPhase, LexicalBindingId, LexicalScopeId,
+    NameRef, NameRefKind, ParsedExpression, ParsedRFile, PinnedDefault, ResourceArguments,
+    ResourcePackage, ResourceRef, SemanticIssue, SemanticIssueKind, StaticArg, SyntaxEffect,
+    SyntaxEffectKind,
 };
 use crate::syntax::source::{SourceId, Span, TextRange};
 use air_r_parser::{RParserOptions, parse};
@@ -306,32 +307,26 @@ fn translate_index(
     let mut package_refs = namespace_access_facts(translation, &mut live_calls);
     syntax_call_facts(translation, context, &mut references, &mut live_calls);
 
-    deduplicate_calls(&mut live_calls);
+    let mut calls = Calls::new(live_calls);
     drop(calls_span);
 
     let guards_span = profile::span(Probe::ParseGuards);
-    let mut guard_regions = if_guard_regions(context, index, &if_regions, &live_calls);
+    let mut guard_regions = if_guard_regions(context, index, &if_regions, &calls);
     apply_guard_regions_to_references(&guard_regions, &mut references);
     apply_guard_regions_to_package_refs(&guard_regions, &mut package_refs);
-    apply_guard_regions_to_calls(&guard_regions, &mut live_calls);
+    apply_guard_regions_to_calls(&guard_regions, &mut calls);
 
-    let hook_regions = hook_guard_regions(context, &live_calls);
+    let hook_regions = hook_guard_regions(context, &calls);
     apply_guard_regions_to_references(&hook_regions, &mut references);
     apply_guard_regions_to_package_refs(&hook_regions, &mut package_refs);
-    apply_guard_regions_to_calls(&hook_regions, &mut live_calls);
+    apply_guard_regions_to_calls(&hook_regions, &mut calls);
     guard_regions.extend(hook_regions);
 
-    let resource_refs = collect_resources(source, context, &live_calls);
-    let active_bindings = collect_active_bindings(
-        source,
-        context,
-        &live_calls,
-        &values,
-        &expressions,
-        &if_regions,
-    );
+    let resource_refs = collect_resources(source, context, &calls);
+    let active_bindings =
+        collect_active_bindings(source, context, &calls, &values, &expressions, &if_regions);
     let namespace_uses =
-        collect_namespace_uses(source, &expressions, &values, &live_calls, &declarations);
+        collect_namespace_uses(source, &expressions, &values, &calls, &declarations);
     drop(guards_span);
 
     let effects_span = profile::span(Probe::ParseEffects);
@@ -353,7 +348,6 @@ fn translate_index(
         })
         .unwrap_or_default();
     let namespace_info_reads = collect_namespace_info_reads(source, &expressions, &declarations);
-    let calls: Vec<CallSite> = live_calls;
     let mut issues = translate_diagnostics(source, index);
     issues.extend(declarations.issues);
     issues.extend(shadowed_control_forms(
@@ -377,7 +371,7 @@ fn translate_index(
             references: exact(references),
             package_refs: exact(package_refs),
             resource_refs: exact(resource_refs),
-            calls: exact(calls),
+            calls,
             active_bindings,
             effects: exact(effects),
             namespace_info_reads,
@@ -669,14 +663,6 @@ fn shadowed_control_forms(
     forms.chain(returns).collect()
 }
 
-fn call_spanning(calls: &[CallSite], range: TextRange) -> Option<&CallSite> {
-    let bounds = |call: &CallSite| (call.span.start, call.span.end);
-    let target = (range.start, range.end);
-    calls
-        .get(calls.partition_point(|call| bounds(call) < target))
-        .filter(|call| bounds(call) == target)
-}
-
 fn suppress_superassignment_references(
     effects: &mut [SyntaxEffect],
     references: &mut Vec<NameRef>,
@@ -727,29 +713,6 @@ fn phase_for_scope(index: &SemanticIndex, scope: ScopeId) -> EvalPhase {
 
 fn text_offset(offset: impl Into<u32>) -> usize {
     offset.into() as usize
-}
-
-fn deduplicate_calls(calls: &mut Vec<CallSite>) {
-    calls.sort_by(|left, right| {
-        (
-            left.span.start,
-            left.span.end,
-            left.qualified_package(),
-            left.callee.as_str(),
-        )
-            .cmp(&(
-                right.span.start,
-                right.span.end,
-                right.qualified_package(),
-                right.callee.as_str(),
-            ))
-    });
-    calls.dedup_by(|left, right| {
-        left.span.start == right.span.start
-            && left.span.end == right.span.end
-            && left.callee == right.callee
-            && left.qualification == right.qualification
-    });
 }
 
 fn collect_resources(

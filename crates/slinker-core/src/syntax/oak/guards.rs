@@ -1,8 +1,8 @@
 use super::census::{IfRegion, node_range};
 use super::context::OakParseContext;
 use super::proofs::is_base_call;
-use super::{CallSite, call_spanning, static_first_string};
-use crate::syntax::facts::{NameRef, PackageGuard, PackageRef, StaticArg, SyntaxEffect};
+use super::static_first_string;
+use crate::syntax::facts::{Calls, NameRef, PackageGuard, PackageRef, StaticArg, SyntaxEffect};
 use crate::syntax::source::TextRange;
 use biome_rowan::AstNode;
 use oak_semantic::conditions::implied_by;
@@ -36,12 +36,12 @@ pub(super) fn apply_guard_regions_to_package_refs(
 
 pub(super) fn apply_guard_regions_to_calls(
     regions: &[(TextRange, PackageGuard)],
-    calls: &mut [CallSite],
+    calls: &mut Calls,
 ) {
     for (range, guard) in regions {
-        for call in calls.iter_mut() {
-            if range.contains_range(call.span.range()) {
-                push_guard(&mut call.guards, guard.clone());
+        for (span, guards) in calls.guards_mut() {
+            if range.contains_range(span.range()) {
+                push_guard(guards, guard.clone());
             }
         }
     }
@@ -64,7 +64,7 @@ pub(super) fn if_guard_regions(
     context: &OakParseContext,
     index: &SemanticIndex,
     regions: &[IfRegion],
-    calls: &[CallSite],
+    calls: &Calls,
 ) -> Vec<(TextRange, PackageGuard)> {
     let mut guards = Vec::new();
     for region in regions {
@@ -74,7 +74,8 @@ pub(super) fn if_guard_regions(
         }
         let is_base = |name: &str| context.resolves_to_base(name);
         for implied in implied_by(&region.condition, index, &is_base) {
-            let Some(call) = call_spanning(calls, node_range(&implied))
+            let Some(call) = calls
+                .spanning(node_range(&implied))
                 .filter(|call| is_base_call(context, call))
             else {
                 continue;
@@ -97,7 +98,7 @@ pub(super) fn if_guard_regions(
 
 pub(super) fn hook_guard_regions(
     context: &OakParseContext,
-    calls: &[CallSite],
+    calls: &Calls,
 ) -> Vec<(TextRange, PackageGuard)> {
     let mut guards = Vec::new();
     for call in calls {

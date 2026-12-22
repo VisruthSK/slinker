@@ -1,5 +1,5 @@
 use crate::package::{Atom, BindingName, PackageName};
-use crate::syntax::source::Span;
+use crate::syntax::source::{Span, TextRange};
 
 use std::collections::BTreeSet;
 
@@ -216,6 +216,63 @@ pub struct SemanticIssue {
 }
 
 #[derive(Debug, Clone)]
+pub struct Calls(Vec<CallSite>);
+
+impl Calls {
+    pub(super) fn new(mut calls: Vec<CallSite>) -> Self {
+        fn key(call: &CallSite) -> (usize, usize, Option<&str>, &str) {
+            (
+                call.span.start,
+                call.span.end,
+                call.qualified_package(),
+                call.callee.as_str(),
+            )
+        }
+        calls.sort_by(|left, right| key(left).cmp(&key(right)));
+        calls.dedup_by(|left, right| {
+            left.span.start == right.span.start
+                && left.span.end == right.span.end
+                && left.callee == right.callee
+                && left.qualification == right.qualification
+        });
+        Self(calls)
+    }
+
+    pub fn starting_at(&self, offset: usize) -> impl Iterator<Item = &CallSite> {
+        let first = self.0.partition_point(|call| call.span.start < offset);
+        self.0[first..]
+            .iter()
+            .take_while(move |call| call.span.start == offset)
+    }
+
+    pub fn spanning(&self, range: TextRange) -> Option<&CallSite> {
+        self.starting_at(range.start)
+            .find(|call| call.span.end == range.end)
+    }
+
+    pub(super) fn guards_mut(&mut self) -> impl Iterator<Item = (&Span, &mut Vec<PackageGuard>)> {
+        self.0.iter_mut().map(|call| (&call.span, &mut call.guards))
+    }
+}
+
+impl std::ops::Deref for Calls {
+    type Target = [CallSite];
+
+    fn deref(&self) -> &[CallSite] {
+        &self.0
+    }
+}
+
+impl<'a> IntoIterator for &'a Calls {
+    type Item = &'a CallSite;
+    type IntoIter = std::slice::Iter<'a, CallSite>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter()
+    }
+}
+
+#[derive(Debug, Clone)]
 pub struct ParsedExpression {
     pub span: Span,
     pub assigned_value_start: Option<usize>,
@@ -225,7 +282,7 @@ pub struct ParsedExpression {
     pub references: Vec<NameRef>,
     pub package_refs: Vec<PackageRef>,
     pub resource_refs: Vec<ResourceRef>,
-    pub calls: Vec<CallSite>,
+    pub calls: Calls,
     pub active_bindings: Vec<ActiveBindingDef>,
     pub effects: Vec<SyntaxEffect>,
     pub namespace_info_reads: Vec<NamespaceInfoRead>,

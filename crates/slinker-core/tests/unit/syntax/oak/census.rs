@@ -11,6 +11,7 @@ fn calls(text: &str) -> Vec<crate::syntax::CallSite> {
         .next()
         .unwrap()
         .calls
+        .to_vec()
 }
 
 #[test]
