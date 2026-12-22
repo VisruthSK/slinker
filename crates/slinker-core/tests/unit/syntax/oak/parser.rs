@@ -637,7 +637,7 @@ fn broader_later_guard_does_not_hide_real_fallthrough() {
 }
 
 #[test]
-fn exhaustive_dispatch_with_stop_proves_local_binding() {
+fn exhaustive_dispatch_with_stop_keeps_the_namespace_fallback() {
     let parsed = parse_source(
         r#"f <- function(direction) {
             if (direction == "below") showprob <- 1
@@ -648,7 +648,7 @@ fn exhaustive_dispatch_with_stop_proves_local_binding() {
             showprob
         }"#,
     );
-    assert!(!reference_names(&parsed).contains(&"showprob"));
+    assert!(reference_names(&parsed).contains(&"showprob"));
 }
 
 #[test]

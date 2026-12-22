@@ -1159,6 +1159,26 @@ fn a_local_eval_does_not_execute_its_quoted_argument() {
 }
 
 #[test]
+fn a_possibly_skipped_local_binding_does_not_hide_a_base_call() {
+    for skipped in [
+        "while (FALSE) eval <- identity",
+        "repeat { break; eval <- identity }",
+        "FALSE && { eval <- identity }",
+        "try({ stop('skipped'); eval <- identity }, silent=TRUE)",
+        "switch('other', chosen = eval <- identity)",
+    ] {
+        blocked_observation(
+            "skippedbinding",
+            "run <- function() obligationdep::entry()\n",
+            "stopifnot(identical(skippedbinding::run(), 'reached'))",
+            &format!(
+                "hidden <- function() 'reached'\nentry <- function() {{ {skipped}; eval(quote(hidden())) }}\n"
+            ),
+        );
+    }
+}
+
+#[test]
 fn base_eval_with_unestablished_code_blocks_before_publication() {
     let work = tempfile::tempdir().unwrap();
     let source = work.path().join("baseevalroot");

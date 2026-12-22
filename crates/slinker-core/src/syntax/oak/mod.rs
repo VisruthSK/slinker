@@ -45,9 +45,8 @@ use namespace::{
     collect_namespace_uses, namespace_access_facts,
 };
 use proofs::{
-    ControlRegions, conditional_fallthrough_proven_bound, definition_must_execute_before_position,
-    for_binding_is_unproved, formal_default_use_is_bound, is_base_call,
-    recursive_closure_binding_is_initialized,
+    ControlRegions, definition_must_execute_before_position, for_binding_is_unproved,
+    formal_default_use_is_bound, is_base_call, recursive_closure_binding_is_initialized,
 };
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -346,7 +345,7 @@ fn translate_index(
     let (function_regions, for_regions, if_regions) =
         (&census.functions, &census.fors, &census.ifs);
     profile::scoped(Probe::ParseRegions, || {
-        refine_callee_kinds(root, context, index, &census, &mut live_uses);
+        refine_callee_kinds(root, index, function_regions, &mut live_uses);
     });
 
     let mut references = profile::scoped(Probe::ParseReferences, || {
@@ -550,12 +549,10 @@ fn is_return_keyword(
 
 fn refine_callee_kinds(
     root: &RRoot,
-    context: &OakParseContext,
     index: &SemanticIndex,
-    census: &Census,
+    function_regions: &[FunctionRegion],
     live_uses: &mut [LiveUse],
 ) {
-    let function_regions = &census.functions;
     for live_use in live_uses.iter_mut() {
         if live_use.callee_kind != CalleeKind::DefinitelyLexical
             && (formal_default_use_is_bound(function_regions, live_use)
@@ -565,12 +562,6 @@ fn refine_callee_kinds(
                     function_regions,
                     live_use,
                 ))
-        {
-            live_use.callee_kind = CalleeKind::DefinitelyLexical;
-            continue;
-        }
-        if live_use.callee_kind == CalleeKind::ConditionalFallthrough
-            && conditional_fallthrough_proven_bound(context, index, census, live_use)
         {
             live_use.callee_kind = CalleeKind::DefinitelyLexical;
         }
