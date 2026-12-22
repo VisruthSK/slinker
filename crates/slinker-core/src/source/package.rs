@@ -82,7 +82,7 @@ impl SourcePackageSnapshot {
             .arg(&source)
             .arg(&destination)
             .current_dir(owner.path())
-            .env("R_DEFAULT_PACKAGES", "NULL")
+            .env("R_DEFAULT_PACKAGES", "")
             .env("LC_COLLATE", "C")
             .env_remove("R_HOME")
             .output()?;
