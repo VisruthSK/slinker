@@ -4,10 +4,11 @@ use harp::environment_iter::BindingValue;
 use harp::object::RObject;
 use slinker_core::package::{
     BindingImage, BindingName, BindingOrigin, BindingRepresentation, ClassName, ClosureSource,
-    EmbeddedClosureSource, EmbeddedEnvironmentRef, EnvironmentLabel, MemberPath, ObjectImage,
-    ObjectIssue, ObjectIssueKind, ObjectKind, PrivateBindingImage, PrivateEnvironmentImage,
-    UnsupportedObject,
+    EmbeddedClosureSource, EmbeddedEnvironmentRef, EnvironmentLabel, MemberPath, MemberStep,
+    ObjectImage, ObjectIssue, ObjectIssueKind, ObjectKind, PrivateBindingImage,
+    PrivateEnvironmentImage, UnsupportedObject,
 };
+use slinker_core::worker::protocol::{NormalizedSource, WorkerNormalization};
 use std::collections::{HashMap, HashSet};
 
 const MAX_DEPTH: usize = 128;
@@ -60,6 +61,63 @@ pub(super) fn passive_dataset(value: libr::SEXP) -> InspectionResult<Vec<ObjectI
     Ok(issues)
 }
 
+fn normalize_syntax(source: &str) -> InspectionResult<String> {
+    harp::RFunction::new("", ".slinker_normalize_source")
+        .add(source)
+        .call()
+        .and_then(String::try_from)
+        .map_err(InspectionError::from)
+}
+
+pub(super) fn canonical_syntax(original: &str) -> InspectionResult<NormalizedSource> {
+    let source = normalize_syntax(original)?;
+    let stable = source == original || normalize_syntax(&source)? == source;
+    Ok(NormalizedSource { source, stable })
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Reparsed {
+    Exact,
+    BodyDiffers,
+    DefaultsDiffer,
+}
+
+impl Reparsed {
+    fn of(closure: libr::SEXP, source: &str) -> Self {
+        let Ok(assignment) = harp::parse_expr(source) else {
+            return Self::DefaultsDiffer;
+        };
+        let Some((formals, body)) = function_parts(assignment.sexp) else {
+            return Self::DefaultsDiffer;
+        };
+        if !harp::object::is_identical(harp::r::fn_formals(closure), formals) {
+            return Self::DefaultsDiffer;
+        }
+        let installed = harp::utils::r_bytecode_expr(harp::r::fn_body(closure));
+        if harp::object::is_identical(installed, body) {
+            Self::Exact
+        } else {
+            Self::BodyDiffers
+        }
+    }
+}
+
+fn function_parts(assignment: libr::SEXP) -> Option<(libr::SEXP, libr::SEXP)> {
+    let definition = nth_argument(assignment, 2)?;
+    Some((nth_argument(definition, 1)?, nth_argument(definition, 2)?))
+}
+
+fn nth_argument(call: libr::SEXP, position: usize) -> Option<libr::SEXP> {
+    let mut node = call;
+    if harp::utils::r_typeof(node) != libr::LANGSXP {
+        return None;
+    }
+    for _ in 0..position {
+        node = harp::object::r_node_cdr(node);
+    }
+    (harp::utils::r_typeof(node) == libr::LISTSXP).then(|| harp::object::r_node_car(node))
+}
+
 #[derive(Clone, Copy)]
 enum PromisePolicy {
     Force,
@@ -82,10 +140,12 @@ pub(super) struct ObjectScanner<'a> {
     inventoried: HashSet<EnvironmentLabel>,
     walking: HashSet<libr::SEXP>,
     private_environments: HashMap<EnvironmentLabel, PrivateEnvironmentImage>,
+    normalizations: Vec<WorkerNormalization>,
 }
 
 pub(super) struct ScanOutcome {
     pub(super) private_environments: HashMap<EnvironmentLabel, PrivateEnvironmentImage>,
+    pub(super) normalizations: Vec<WorkerNormalization>,
 }
 
 impl<'a> ObjectScanner<'a> {
@@ -103,12 +163,14 @@ impl<'a> ObjectScanner<'a> {
             inventoried: HashSet::new(),
             walking: HashSet::new(),
             private_environments: HashMap::new(),
+            normalizations: Vec::new(),
         }
     }
 
     pub(super) fn finish(self) -> ScanOutcome {
         ScanOutcome {
             private_environments: self.private_environments,
+            normalizations: self.normalizations,
         }
     }
 
@@ -211,8 +273,11 @@ impl<'a> ObjectScanner<'a> {
             image.object_kind = ObjectKind::Altrep;
             image.issues = altrep_issues(path, &harp::utils::r_altrep_class(value));
         }
+        let mut parsed_code = false;
         match kind {
-            libr::CLOSXP => self.scan_closure(&mut image, value, path, site)?,
+            libr::CLOSXP => {
+                parsed_code = self.scan_closure(&mut image, value, path, site)? == Reparsed::Exact;
+            }
             libr::BUILTINSXP | libr::SPECIALSXP => {
                 image
                     .primitive_dispatch
@@ -244,8 +309,10 @@ impl<'a> ObjectScanner<'a> {
             ));
         }
         for (step, child) in super::walk::children(value)? {
-            image.has_attributes |=
-                matches!(step, slinker_core::package::MemberStep::Attribute { .. });
+            if parsed_code && matches!(step, MemberStep::Formals | MemberStep::Body) {
+                continue;
+            }
+            image.has_attributes |= matches!(step, MemberStep::Attribute { .. });
             let member = self.scan_value(child, &path.child(step), Site::Member, depth + 1)?;
             image.absorb_members(member);
         }
@@ -259,15 +326,25 @@ impl<'a> ObjectScanner<'a> {
         value: libr::SEXP,
         path: &MemberPath,
         site: Site<'_>,
-    ) -> InspectionResult<()> {
+    ) -> InspectionResult<Reparsed> {
         let environment = self.environment_ref(harp::r::fn_env(value))?;
         let source = self.deparse(site, value)?;
-        let source_matches = harp::RFunction::new("", ".slinker_defaults_match")
-            .add(value)
-            .add(source.clone())
-            .call()
-            .and_then(bool::try_from)?;
-        if !source_matches {
+        let reparsed = Reparsed::of(value, &source);
+        if reparsed == Reparsed::Exact {
+            self.normalizations.push(WorkerNormalization {
+                original: source.clone(),
+                canonical: NormalizedSource {
+                    source: source.clone(),
+                    stable: true,
+                },
+            });
+        } else if let Ok(canonical) = canonical_syntax(&source) {
+            self.normalizations.push(WorkerNormalization {
+                original: source.clone(),
+                canonical,
+            });
+        }
+        if reparsed == Reparsed::DefaultsDiffer {
             image.issues.push(member_issue(
                 path,
                 ObjectIssueKind::SourceMismatch,
@@ -289,7 +366,7 @@ impl<'a> ObjectScanner<'a> {
             }),
         }
         image.environment = Some(environment);
-        Ok(())
+        Ok(reparsed)
     }
 
     fn scan_environment(
@@ -323,7 +400,7 @@ impl<'a> ObjectScanner<'a> {
             Site::Binding(name) => name,
             Site::Member => ".slinker_embedded",
         };
-        harp::RFunction::new("", ".slinker_deparse_binding")
+        harp::RFunction::new("", ".slinker_deparse_closure")
             .add(name)
             .add(value)
             .call()

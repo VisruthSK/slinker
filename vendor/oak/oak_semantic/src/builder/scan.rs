@@ -2,6 +2,8 @@
 //! ahead of the walk. See the module docs on [`super`] for the scan/walk
 //! split.
 
+use std::rc::Rc;
+
 use aether_syntax::AnyRExpression;
 use aether_syntax::AnyRParameterName;
 use aether_syntax::RBinaryExpression;
@@ -91,7 +93,7 @@ impl<R: ImportsResolver> SemanticIndexBuilder<R> {
 
         for (_id, symbol) in self.walk.symbol_tables[self.current_scope].iter() {
             if symbol.flags().contains(SymbolFlags::IS_BOUND) {
-                self.scan.bound_so_far.bind(symbol.name().to_string());
+                self.scan.bound_so_far.bind(symbol.name());
             }
         }
     }
@@ -961,7 +963,7 @@ impl<R: ImportsResolver> SemanticIndexBuilder<R> {
     /// the arena `current_scope`, which always owns its bindings at scan time
     /// (the same invariant `scan_scope()` relies on).
     fn record_binding(&mut self, name: String, range: TextRange) {
-        self.scan.bound_so_far.bind(name.clone());
+        self.scan.bound_so_far.bind(&name);
 
         for frame in self.scan.open_scopes.iter_mut().rev() {
             if frame.kind.owns_bindings() {
@@ -1115,9 +1117,11 @@ impl FlowAttaches {
 /// here?" so the scan can tell whether a callee is shadowed and decide whether a
 /// call is NSE. A conditional shadow drops out here, so it falls through to the
 /// effect and the walk records the ambiguity.
+///
+/// Paths share the set until one of them binds a name.
 #[derive(Clone, Default)]
 pub(super) struct FlowState {
-    bound: FxHashSet<String>,
+    bound: Rc<FxHashSet<Rc<str>>>,
 }
 
 impl FlowState {
@@ -1139,17 +1143,22 @@ impl FlowState {
     /// Intersect another path's state at a branch or loop join: keep only names
     /// bound on both paths, so a binding made on just one path drops out.
     fn merge(&mut self, other: FlowState) {
-        self.bound.retain(|name| other.bound.contains(name));
+        if self.bound.iter().all(|name| other.bound.contains(name)) {
+            return;
+        }
+        Rc::make_mut(&mut self.bound).retain(|name| other.bound.contains(name));
     }
 
     /// Record `name` as bound from here on this path.
-    fn bind(&mut self, name: String) {
-        self.bound.insert(name);
+    fn bind(&mut self, name: &str) {
+        if !self.is_bound(name) {
+            Rc::make_mut(&mut self.bound).insert(name.into());
+        }
     }
 
     /// Drop all bindings, to start a fresh scan unit (see `begin_scan()`).
     fn clear(&mut self) {
-        self.bound.clear();
+        self.bound = Rc::default();
     }
 }
 
@@ -1243,7 +1252,7 @@ mod tests {
     #[test]
     fn test_bind_is_bound() {
         let mut state = FlowState::default();
-        state.bind("x".to_string());
+        state.bind("x");
         assert!(state.is_bound("x"));
     }
 
@@ -1253,7 +1262,7 @@ mod tests {
         // `x` isn't on every path and drops at the join.
         let mut else_path = FlowState::default();
         let mut if_path = FlowState::default();
-        if_path.bind("x".to_string());
+        if_path.bind("x");
         else_path.merge(if_path);
         assert!(!else_path.is_bound("x"));
     }
@@ -1262,9 +1271,9 @@ mod tests {
     fn test_merge_both_branches_binding_persists() {
         // `if (c) x <- 1 else x <- 2`: both paths bind `x`, so it persists.
         let mut else_path = FlowState::default();
-        else_path.bind("x".to_string());
+        else_path.bind("x");
         let mut if_path = FlowState::default();
-        if_path.bind("x".to_string());
+        if_path.bind("x");
         else_path.merge(if_path);
         assert!(else_path.is_bound("x"));
     }
@@ -1273,9 +1282,9 @@ mod tests {
     fn test_merge_keeps_pre_branch_binding() {
         // `x <- 1; if (c) y <- 1`: `x` is bound before, `y` only in the branch.
         let mut pre = FlowState::default();
-        pre.bind("x".to_string());
+        pre.bind("x");
         let mut if_path = pre.clone();
-        if_path.bind("y".to_string());
+        if_path.bind("y");
         let mut else_path = pre;
         else_path.merge(if_path);
         assert!(else_path.is_bound("x"));
@@ -1287,9 +1296,9 @@ mod tests {
         // `for (i in xs) z <- 1`: `i` is bound before the body, `z` only inside,
         // so `z` drops when the body merges with the pre-loop state.
         let mut pre_body = FlowState::default();
-        pre_body.bind("i".to_string());
+        pre_body.bind("i");
         let mut post_body = pre_body.clone();
-        post_body.bind("z".to_string());
+        post_body.bind("z");
         post_body.merge(pre_body);
         assert!(post_body.is_bound("i"));
         assert!(!post_body.is_bound("z"));

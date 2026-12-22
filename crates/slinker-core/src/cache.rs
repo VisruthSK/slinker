@@ -84,7 +84,7 @@ impl Cache {
         }
         // These artifacts are disposable. A damaged or unavailable database is a cache miss.
         let database = Connection::open(directory.join("cache.sqlite")).and_then(|database| {
-            database.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; CREATE TABLE IF NOT EXISTS artifacts (package TEXT NOT NULL, kind TEXT NOT NULL, key TEXT NOT NULL, bytes BLOB NOT NULL, digest TEXT NOT NULL, PRIMARY KEY (package, kind, key)) WITHOUT ROWID; BEGIN DEFERRED;")?;
+            database.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; CREATE TABLE IF NOT EXISTS artifacts (package TEXT NOT NULL, kind TEXT NOT NULL, key TEXT NOT NULL, bytes BLOB NOT NULL, digest TEXT NOT NULL, PRIMARY KEY (package, kind, key)); BEGIN DEFERRED;")?;
             Ok(Mutex::new(database))
         }).ok();
         Ok(Self { database })

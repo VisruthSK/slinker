@@ -159,8 +159,7 @@ fn ordinary_external_base_alias_does_not_require_a_base_package_image() {
     run_r(&r, &libraries, oracle);
 }
 
-#[test]
-fn external_caller_frame_reflection_blocks_before_removing_its_target() {
+fn blocked_external_call(external_code: &str, message: &str) {
     let r = discover_r_home();
     let work = tempfile::tempdir().unwrap();
     let original = work.path().join("original");
@@ -171,7 +170,7 @@ fn external_caller_frame_reflection_blocks_before_removing_its_target() {
         "callerexternal",
         "",
         "export(invoke)\n",
-        "invoke <- function(name) get(name, envir=parent.frame())()\n",
+        external_code,
     );
     install_package(&r, &external, &original);
     let dep = work.path().join("callerdep");
@@ -213,8 +212,24 @@ fn external_caller_frame_reflection_blocks_before_removing_its_target() {
         !result.status.success(),
         "External caller reflection removed a required binding"
     );
-    assert!(stderr.contains("caller frame"), "{stderr}");
+    assert!(stderr.contains(message), "{stderr}");
     assert!(!output.exists());
+}
+
+#[test]
+fn external_caller_frame_reflection_blocks_before_removing_its_target() {
+    blocked_external_call(
+        "invoke <- function(name) get(name, envir=parent.frame())()\n",
+        "caller frame",
+    );
+}
+
+#[test]
+fn an_external_function_without_readable_source_blocks() {
+    blocked_external_call(
+        "invoke <- eval(substitute(function(name) { VALUE; get(name, envir=parent.frame())() }, list(VALUE=new.env())))\n",
+        "caller frame",
+    );
 }
 
 #[test]
