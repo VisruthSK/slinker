@@ -1230,3 +1230,21 @@ fn right_superassignment_span_starts_at_the_value() {
 
     assert_eq!(&text[effect.span.start..effect.span.end], "(a + b) ->> x");
 }
+
+#[test]
+fn an_active_binding_target_ignores_unrelated_bindings_of_the_same_name() {
+    for unrelated in [
+        "e <- asNamespace('a'); function(e) makeActiveBinding('x', function() 1, e)",
+        "e <- asNamespace('a'); e <- new.env(); makeActiveBinding('x', function() 1, e)",
+    ] {
+        let parsed = parse_source(&format!("f <- function() {{ {unrelated} }}"));
+        assert!(
+            parsed.expressions[0].active_bindings.is_empty(),
+            "{unrelated}"
+        );
+    }
+    let parsed = parse_source(
+        "f <- function() { e <- asNamespace('a'); makeActiveBinding('x', function() 1, e) }",
+    );
+    assert_eq!(parsed.expressions[0].active_bindings.len(), 1);
+}

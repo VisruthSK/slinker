@@ -41,7 +41,7 @@ use guards::{
     if_guard_regions,
 };
 use namespace::{
-    collect_active_bindings, collect_environment_aliases, collect_namespace_info_reads,
+    collect_active_bindings, collect_namespace_aliases, collect_namespace_info_reads,
     collect_namespace_uses, namespace_access_facts,
 };
 use proofs::{
@@ -284,6 +284,20 @@ impl LexicalScopes {
             })
     }
 
+    fn definition_count(&self, index: &SemanticIndex, binding: &LexicalBindingId) -> usize {
+        index
+            .scope_ids()
+            .filter(|scope| self.ids[scope] == binding.defining_scope)
+            .flat_map(|scope| {
+                index
+                    .definitions(scope)
+                    .iter()
+                    .map(move |(_, definition)| index.symbols(scope).symbol(definition.symbol()))
+            })
+            .filter(|symbol| symbol.name() == binding.name.as_str())
+            .count()
+    }
+
     fn argument_binding(
         &self,
         index: &SemanticIndex,
@@ -380,22 +394,24 @@ fn translate_index(
     guard_regions.extend(hook_regions);
 
     let resource_refs = collect_resources(source, context, &live_calls);
-    let environment_aliases = collect_environment_aliases(root, context, index, &live_calls);
+    let namespace_aliases = collect_namespace_aliases(root, index, &scopes, &live_calls);
     let active_bindings = collect_active_bindings(
         source,
         context,
         &live_calls,
-        &environment_aliases,
+        index,
+        &scopes,
+        &namespace_aliases,
         if_regions,
     );
     let namespace_uses = collect_namespace_uses(
         source,
         &census,
-        root,
         index,
         &scopes,
         &live_calls,
         &declarations,
+        &namespace_aliases,
     );
     drop(guards_span);
 
