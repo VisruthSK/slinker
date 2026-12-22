@@ -1,7 +1,7 @@
 use super::{
-    Census, Declarations, IfRegion, LexicalScopes, LiveUse, OakParseContext, Translation,
-    assignment_of, ast_span, call_arguments, census, is_base_call, node_name, node_range,
-    phase_for_scope, sole_positional_argument, static_arg_of, text_offset,
+    Declarations, IfRegion, LexicalScopes, LiveUse, OakParseContext, Translation, assignment_of,
+    ast_span, call_arguments, census, is_base_call, node_name, node_range, phase_for_scope,
+    sole_positional_argument, static_arg_of, text_offset,
 };
 use crate::package::Atom;
 use crate::syntax::facts::{
@@ -10,7 +10,7 @@ use crate::syntax::facts::{
     StaticEnvironment,
 };
 use crate::syntax::source::{SourceId, Span};
-use air_r_syntax::{AnyRExpression, RBinaryExpression, RRoot};
+use air_r_syntax::{AnyRExpression, RBinaryExpression, RNamespaceExpression, RRoot};
 use biome_rowan::{AstNode, AstSeparatedList};
 use oak_semantic::semantic_index::{NamespaceAccessKind, SemanticIndex};
 use std::collections::HashMap;
@@ -19,11 +19,11 @@ const NAMESPACE_INFO: &str = ".__NAMESPACE__.";
 
 pub(super) fn collect_namespace_info_reads(
     source: SourceId,
-    census: &Census,
+    expressions: &[AnyRExpression],
     declarations: &Declarations,
 ) -> Vec<NamespaceInfoRead> {
     let mut reads = Vec::new();
-    for expression in &census.expressions {
+    for expression in expressions {
         if declarations.is_inert(node_range(expression).start) {
             continue;
         }
@@ -117,20 +117,31 @@ pub(super) fn namespace_access_facts(
         index,
         scopes,
         declarations,
-        census,
+        function_calls,
+        root,
         ..
     } = translation;
+    let calls = function_calls
+        .iter()
+        .filter(|call| call.use_id.is_none())
+        .filter_map(|call| {
+            let callee = node_range(&call.node.function().ok()?);
+            Some(((callee.start, callee.end), call))
+        })
+        .collect::<HashMap<_, _>>();
     let mut package_refs = Vec::new();
     for access in index.namespace_accesses() {
         let start = text_offset(access.offset());
         if declarations.is_inert(start) {
             continue;
         }
-        let namespace = census
-            .namespaces
-            .get(&start)
+        let namespace = root
+            .syntax()
+            .token_at_offset(access.offset())
+            .right_biased()
+            .and_then(|token| token.ancestors().find_map(RNamespaceExpression::cast))
             .expect("Oak namespace access belongs to the indexed Air tree");
-        let access_end = node_range(namespace).end;
+        let access_end = node_range(&namespace).end;
         let internal = matches!(access.kind(), NamespaceAccessKind::Internal);
         let package = namespace
             .left()
@@ -150,10 +161,11 @@ pub(super) fn namespace_access_facts(
             span: Span::new(*source, start, access_end),
         });
 
-        if let Some(raw) = census.call_of(start, access_end) {
-            let (scope, _) = index.scope_at(access.offset());
+        if let Some(call) = calls.get(&(start, access_end)) {
+            let raw = &call.node;
+            let scope = call.scope;
             let Some((lexical_scope, arguments)) =
-                call_arguments(source, translation.root, index, live_uses, scopes, raw)
+                call_arguments(source, root, index, live_uses, scopes, raw)
             else {
                 continue;
             };
@@ -335,7 +347,7 @@ pub(super) fn collect_namespace_aliases(
 
 pub(super) fn collect_namespace_uses(
     source: SourceId,
-    census: &Census,
+    expressions: &[AnyRExpression],
     index: &SemanticIndex,
     scopes: &LexicalScopes,
     calls: &[CallSite],
@@ -343,7 +355,7 @@ pub(super) fn collect_namespace_uses(
     aliases: &NamespaceAliases,
 ) -> Vec<NamespaceUse> {
     let mut uses = Vec::new();
-    for expression in &census.expressions {
+    for expression in expressions {
         let span = ast_span(&source, expression);
         if declarations.is_inert(span.start) {
             continue;

@@ -1,5 +1,6 @@
 use super::*;
 use air_r_parser::{RParserOptions, parse};
+use oak_semantic::{NoopImportsResolver, build_index};
 
 fn calls(text: &str) -> Vec<crate::syntax::CallSite> {
     super::super::OakParser
@@ -59,10 +60,11 @@ fn language_constants_are_not_symbol_arguments() {
 fn regions_are_the_syntax_nodes_not_scanned_text() {
     let text = "f <- function(a, b = 2) {\n  if (a) 1 else 2\n  for (i in b) i\n  \\(z) z\n}\n";
     let parsed = parse(text, RParserOptions::default());
-    let census = Census::of(&parsed.tree()).unwrap();
+    let root = parsed.tree();
+    let index = build_index(&root, NoopImportsResolver);
     let slice = |range: TextRange| &text[range.start..range.end];
 
-    let branch = &census.ifs[0];
+    let branch = &if_regions(&root, &index)[0];
     assert_eq!(slice(node_range(&branch.condition)), "a");
     assert_eq!(slice(branch.then_branch), "1");
     assert_eq!(branch.else_branch.map(slice), Some("2"));
@@ -72,8 +74,12 @@ fn regions_are_the_syntax_nodes_not_scanned_text() {
 fn replacement_targets_are_calls_on_the_left_of_an_assignment() {
     let text = "names(x) <- v\ny <- names(x)\n";
     let parsed = parse(text, RParserOptions::default());
-    let census = Census::of(&parsed.tree()).unwrap();
-    assert!(census.is_replacement_target(0, 5));
-    let second = text.rfind("names").unwrap();
-    assert!(!census.is_replacement_target(second, second + 5));
+    let root = parsed.tree();
+    let index = build_index(&root, NoopImportsResolver);
+    let targets = function_calls(&root, &index)
+        .unwrap()
+        .iter()
+        .map(|call| is_replacement_target(&call.node))
+        .collect::<Vec<_>>();
+    assert_eq!(targets, [true, false]);
 }

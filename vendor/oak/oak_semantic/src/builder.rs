@@ -56,6 +56,7 @@ use smallvec::SmallVec;
 use crate::literal::string_value;
 use crate::resolver::ImportsResolver;
 use crate::semantic_index::BindingTimelineBuilder;
+use crate::semantic_index::Call;
 use crate::semantic_index::CalleeDependency;
 use crate::semantic_index::Definition;
 use crate::semantic_index::DefinitionId;
@@ -72,15 +73,14 @@ use crate::semantic_index::SuperTarget;
 use crate::semantic_index::SymbolFlags;
 use crate::semantic_index::SymbolId;
 use crate::semantic_index::SymbolTableBuilder;
-use crate::semantic_index::SyntaxCall;
 use crate::semantic_index::Use;
 use crate::semantic_index::UseId;
 use crate::use_def_map::FlowSnapshot;
 use crate::use_def_map::UseDefMapBuilder;
 
+mod calls;
 mod effects;
 mod scan;
-mod syntax_calls;
 mod walk;
 
 /// Build a [`SemanticIndex`] from a parsed R file with cross-file
@@ -209,7 +209,7 @@ struct WalkState {
     /// Flow states at each `break` and `next` of the enclosing loops.
     loop_jumps: Vec<(ScopeId, Vec<FlowSnapshot>)>,
     super_targets: FxHashMap<TextRange, SuperTarget>,
-    syntax_calls: Vec<SyntaxCall>,
+    calls: Vec<Call>,
     /// How many `evalq()`-like arguments enclose the current expression.
     captured_depth: usize,
 }
@@ -273,7 +273,7 @@ impl<R: ImportsResolver> SemanticIndexBuilder<R> {
                 bindings_at_sources: BindingTimelineBuilder::default(),
                 loop_jumps: Vec::new(),
                 super_targets: FxHashMap::default(),
-                syntax_calls: Vec::new(),
+                calls: Vec::new(),
                 captured_depth: 0,
             },
         }
@@ -425,7 +425,7 @@ impl<R: ImportsResolver> SemanticIndexBuilder<R> {
             self.walk.bindings_at_sources,
         );
         index.super_targets = self.walk.super_targets;
-        index.syntax_calls = self.walk.syntax_calls;
+        index.calls = self.walk.calls;
         index
     }
 }

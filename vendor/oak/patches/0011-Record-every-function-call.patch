@@ -1,0 +1,299 @@
+Subject: [PATCH] Record every function call
+
+---
+ crates/oak_semantic/src/builder.rs            | 10 +--
+ .../src/builder/{syntax_calls.rs => calls.rs} | 67 ++++++++++++++-----
+ crates/oak_semantic/src/builder/walk.rs       | 10 +--
+ crates/oak_semantic/src/semantic_index.rs     | 29 ++++----
+ 4 files changed, 76 insertions(+), 40 deletions(-)
+ rename crates/oak_semantic/src/builder/{syntax_calls.rs => calls.rs} (68%)
+
+diff --git a/crates/oak_semantic/src/builder.rs b/crates/oak_semantic/src/builder.rs
+index e40925ab..10c06246 100644
+--- a/crates/oak_semantic/src/builder.rs
++++ b/crates/oak_semantic/src/builder.rs
+@@ -56,6 +56,7 @@ use smallvec::SmallVec;
+ use crate::literal::string_value;
+ use crate::resolver::ImportsResolver;
+ use crate::semantic_index::BindingTimelineBuilder;
++use crate::semantic_index::Call;
+ use crate::semantic_index::CalleeDependency;
+ use crate::semantic_index::Definition;
+ use crate::semantic_index::DefinitionId;
+@@ -72,15 +73,14 @@ use crate::semantic_index::SuperTarget;
+ use crate::semantic_index::SymbolFlags;
+ use crate::semantic_index::SymbolId;
+ use crate::semantic_index::SymbolTableBuilder;
+-use crate::semantic_index::SyntaxCall;
+ use crate::semantic_index::Use;
+ use crate::semantic_index::UseId;
+ use crate::use_def_map::FlowSnapshot;
+ use crate::use_def_map::UseDefMapBuilder;
+ 
++mod calls;
+ mod effects;
+ mod scan;
+-mod syntax_calls;
+ mod walk;
+ 
+ /// Build a [`SemanticIndex`] from a parsed R file with cross-file
+@@ -209,7 +209,7 @@ struct WalkState {
+     /// Flow states at each `break` and `next` of the enclosing loops.
+     loop_jumps: Vec<(ScopeId, Vec<FlowSnapshot>)>,
+     super_targets: FxHashMap<TextRange, SuperTarget>,
+-    syntax_calls: Vec<SyntaxCall>,
++    calls: Vec<Call>,
+     /// How many `evalq()`-like arguments enclose the current expression.
+     captured_depth: usize,
+ }
+@@ -273,7 +273,7 @@ impl<R: ImportsResolver> SemanticIndexBuilder<R> {
+                 bindings_at_sources: BindingTimelineBuilder::default(),
+                 loop_jumps: Vec::new(),
+                 super_targets: FxHashMap::default(),
+-                syntax_calls: Vec::new(),
++                calls: Vec::new(),
+                 captured_depth: 0,
+             },
+         }
+@@ -425,7 +425,7 @@ impl<R: ImportsResolver> SemanticIndexBuilder<R> {
+             self.walk.bindings_at_sources,
+         );
+         index.super_targets = self.walk.super_targets;
+-        index.syntax_calls = self.walk.syntax_calls;
++        index.calls = self.walk.calls;
+         index
+     }
+ }
+diff --git a/crates/oak_semantic/src/builder/syntax_calls.rs b/crates/oak_semantic/src/builder/calls.rs
+similarity index 68%
+rename from crates/oak_semantic/src/builder/syntax_calls.rs
+rename to crates/oak_semantic/src/builder/calls.rs
+index fd9ff605..20a35022 100644
+--- a/crates/oak_semantic/src/builder/syntax_calls.rs
++++ b/crates/oak_semantic/src/builder/calls.rs
+@@ -1,9 +1,11 @@
+-//! Records the function calls R makes for syntax other than `f(x)`: operators,
+-//! subsetting, extraction, replacement and control forms. Each one looks its
+-//! function up by name, so it is a use of that name.
++//! Records every function call: `f(x)`, and the calls R makes for operators,
++//! subsetting, extraction, replacement and control forms. A call that looks its
++//! function up by name is also a use of that name.
+ 
+ use aether_syntax::AnyRExpression;
++use aether_syntax::AnyRValue;
+ use aether_syntax::RBinaryExpression;
++use aether_syntax::RCall;
+ use aether_syntax::RSyntaxNode;
+ use aether_syntax::RSyntaxToken;
+ use biome_rowan::AstNode;
+@@ -14,14 +16,20 @@ use oak_core::syntax_ext::RIdentifierExt;
+ 
+ use super::is_right_assignment;
+ use super::SemanticIndexBuilder;
++use crate::literal::string_value;
+ use crate::resolver::ImportsResolver;
+-use crate::semantic_index::SyntaxCall;
+-use crate::semantic_index::SyntaxCallKind;
++use crate::semantic_index::Call;
++use crate::semantic_index::CallKind;
++use crate::semantic_index::UseId;
+ 
+ impl<R: ImportsResolver> SemanticIndexBuilder<R> {
+     /// Record the call `expr` itself makes, if it is one of these forms.
+     /// Assignments are recorded by [`Self::record_replacement_calls()`].
+-    pub(super) fn record_syntax_call(&mut self, expr: &AnyRExpression) {
++    pub(super) fn record_call(&mut self, expr: &AnyRExpression) {
++        if let AnyRExpression::RCall(call) = expr {
++            self.record_function_call(expr, call);
++            return;
++        }
+         let Some((name, kind, range)) = (match expr {
+             AnyRExpression::RIfStatement(_) => control("if", expr),
+             AnyRExpression::RForStatement(_) => control("for", expr),
+@@ -31,11 +39,27 @@ impl<R: ImportsResolver> SemanticIndexBuilder<R> {
+             AnyRExpression::RParenthesizedExpression(_) => control("(", expr),
+             AnyRExpression::RBinaryExpression(binary) => operation(binary.operator().ok()),
+             AnyRExpression::RUnaryExpression(unary) => operation(unary.operator().ok()),
+-            _ => accessor(expr).map(|(name, range)| (name, SyntaxCallKind::Operation, range)),
++            _ => accessor(expr).map(|(name, range)| (name, CallKind::Operation, range)),
+         }) else {
+             return;
+         };
+-        self.push_syntax_call(&name, kind, range, expr);
++        self.push_named_call(&name, kind, range, expr);
++    }
++
++    fn record_function_call(&mut self, expr: &AnyRExpression, call: &RCall) {
++        let use_id = match call.function() {
++            Ok(AnyRExpression::RIdentifier(callee)) => Some(self.use_callee(
++                &callee.name_text(),
++                callee.syntax().text_trimmed_range(),
++            )),
++            // R turns `"f"(x)` into `f(x)` when it parses it.
++            Ok(AnyRExpression::AnyRValue(AnyRValue::RStringValue(callee))) => {
++                string_value(&callee)
++                    .map(|name| self.use_callee(&name, callee.syntax().text_trimmed_range()))
++            },
++            _ => None,
++        };
++        self.push_call(CallKind::Function, use_id, expr);
+     }
+ 
+     /// Record the replacement functions an assignment calls. For example,
+@@ -71,9 +95,9 @@ impl<R: ImportsResolver> SemanticIndexBuilder<R> {
+             let Some((name, range)) = function else {
+                 return;
+             };
+-            self.push_syntax_call(
++            self.push_named_call(
+                 &format!("{name}<-"),
+-                SyntaxCallKind::Operation,
++                CallKind::Operation,
+                 range,
+                 &current,
+             );
+@@ -81,16 +105,25 @@ impl<R: ImportsResolver> SemanticIndexBuilder<R> {
+         }
+     }
+ 
+-    fn push_syntax_call(
++    fn push_named_call(
+         &mut self,
+         name: &str,
+-        kind: SyntaxCallKind,
++        kind: CallKind,
+         range: TextRange,
+         expr: &AnyRExpression,
+     ) {
++        let use_id = self.use_callee(name, range);
++        self.push_call(kind, Some(use_id), expr);
++    }
++
++    fn use_callee(&mut self, name: &str, range: TextRange) -> UseId {
+         let use_id = self.walk.uses[self.current_scope].next_id();
+         self.add_use(name, range);
+-        self.walk.syntax_calls.push(SyntaxCall {
++        use_id
++    }
++
++    fn push_call(&mut self, kind: CallKind, use_id: Option<UseId>, expr: &AnyRExpression) {
++        self.walk.calls.push(Call {
+             kind,
+             scope: self.current_scope,
+             use_id,
+@@ -99,15 +132,15 @@ impl<R: ImportsResolver> SemanticIndexBuilder<R> {
+     }
+ }
+ 
+-fn control(name: &str, expr: &AnyRExpression) -> Option<(String, SyntaxCallKind, TextRange)> {
++fn control(name: &str, expr: &AnyRExpression) -> Option<(String, CallKind, TextRange)> {
+     let range = first_token(expr.syntax())?;
+-    Some((name.to_string(), SyntaxCallKind::Control, range))
++    Some((name.to_string(), CallKind::Control, range))
+ }
+ 
+-fn operation(operator: Option<RSyntaxToken>) -> Option<(String, SyntaxCallKind, TextRange)> {
++fn operation(operator: Option<RSyntaxToken>) -> Option<(String, CallKind, TextRange)> {
+     let operator = operator?;
+     let name = operator.text_trimmed().to_string();
+-    Some((name, SyntaxCallKind::Operation, operator.text_trimmed_range()))
++    Some((name, CallKind::Operation, operator.text_trimmed_range()))
+ }
+ 
+ /// The function that reads part of an object, and where it is written.
+diff --git a/crates/oak_semantic/src/builder/walk.rs b/crates/oak_semantic/src/builder/walk.rs
+index ed4be001..bc8326d3 100644
+--- a/crates/oak_semantic/src/builder/walk.rs
++++ b/crates/oak_semantic/src/builder/walk.rs
+@@ -77,7 +77,7 @@ impl<R: ImportsResolver> SemanticIndexBuilder<R> {
+ 
+     fn walk_expression(&mut self, expr: &AnyRExpression) {
+         if !matches!(expr, AnyRExpression::RBinaryExpression(bin) if is_assignment(bin)) {
+-            self.record_syntax_call(expr);
++            self.record_call(expr);
+         }
+         match expr {
+             AnyRExpression::RIdentifier(ident) => {
+@@ -147,10 +147,10 @@ impl<R: ImportsResolver> SemanticIndexBuilder<R> {
+             // clauses contain `RIdentifier` nodes that should not be recorded
+             // as uses.
+             AnyRExpression::RCall(call) => {
+-                // Record the callee as a use (a no-op for `pkg::fn`) before
+-                // handling NSE.
+-                if let Ok(func) = call.function() {
+-                    self.walk_expression(&func);
++                // `record_call()` already used a callee given by name.
++                match call.function() {
++                    Ok(AnyRExpression::RIdentifier(_)) | Err(_) => {},
++                    Ok(func) => self.walk_expression(&func),
+                 }
+ 
+                 if let Some(effects) = self.argument_effects(call) {
+diff --git a/crates/oak_semantic/src/semantic_index.rs b/crates/oak_semantic/src/semantic_index.rs
+index 4bb0e0bf..379cfed0 100644
+--- a/crates/oak_semantic/src/semantic_index.rs
++++ b/crates/oak_semantic/src/semantic_index.rs
+@@ -100,8 +100,8 @@ pub struct SemanticIndex {
+     // The enclosing binding each `<<-` selects, keyed by the assigned name.
+     pub(crate) super_targets: FxHashMap<TextRange, SuperTarget>,
+ 
+-    // Calls made by syntax other than `f(x)`, in evaluation order.
+-    pub(crate) syntax_calls: Vec<SyntaxCall>,
++    // Every function call, in the order the walk reached them.
++    pub(crate) calls: Vec<Call>,
+ 
+     // The file scope's exit flow state: for each top-level symbol, the
+     // definitions still in effect once the file has run top to bottom. This is
+@@ -260,7 +260,7 @@ impl SemanticIndex {
+             namespace_accesses,
+             diagnostics,
+             super_targets: FxHashMap::default(),
+-            syntax_calls: Vec::new(),
++            calls: Vec::new(),
+             final_bindings,
+             bindings_at_sources: Arc::new(timeline),
+             source_ranks,
+@@ -430,10 +430,10 @@ impl SemanticIndex {
+         &self.diagnostics
+     }
+ 
+-    /// Calls made by operators, subsetting, extraction, replacement and control
+-    /// forms. Each is also a use of the function's name.
+-    pub fn syntax_calls(&self) -> &[SyntaxCall] {
+-        &self.syntax_calls
++    /// Every function call in evaluated code, including those made by operators,
++    /// subsetting, extraction, replacement and control forms.
++    pub fn calls(&self) -> &[Call] {
++        &self.calls
+     }
+ 
+     /// The enclosing binding selected by the `<<-` whose assigned name is at
+@@ -671,19 +671,22 @@ impl SemanticIndex {
+     }
+ }
+ 
+-/// A call made by syntax other than `f(x)`.
++/// A function call.
+ #[derive(Debug, Clone, PartialEq, Eq)]
+-pub struct SyntaxCall {
+-    pub kind: SyntaxCallKind,
++pub struct Call {
++    pub kind: CallKind,
+     pub scope: ScopeId,
+-    /// The use of the function's name in `scope`.
+-    pub use_id: UseId,
++    /// The use of the function's name in `scope`. `None` when the function is
++    /// not looked up by a plain name, as in `pkg::f(x)` and `f(x)(y)`.
++    pub use_id: Option<UseId>,
+     /// The whole expression, or the target of a replacement.
+     pub node: AstPtr<AnyRExpression>,
+ }
+ 
+ #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+-pub enum SyntaxCallKind {
++pub enum CallKind {
++    /// `f(x)`.
++    Function,
+     /// `if`, `for`, `while`, `repeat`, `{` and `(`.
+     Control,
+     /// Operators, subsetting, extraction and their replacement forms.

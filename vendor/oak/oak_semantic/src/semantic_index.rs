@@ -100,8 +100,8 @@ pub struct SemanticIndex {
     // The enclosing binding each `<<-` selects, keyed by the assigned name.
     pub(crate) super_targets: FxHashMap<TextRange, SuperTarget>,
 
-    // Calls made by syntax other than `f(x)`, in evaluation order.
-    pub(crate) syntax_calls: Vec<SyntaxCall>,
+    // Every function call, in the order the walk reached them.
+    pub(crate) calls: Vec<Call>,
 
     // The file scope's exit flow state: for each top-level symbol, the
     // definitions still in effect once the file has run top to bottom. This is
@@ -260,7 +260,7 @@ impl SemanticIndex {
             namespace_accesses,
             diagnostics,
             super_targets: FxHashMap::default(),
-            syntax_calls: Vec::new(),
+            calls: Vec::new(),
             final_bindings,
             bindings_at_sources: Arc::new(timeline),
             source_ranks,
@@ -430,10 +430,10 @@ impl SemanticIndex {
         &self.diagnostics
     }
 
-    /// Calls made by operators, subsetting, extraction, replacement and control
-    /// forms. Each is also a use of the function's name.
-    pub fn syntax_calls(&self) -> &[SyntaxCall] {
-        &self.syntax_calls
+    /// Every function call in evaluated code, including those made by operators,
+    /// subsetting, extraction, replacement and control forms.
+    pub fn calls(&self) -> &[Call] {
+        &self.calls
     }
 
     /// The enclosing binding selected by the `<<-` whose assigned name is at
@@ -671,19 +671,22 @@ impl SemanticIndex {
     }
 }
 
-/// A call made by syntax other than `f(x)`.
+/// A function call.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SyntaxCall {
-    pub kind: SyntaxCallKind,
+pub struct Call {
+    pub kind: CallKind,
     pub scope: ScopeId,
-    /// The use of the function's name in `scope`.
-    pub use_id: UseId,
+    /// The use of the function's name in `scope`. `None` when the function is
+    /// not looked up by a plain name, as in `pkg::f(x)` and `f(x)(y)`.
+    pub use_id: Option<UseId>,
     /// The whole expression, or the target of a replacement.
     pub node: AstPtr<AnyRExpression>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SyntaxCallKind {
+pub enum CallKind {
+    /// `f(x)`.
+    Function,
     /// `if`, `for`, `while`, `repeat`, `{` and `(`.
     Control,
     /// Operators, subsetting, extraction and their replacement forms.
