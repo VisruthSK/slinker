@@ -1,13 +1,10 @@
-use super::census::{
-    Census, IfRegion, assignment_of, node_name, node_range, statement_expressions, static_arg_of,
-};
-use super::census::{ForRegion, FunctionRegion};
+use super::census::{ForRegion, FunctionRegion, IfRegion, assignment_of, node_range};
 use super::context::OakParseContext;
-use super::{LiveUse, innermost_function_region, text_offset};
-use crate::syntax::facts::{CallSite, CalleeKind, StaticArg};
+use super::{LiveUse, innermost_function_region};
+use crate::syntax::facts::{CallSite, CalleeKind};
 use crate::syntax::source::TextRange;
 use air_r_syntax::{
-    AnyRExpression, RArgument, RFunctionDefinition, RIfStatement, RParameterDefault, RRoot,
+    AnyRExpression, RArgument, RFunctionDefinition, RParameterDefault, RRoot, RSyntaxNode,
 };
 use biome_rowan::AstNode;
 use oak_semantic::semantic_index::{DefinitionKind, ScopeId, SemanticIndex, UseId};
@@ -36,43 +33,72 @@ pub(super) fn for_binding_is_unproved(
             let sequence_use = statement.sequence().ok().is_some_and(|sequence| {
                 sequence.syntax().text_trimmed_range().contains_range(range)
             });
-            let optional_execution = statement
-                .syntax()
-                .ancestors()
-                .skip(1)
-                .take_while(|node| !RFunctionDefinition::can_cast(node.kind()))
-                .any(|node| {
-                    if node.text_trimmed_range().contains_range(range) {
-                        return false;
-                    }
-                    let stable = |operation: &str| {
-                        let (scope, _) = index.scope_at(node.text_trimmed_range().start());
-                        context.resolves_to_base(operation)
-                            && index.resolve(operation, scope).is_none()
-                    };
-                    match AnyRExpression::cast(node.clone()) {
-                        Some(
-                            AnyRExpression::RBracedStatements(_)
-                            | AnyRExpression::RIfStatement(_)
-                            | AnyRExpression::RForStatement(_)
-                            | AnyRExpression::RWhileStatement(_)
-                            | AnyRExpression::RRepeatStatement(_),
-                        ) => false,
-                        Some(AnyRExpression::RParenthesizedExpression(_)) => !stable("("),
-                        Some(AnyRExpression::RBinaryExpression(binary)) => {
-                            !binary.operator().ok().is_some_and(|operator| {
-                                matches!(operator.text_trimmed(), "<-" | "=" | "->" | "<<-" | "->>")
-                                    && stable(operator.text_trimmed())
-                            })
-                        }
-                        Some(_) => true,
-                        None => {
-                            RArgument::can_cast(node.kind())
-                                || RParameterDefault::can_cast(node.kind())
-                        }
-                    }
-                });
-            sequence_use || optional_execution
+            sequence_use || may_be_skipped_before(statement.syntax(), range, index, context)
+        })
+}
+
+pub(super) fn assignment_may_be_skipped(
+    root: &RRoot,
+    index: &SemanticIndex,
+    context: &OakParseContext,
+    scope: ScopeId,
+    use_id: UseId,
+) -> bool {
+    let range = index.uses(scope)[use_id].range();
+    index
+        .reaching_definitions(scope, use_id)
+        .any(|(owner, id)| match index.definitions(owner)[id].kind() {
+            DefinitionKind::Assignment(pointer) => may_be_skipped_before(
+                pointer.to_node(root.syntax()).syntax(),
+                range,
+                index,
+                context,
+            ),
+            DefinitionKind::Assign { node, .. } => {
+                may_be_skipped_before(node.to_node(root.syntax()).syntax(), range, index, context)
+            }
+            DefinitionKind::SuperAssignment(_)
+            | DefinitionKind::Parameter(_)
+            | DefinitionKind::ForVariable(_)
+            | DefinitionKind::Import { .. } => false,
+        })
+}
+
+fn may_be_skipped_before(
+    definition: &RSyntaxNode,
+    use_range: biome_rowan::TextRange,
+    index: &SemanticIndex,
+    context: &OakParseContext,
+) -> bool {
+    definition
+        .ancestors()
+        .skip(1)
+        .take_while(|node| !RFunctionDefinition::can_cast(node.kind()))
+        .take_while(|node| !node.text_trimmed_range().contains_range(use_range))
+        .any(|node| {
+            let stable = |operation: &str| {
+                let (scope, _) = index.scope_at(node.text_trimmed_range().start());
+                context.resolves_to_base(operation) && index.resolve(operation, scope).is_none()
+            };
+            match AnyRExpression::cast(node.clone()) {
+                Some(
+                    AnyRExpression::RBracedStatements(_)
+                    | AnyRExpression::RIfStatement(_)
+                    | AnyRExpression::RForStatement(_)
+                    | AnyRExpression::RWhileStatement(_),
+                ) => false,
+                Some(AnyRExpression::RParenthesizedExpression(_)) => !stable("("),
+                Some(AnyRExpression::RBinaryExpression(binary)) => {
+                    !binary.operator().ok().is_some_and(|operator| {
+                        matches!(operator.text_trimmed(), "<-" | "=" | "->" | "<<-" | "->>")
+                            && stable(operator.text_trimmed())
+                    })
+                }
+                Some(_) => true,
+                None => {
+                    RArgument::can_cast(node.kind()) || RParameterDefault::can_cast(node.kind())
+                }
+            }
         })
 }
 
@@ -157,259 +183,6 @@ pub(super) fn definition_must_execute_before_position(
     }
 
     true
-}
-
-pub(super) fn conditional_fallthrough_proven_bound(
-    context: &OakParseContext,
-    index: &SemanticIndex,
-    census: &Census,
-    live_use: &LiveUse,
-) -> bool {
-    let definitions = index
-        .reaching_definitions(live_use.scope, live_use.use_id)
-        .filter_map(|(scope, definition_id)| {
-            let definition = &index.definitions(scope)[definition_id];
-            (scope == live_use.scope && matches!(definition.kind(), DefinitionKind::Assignment(_)))
-                .then(|| text_offset(definition.range().start()))
-        })
-        .filter(|start| *start < live_use.start)
-        .collect::<Vec<_>>();
-    if definitions.iter().any(|start| {
-        definition_must_execute_before_position(*start, live_use.start, &census.fors, &census.ifs)
-    }) {
-        return true;
-    }
-    census.ifs.iter().any(|region| {
-        region
-            .else_branch
-            .is_some_and(|branch| branch.end <= live_use.start)
-            && definition_must_execute_before_position(
-                region.if_start,
-                live_use.start,
-                &census.fors,
-                &census.ifs,
-            )
-            && if_chain_all_returning_paths_bind(context, index, &census.ifs, region, &definitions)
-    })
-}
-
-pub(super) fn if_chain_all_returning_paths_bind(
-    context: &OakParseContext,
-    index: &SemanticIndex,
-    regions: &[IfRegion],
-    region: &IfRegion,
-    definition_starts: &[usize],
-) -> bool {
-    if !branch_binds_reaching_definition(
-        regions,
-        region.then_branch.start,
-        region.then_branch.end,
-        definition_starts,
-    ) && !branch_exits_current_function(
-        context,
-        index,
-        regions,
-        region.then_branch.start,
-        region.then_branch.end,
-    ) {
-        return false;
-    }
-
-    let Some(TextRange {
-        start: else_start,
-        end: else_end,
-    }) = region.else_branch
-    else {
-        return false;
-    };
-
-    if let Some(nested) = regions
-        .iter()
-        .find(|candidate| candidate.if_start == else_start)
-    {
-        return if_chain_all_returning_paths_bind(
-            context,
-            index,
-            regions,
-            nested,
-            definition_starts,
-        );
-    }
-
-    branch_binds_reaching_definition(regions, else_start, else_end, definition_starts)
-        || branch_exits_current_function(context, index, regions, else_start, else_end)
-}
-
-pub(super) fn branch_binds_reaching_definition(
-    regions: &[IfRegion],
-    branch_start: usize,
-    branch_end: usize,
-    definition_starts: &[usize],
-) -> bool {
-    definition_starts.iter().copied().any(|definition_start| {
-        definition_start >= branch_start
-            && definition_start < branch_end
-            && definition_is_top_level_in_branch(regions, branch_start, branch_end, definition_start)
-            && !regions.iter().any(|nested| {
-                nested.if_start >= branch_start
-                    && nested.if_start < branch_end
-                    && nested.if_start != branch_start
-                    && ((definition_start >= nested.then_branch.start && definition_start < nested.then_branch.end)
-                        || matches!(nested.else_branch, Some(TextRange { start, end }) if definition_start >= start && definition_start < end))
-            })
-    })
-}
-
-pub(super) fn definition_is_top_level_in_branch(
-    regions: &[IfRegion],
-    branch_start: usize,
-    branch_end: usize,
-    definition_start: usize,
-) -> bool {
-    let Some(expression) = branch_expression(regions, branch_start, branch_end) else {
-        return false;
-    };
-    match expression {
-        AnyRExpression::RBracedStatements(block) => statement_expressions(&block.statements())
-            .any(|expression| node_range(&expression).start == definition_start),
-        expression => node_range(&expression).start == definition_start,
-    }
-}
-
-fn branch_expression(regions: &[IfRegion], start: usize, end: usize) -> Option<AnyRExpression> {
-    regions.iter().find_map(|region| {
-        let statement = RIfStatement::cast(region.condition.syntax().parent()?)?;
-        let expression = if region.then_branch == TextRange::new(start, end) {
-            statement.consequence().ok()?
-        } else if region.else_branch == Some(TextRange::new(start, end)) {
-            statement.else_clause()?.alternative().ok()?
-        } else {
-            return None;
-        };
-        Some(expression)
-    })
-}
-
-pub(super) fn branch_exits_current_function(
-    context: &OakParseContext,
-    index: &SemanticIndex,
-    regions: &[IfRegion],
-    start: usize,
-    end: usize,
-) -> bool {
-    let Some(expression) = branch_expression(regions, start, end).and_then(last_expression) else {
-        return false;
-    };
-    let range = node_range(&expression);
-
-    if let Some(region) = regions.iter().find(|region| {
-        region.if_start == range.start
-            && region
-                .else_branch
-                .is_some_and(|branch| branch.end <= range.end)
-    }) {
-        return if_chain_all_paths_exit(context, index, regions, region);
-    }
-
-    let Some((package, callee, callee_start)) = ast_direct_call(&expression) else {
-        return false;
-    };
-    if package.is_none() && callee == "return" {
-        return true;
-    }
-    call_is_non_returning(context, index, package.as_deref(), &callee, callee_start)
-}
-
-fn last_expression(expression: AnyRExpression) -> Option<AnyRExpression> {
-    match expression {
-        AnyRExpression::RBracedStatements(block) => {
-            statement_expressions(&block.statements()).last()
-        }
-        expression => Some(expression),
-    }
-}
-
-fn ast_direct_call(expression: &AnyRExpression) -> Option<(Option<String>, String, usize)> {
-    let AnyRExpression::RCall(call) = expression else {
-        return None;
-    };
-    let function = call.function().ok()?;
-    match &function {
-        AnyRExpression::RIdentifier(_) => match static_arg_of(&function)? {
-            StaticArg::Symbol(name) => Some((None, name.to_string(), node_range(&function).start)),
-            _ => None,
-        },
-        AnyRExpression::RNamespaceExpression(namespace) => {
-            let (package, callee) = (namespace.left().ok()?, namespace.right().ok()?);
-            Some((
-                Some(node_name(&package)?),
-                node_name(&callee)?,
-                node_range(&callee).start,
-            ))
-        }
-        _ => None,
-    }
-}
-
-pub(super) fn if_chain_all_paths_exit(
-    context: &OakParseContext,
-    index: &SemanticIndex,
-    regions: &[IfRegion],
-    region: &IfRegion,
-) -> bool {
-    if !branch_exits_current_function(
-        context,
-        index,
-        regions,
-        region.then_branch.start,
-        region.then_branch.end,
-    ) {
-        return false;
-    }
-    let Some(TextRange {
-        start: else_start,
-        end: else_end,
-    }) = region.else_branch
-    else {
-        return false;
-    };
-    if let Some(nested) = regions
-        .iter()
-        .find(|candidate| candidate.if_start == else_start)
-    {
-        if_chain_all_paths_exit(context, index, regions, nested)
-    } else {
-        branch_exits_current_function(context, index, regions, else_start, else_end)
-    }
-}
-
-pub(super) fn bare_call_is_external(index: &SemanticIndex, callee: &str, start: usize) -> bool {
-    let Ok(offset) = u32::try_from(start) else {
-        return false;
-    };
-    let Some((scope, use_id, use_site)) = index.use_at(offset.into()) else {
-        return false;
-    };
-    text_offset(use_site.range().start()) == start
-        && index.symbols(scope).symbol(use_site.symbol()).name() == callee
-        && !index.use_is_bound(scope, use_id)
-        && index.reaching_definitions(scope, use_id).next().is_none()
-}
-
-pub(super) fn call_is_non_returning(
-    context: &OakParseContext,
-    index: &SemanticIndex,
-    package: Option<&str>,
-    callee: &str,
-    callee_start: usize,
-) -> bool {
-    match package {
-        Some("base") => matches!(callee, "stop" | "q" | "quit"),
-        Some(_) => false,
-        None if !bare_call_is_external(index, callee, callee_start) => false,
-        None if matches!(callee, "stop" | "q" | "quit") => context.resolves_to_base(callee),
-        None => false,
-    }
 }
 
 pub(super) fn is_base_call(context: &OakParseContext, call: &CallSite) -> bool {

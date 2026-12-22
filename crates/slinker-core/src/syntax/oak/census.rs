@@ -39,7 +39,6 @@ pub(super) struct ForRegion {
 
 #[derive(Debug, Clone)]
 pub(super) struct IfRegion {
-    pub(super) if_start: usize,
     pub(super) condition: AnyRExpression,
     pub(super) then_branch: TextRange,
     pub(super) else_branch: Option<TextRange>,
@@ -313,7 +312,6 @@ fn if_region(statement: &RIfStatement) -> Option<IfRegion> {
         .and_then(|clause| clause.alternative().ok())
         .map(|alternative| node_range(&alternative));
     Some(IfRegion {
-        if_start: node_range(statement).start,
         condition: statement.condition().ok()?,
         then_branch,
         else_branch,

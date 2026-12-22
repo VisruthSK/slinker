@@ -637,7 +637,7 @@ fn broader_later_guard_does_not_hide_real_fallthrough() {
 }
 
 #[test]
-fn exhaustive_dispatch_with_stop_proves_local_binding() {
+fn exhaustive_dispatch_with_stop_keeps_the_namespace_fallback() {
     let parsed = parse_source(
         r#"f <- function(direction) {
             if (direction == "below") showprob <- 1
@@ -648,7 +648,7 @@ fn exhaustive_dispatch_with_stop_proves_local_binding() {
             showprob
         }"#,
     );
-    assert!(!reference_names(&parsed).contains(&"showprob"));
+    assert!(reference_names(&parsed).contains(&"showprob"));
 }
 
 #[test]
@@ -695,6 +695,29 @@ fn zero_iteration_loop_keeps_real_fallthrough() {
         .find(|reference| reference.name == "sephat")
         .expect("zero-iteration loop must retain fallthrough");
     assert_eq!(reference.kind, NameRefKind::ConditionalFallthrough);
+}
+
+#[test]
+fn an_assignment_that_may_not_run_keeps_the_namespace_fallback() {
+    for skipped in [
+        "while (FALSE) helper <- identity",
+        "repeat { break; helper <- identity }",
+        "FALSE && { helper <- identity }",
+        "ignore(helper <- identity)",
+        "switch('other', chosen = helper <- identity)",
+    ] {
+        let parsed = parse_source(&format!("f <- function(ignore) {{ {skipped}; helper(1) }}"));
+        let call = parsed.expressions[0]
+            .calls
+            .iter()
+            .find(|call| call.callee == "helper")
+            .unwrap();
+        assert_eq!(
+            call.callee_kind,
+            CalleeKind::ConditionalFallthrough,
+            "{skipped}"
+        );
+    }
 }
 
 #[test]
