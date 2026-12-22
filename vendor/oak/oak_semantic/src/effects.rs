@@ -12,12 +12,12 @@ use biome_rowan::TextRange;
 // Re-exported so consumers building an `AssignBinding` (custom `AssignHandler`s)
 // can name the `name_expr` field's type without depending on oak_core directly.
 pub use oak_core::range::RangedAstPtr;
-use oak_core::syntax_ext::RIdentifierExt;
 use rustc_hash::FxHashMap;
 
 use crate::arguments;
 use crate::arguments::MatchScope;
 use crate::literal::string_value;
+use crate::names::RIdentifierExt;
 use crate::semantic_index::AmbiguityReason;
 use crate::semantic_index::EvalEnv;
 use crate::semantic_index::EvalTiming;

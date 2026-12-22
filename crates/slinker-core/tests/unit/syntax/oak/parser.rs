@@ -19,12 +19,32 @@ fn an_escaped_argument_name_is_decoded() {
 }
 
 #[test]
-fn escaped_identifiers_block_instead_of_losing_binding_obligations() {
-    let result = OakParser.parse_binding(
-        SourceId(0),
-        r"f <- function() { `ns\x20alias` <- asNamespace('dep'); `ns alias`$hidden }",
-    );
-    assert!(result.unwrap_err().contains("escaped identifiers"));
+fn a_backtick_name_is_the_symbol_r_reads() {
+    for (source, name) in [
+        (r"`a\x62`", "ab"),
+        (r"`a\`b`", "a`b"),
+        (r"`a\\b`", r"a\b"),
+        (r"`a\nb`", "a\nb"),
+        (r#"`a\"b`"#, "a\"b"),
+        (r"`a\'b`", "a'b"),
+    ] {
+        let parsed = parse_source(&format!("f <- function() {source}"));
+        assert_eq!(reference_names(&parsed), [name], "{source}");
+    }
+    let parsed =
+        parse_source(r"f <- function() { `ns\x20alias` <- asNamespace('dep'); `ns alias`$hidden }");
+    assert!(parsed.expressions[0].namespace_uses.iter().any(|usage| {
+        usage.target == StaticEnvironment::Namespace("dep".into())
+            && matches!(&usage.operation, NamespaceUseKind::Read { binding, .. } if *binding == "hidden")
+    }));
+}
+
+#[test]
+fn a_backtick_name_that_depends_on_the_encoding_blocks() {
+    for name in [r"`\xe9`", r"`\u00e9`", r"`a\qb`"] {
+        let result = OakParser.parse_binding(SourceId(0), &format!("f <- function() {name}"));
+        assert!(result.is_err(), "{name}");
+    }
 }
 
 #[test]

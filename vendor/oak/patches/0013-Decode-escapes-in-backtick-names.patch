@@ -1,0 +1,309 @@
+Subject: [PATCH] Decode escapes in backtick names
+
+---
+ crates/oak_semantic/src/builder.rs            |  2 +-
+ crates/oak_semantic/src/builder/calls.rs      |  2 +-
+ crates/oak_semantic/src/builder/effects.rs    |  4 +-
+ crates/oak_semantic/src/builder/scan.rs       |  2 +-
+ crates/oak_semantic/src/builder/walk.rs       |  4 +-
+ crates/oak_semantic/src/effects.rs            |  2 +-
+ .../src/effects/contrib/base/bquote.rs        |  2 +-
+ .../src/effects/contrib/base/substitute.rs    |  2 +-
+ crates/oak_semantic/src/effects/value_eval.rs |  2 +-
+ crates/oak_semantic/src/lib.rs                |  1 +
+ crates/oak_semantic/src/literal.rs            | 14 +++--
+ crates/oak_semantic/src/names.rs              | 56 +++++++++++++++++++
+ 12 files changed, 78 insertions(+), 15 deletions(-)
+ create mode 100644 crates/oak_semantic/src/names.rs
+
+diff --git a/crates/oak_semantic/src/builder.rs b/crates/oak_semantic/src/builder.rs
+index 10c06246..235dbb5d 100644
+--- a/crates/oak_semantic/src/builder.rs
++++ b/crates/oak_semantic/src/builder.rs
+@@ -40,7 +40,6 @@ use aether_syntax::RSyntaxKind;
+ use biome_rowan::AstNode;
+ use biome_rowan::TextRange;
+ use biome_rowan::TextSize;
+-use oak_core::syntax_ext::RIdentifierExt;
+ use oak_index_vec::Idx;
+ use oak_index_vec::IndexVec;
+ use rustc_hash::FxHashMap;
+@@ -54,6 +53,7 @@ use scan::OpenScope;
+ use smallvec::SmallVec;
+ 
+ use crate::literal::string_value;
++use crate::names::RIdentifierExt;
+ use crate::resolver::ImportsResolver;
+ use crate::semantic_index::BindingTimelineBuilder;
+ use crate::semantic_index::Call;
+diff --git a/crates/oak_semantic/src/builder/calls.rs b/crates/oak_semantic/src/builder/calls.rs
+index 20a35022..d98408ab 100644
+--- a/crates/oak_semantic/src/builder/calls.rs
++++ b/crates/oak_semantic/src/builder/calls.rs
+@@ -12,11 +12,11 @@ use biome_rowan::AstNode;
+ use biome_rowan::AstPtr;
+ use biome_rowan::AstSeparatedList;
+ use biome_rowan::TextRange;
+-use oak_core::syntax_ext::RIdentifierExt;
+ 
+ use super::is_right_assignment;
+ use super::SemanticIndexBuilder;
+ use crate::literal::string_value;
++use crate::names::RIdentifierExt;
+ use crate::resolver::ImportsResolver;
+ use crate::semantic_index::Call;
+ use crate::semantic_index::CallKind;
+diff --git a/crates/oak_semantic/src/builder/effects.rs b/crates/oak_semantic/src/builder/effects.rs
+index 50b30f8f..0c8da303 100644
+--- a/crates/oak_semantic/src/builder/effects.rs
++++ b/crates/oak_semantic/src/builder/effects.rs
+@@ -7,8 +7,6 @@ use aether_syntax::RNamespaceExpression;
+ use aether_syntax::RSyntaxKind;
+ use biome_rowan::AstNode;
+ use biome_rowan::TextRange;
+-use oak_core::syntax_ext::AnyRSelectorExt;
+-use oak_core::syntax_ext::RIdentifierExt;
+ 
+ use super::scan::ScanBindings;
+ use super::SemanticIndexBuilder;
+@@ -23,6 +21,8 @@ use crate::effects::DroppedAttach;
+ use crate::effects::EffectSite;
+ use crate::effects::Effects;
+ use crate::effects::FunctionHandlers;
++use crate::names::AnyRSelectorExt;
++use crate::names::RIdentifierExt;
+ use crate::resolver::ImportsResolver;
+ use crate::semantic_index::AmbiguityReason;
+ use crate::semantic_index::CalleeDependency;
+diff --git a/crates/oak_semantic/src/builder/scan.rs b/crates/oak_semantic/src/builder/scan.rs
+index a585130b..abdd6964 100644
+--- a/crates/oak_semantic/src/builder/scan.rs
++++ b/crates/oak_semantic/src/builder/scan.rs
+@@ -17,7 +17,6 @@ use biome_rowan::TextRange;
+ use biome_rowan::TextSize;
+ use biome_rowan::WalkEvent;
+ use oak_core::syntax_ext::AnyRStatementExt;
+-use oak_core::syntax_ext::RIdentifierExt;
+ use rustc_hash::FxHashMap;
+ use rustc_hash::FxHashSet;
+ 
+@@ -35,6 +34,7 @@ use crate::effects::ResolvedArgumentEffects;
+ use crate::effects::ScopeContext;
+ use crate::effects::SourcePath;
+ use crate::effects::SourceTarget;
++use crate::names::RIdentifierExt;
+ use crate::resolver::ImportsResolver;
+ use crate::resolver::SourceResolution;
+ use crate::semantic_index::AmbiguityReason;
+diff --git a/crates/oak_semantic/src/builder/walk.rs b/crates/oak_semantic/src/builder/walk.rs
+index bc8326d3..dfd60ae7 100644
+--- a/crates/oak_semantic/src/builder/walk.rs
++++ b/crates/oak_semantic/src/builder/walk.rs
+@@ -22,9 +22,7 @@ use biome_rowan::SyntaxNodeCast;
+ use biome_rowan::TextRange;
+ use biome_rowan::TextSize;
+ use biome_rowan::WalkEvent;
+-use oak_core::syntax_ext::AnyRSelectorExt;
+ use oak_core::syntax_ext::AnyRStatementExt;
+-use oak_core::syntax_ext::RIdentifierExt;
+ use smallvec::SmallVec;
+ 
+ use super::assignment_name;
+@@ -41,6 +39,8 @@ use crate::effects::AssignBinding;
+ use crate::effects::ResolvedArgumentEffect;
+ use crate::effects::ResolvedArgumentEffects;
+ use crate::effects::TargetAccess;
++use crate::names::AnyRSelectorExt;
++use crate::names::RIdentifierExt;
+ use crate::resolver::ImportsResolver;
+ use crate::semantic_index::AttachRegion;
+ use crate::semantic_index::CalleeDependency;
+diff --git a/crates/oak_semantic/src/effects.rs b/crates/oak_semantic/src/effects.rs
+index e730e389..b1bb9289 100644
+--- a/crates/oak_semantic/src/effects.rs
++++ b/crates/oak_semantic/src/effects.rs
+@@ -12,12 +12,12 @@ use biome_rowan::TextRange;
+ // Re-exported so consumers building an `AssignBinding` (custom `AssignHandler`s)
+ // can name the `name_expr` field's type without depending on oak_core directly.
+ pub use oak_core::range::RangedAstPtr;
+-use oak_core::syntax_ext::RIdentifierExt;
+ use rustc_hash::FxHashMap;
+ 
+ use crate::arguments;
+ use crate::arguments::MatchScope;
+ use crate::literal::string_value;
++use crate::names::RIdentifierExt;
+ use crate::semantic_index::AmbiguityReason;
+ use crate::semantic_index::EvalEnv;
+ use crate::semantic_index::EvalTiming;
+diff --git a/crates/oak_semantic/src/effects/contrib/base/bquote.rs b/crates/oak_semantic/src/effects/contrib/base/bquote.rs
+index 1c6e7374..787f6f7b 100644
+--- a/crates/oak_semantic/src/effects/contrib/base/bquote.rs
++++ b/crates/oak_semantic/src/effects/contrib/base/bquote.rs
+@@ -3,7 +3,6 @@ use aether_syntax::RCall;
+ use biome_rowan::AstNode;
+ use biome_rowan::AstSeparatedList;
+ use biome_rowan::WalkEvent;
+-use oak_core::syntax_ext::RIdentifierExt;
+ 
+ use crate::effects::inert_argument_effects;
+ use crate::effects::BoundArguments;
+@@ -12,6 +11,7 @@ use crate::effects::EffectHandler;
+ use crate::effects::Formals;
+ use crate::effects::ResolvedArgumentEffect;
+ use crate::effects::ResolvedArgumentEffects;
++use crate::names::RIdentifierExt;
+ 
+ /// Handler for `bquote()`. It quotes its `expr` argument like `quote()`, but a
+ /// `.(X)` inside escapes back to evaluation, so `X` is a live sub-expression.
+diff --git a/crates/oak_semantic/src/effects/contrib/base/substitute.rs b/crates/oak_semantic/src/effects/contrib/base/substitute.rs
+index aa13dd8a..d9e7a0a6 100644
+--- a/crates/oak_semantic/src/effects/contrib/base/substitute.rs
++++ b/crates/oak_semantic/src/effects/contrib/base/substitute.rs
+@@ -5,7 +5,6 @@ use aether_syntax::RIdentifier;
+ use aether_syntax::RParameter;
+ use biome_rowan::AstNode;
+ use biome_rowan::WalkEvent;
+-use oak_core::syntax_ext::RIdentifierExt;
+ 
+ use crate::effects::inert_argument_effects;
+ use crate::effects::BoundArguments;
+@@ -14,6 +13,7 @@ use crate::effects::EffectHandler;
+ use crate::effects::Formals;
+ use crate::effects::ResolvedArgumentEffect;
+ use crate::effects::ResolvedArgumentEffects;
++use crate::names::RIdentifierExt;
+ 
+ /// Handler for `substitute()`. It quotes `expr` like `quote()`, but replaces
+ /// each symbol bound in its environment (the current frame by default) with what
+diff --git a/crates/oak_semantic/src/effects/value_eval.rs b/crates/oak_semantic/src/effects/value_eval.rs
+index e79f89d3..7e4f5921 100644
+--- a/crates/oak_semantic/src/effects/value_eval.rs
++++ b/crates/oak_semantic/src/effects/value_eval.rs
+@@ -3,7 +3,6 @@ use aether_syntax::AnyRValue;
+ use aether_syntax::RCall;
+ use biome_rowan::AstNode;
+ use biome_rowan::TextRange;
+-use oak_core::syntax_ext::RIdentifierExt;
+ 
+ use crate::effects::CallContext;
+ use crate::effects::CalleeOrigin;
+@@ -11,6 +10,7 @@ use crate::effects::CalleeResolution;
+ use crate::effects::FunctionHandlers;
+ use crate::effects::StaticValue;
+ use crate::literal::string_value;
++use crate::names::RIdentifierExt;
+ use crate::semantic_index::AmbiguityReason;
+ 
+ /// Consulted only when an effect argument needs a pure call's static value.
+diff --git a/crates/oak_semantic/src/lib.rs b/crates/oak_semantic/src/lib.rs
+index 9a187ebc..9b7ad524 100644
+--- a/crates/oak_semantic/src/lib.rs
++++ b/crates/oak_semantic/src/lib.rs
+@@ -2,6 +2,7 @@ pub mod builder;
+ pub mod arguments;
+ pub mod effects;
+ pub mod literal;
++pub mod names;
+ #[cfg(feature = "testing")]
+ pub mod fuzz;
+ pub mod resolver;
+diff --git a/crates/oak_semantic/src/literal.rs b/crates/oak_semantic/src/literal.rs
+index 39494687..c1871e3a 100644
+--- a/crates/oak_semantic/src/literal.rs
++++ b/crates/oak_semantic/src/literal.rs
+@@ -17,10 +17,16 @@ pub fn string_value(literal: &RStringValue) -> Option<String> {
+     if is_raw {
+         return Some(content.to_string());
+     }
+-    decode(&content.to_string())
++    decode(&content.to_string(), true)
+ }
+ 
+-fn decode(content: &str) -> Option<String> {
++/// The name a backtick-quoted identifier with this content denotes. R allows the
++/// escapes of a string here, except for the unicode ones.
++pub(crate) fn decode_name(content: &str) -> Option<String> {
++    decode(content, false)
++}
++
++fn decode(content: &str, allows_unicode_escapes: bool) -> Option<String> {
+     let mut characters = content.chars().peekable();
+     let mut decoded = String::with_capacity(content.len());
+     let mut has_byte_escape = false;
+@@ -50,11 +56,11 @@ fn decode(content: &str) -> Option<String> {
+                 let first = first.to_digit(8)?;
+                 ascii(rest.map_or(first, |(value, count)| first * 8u32.pow(count) + value))?
+             },
+-            'u' => {
++            'u' if allows_unicode_escapes => {
+                 has_unicode_escape = true;
+                 unicode(&mut characters, 4)?
+             },
+-            'U' => {
++            'U' if allows_unicode_escapes => {
+                 has_unicode_escape = true;
+                 unicode(&mut characters, 8)?
+             },
+diff --git a/crates/oak_semantic/src/names.rs b/crates/oak_semantic/src/names.rs
+new file mode 100644
+index 00000000..9d318866
+--- /dev/null
++++ b/crates/oak_semantic/src/names.rs
+@@ -0,0 +1,56 @@
++//! Names as R reads them. These replace the traits of the same name in
++//! `oak_core`, which leave escapes in place.
++
++use aether_syntax::AnyRSelector;
++use aether_syntax::RIdentifier;
++use biome_rowan::AstNode;
++
++use crate::literal::decode_name;
++use crate::literal::string_value;
++
++pub trait RIdentifierExt {
++    /// The symbol this identifier denotes: `` `a\x62` `` is `ab`. `None` when R
++    /// would reject the name, or when it depends on the encoding of the session.
++    fn symbol_name(&self) -> Option<String>;
++
++    /// [`Self::symbol_name`], or the source text when there is none.
++    fn name_text(&self) -> String;
++}
++
++impl RIdentifierExt for RIdentifier {
++    fn symbol_name(&self) -> Option<String> {
++        let text = self.syntax().text_trimmed().to_string();
++        match quoted(&text) {
++            Some(content) => decode_name(content),
++            None => Some(text),
++        }
++    }
++
++    fn name_text(&self) -> String {
++        self.symbol_name().unwrap_or_else(|| {
++            let text = self.syntax().text_trimmed().to_string();
++            quoted(&text).unwrap_or(&text).to_string()
++        })
++    }
++}
++
++pub trait AnyRSelectorExt {
++    /// The name given by an identifier or a string. `None` for `...` and `..1`.
++    fn identifier_text(&self) -> Option<String>;
++}
++
++impl AnyRSelectorExt for AnyRSelector {
++    fn identifier_text(&self) -> Option<String> {
++        match self {
++            AnyRSelector::RIdentifier(node) => node.symbol_name(),
++            AnyRSelector::RStringValue(node) => string_value(node),
++            AnyRSelector::RDots(_)
++            | AnyRSelector::RDotDotI(_)
++            | AnyRSelector::RBogusSelector(_) => None,
++        }
++    }
++}
++
++fn quoted(text: &str) -> Option<&str> {
++    text.strip_prefix('`')?.strip_suffix('`')
++}

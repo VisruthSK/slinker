@@ -40,7 +40,6 @@ use aether_syntax::RSyntaxKind;
 use biome_rowan::AstNode;
 use biome_rowan::TextRange;
 use biome_rowan::TextSize;
-use oak_core::syntax_ext::RIdentifierExt;
 use oak_index_vec::Idx;
 use oak_index_vec::IndexVec;
 use rustc_hash::FxHashMap;
@@ -54,6 +53,7 @@ use scan::OpenScope;
 use smallvec::SmallVec;
 
 use crate::literal::string_value;
+use crate::names::RIdentifierExt;
 use crate::resolver::ImportsResolver;
 use crate::semantic_index::BindingTimelineBuilder;
 use crate::semantic_index::Call;

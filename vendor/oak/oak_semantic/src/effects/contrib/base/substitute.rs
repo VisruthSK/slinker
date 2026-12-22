@@ -5,7 +5,6 @@ use aether_syntax::RIdentifier;
 use aether_syntax::RParameter;
 use biome_rowan::AstNode;
 use biome_rowan::WalkEvent;
-use oak_core::syntax_ext::RIdentifierExt;
 
 use crate::effects::inert_argument_effects;
 use crate::effects::BoundArguments;
@@ -14,6 +13,7 @@ use crate::effects::EffectHandler;
 use crate::effects::Formals;
 use crate::effects::ResolvedArgumentEffect;
 use crate::effects::ResolvedArgumentEffects;
+use crate::names::RIdentifierExt;
 
 /// Handler for `substitute()`. It quotes `expr` like `quote()`, but replaces
 /// each symbol bound in its environment (the current frame by default) with what

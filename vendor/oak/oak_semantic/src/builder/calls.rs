@@ -12,11 +12,11 @@ use biome_rowan::AstNode;
 use biome_rowan::AstPtr;
 use biome_rowan::AstSeparatedList;
 use biome_rowan::TextRange;
-use oak_core::syntax_ext::RIdentifierExt;
 
 use super::is_right_assignment;
 use super::SemanticIndexBuilder;
 use crate::literal::string_value;
+use crate::names::RIdentifierExt;
 use crate::resolver::ImportsResolver;
 use crate::semantic_index::Call;
 use crate::semantic_index::CallKind;
