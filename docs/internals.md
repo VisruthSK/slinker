@@ -58,6 +58,8 @@ Disposable typed artifacts use schema `slinker-analysis-v1` and a SQLite databas
 
 ## Benchmarks
 
+[`foil`](https://github.com/VisruthSK/foil) compares two revisions using `foil.toml`. It builds each in its own worktree and reports the change in cold and warm `slinker analyze testthat` wall time with its uncertainty. Every pull request is compared against its base in CI, and the report is posted as a comment. It reports only; no budget fails the job.
+
 `cargo bench --bench micro` runs criterion microbenchmarks: Air and Oak on large closures, installed-image location and fingerprinting, the uncached installed index read, and the index cache hit. `cargo bench --bench end_to_end` analyzes R6, jsonlite, rlang, cli, callr, and testthat with the cache disabled and warm, and builds here and rebus.numbers with a fresh cache, printing wall time next to the retained binding count so a timing change can be checked against its workload. A name argument selects a section (`cargo bench --bench end_to_end -- analyze`), and `--features profile` adds the analyzer's peak heap and allocation count per run. Both need R and the analyzed packages installed in a library the target R sees by default; the build benchmark provisions its sources and dependencies from CRAN. CI runs them sequentially in their own job without thresholds. For command-line timings use `hyperfine -N` (no shell, so the numbers exclude shell startup) with a forward-slash path to the binary: on a typical cache `slinker --version` takes about 7 ms, `slinker cache` and `slinker cache list` about 16 ms, and a warm `slinker analyze testthat` about 0.8 s at the default 4 threads.
 
 ### Historical measurements against the pre-Track-H baseline

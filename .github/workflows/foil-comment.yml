@@ -1,0 +1,36 @@
+name: Foil (Comment)
+
+on:
+  workflow_run:
+    workflows: ["Foil (Receive)"]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  comment:
+    if: github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      pull-requests: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: pr
+          path: pr
+          github-token: ${{ github.token }}
+          run-id: ${{ github.event.workflow_run.id }}
+
+      - id: pr
+        run: |
+          number="$(tr -cd '0-9' < pr/NR)"
+          test -n "$number"
+          echo "number=$number" >> "$GITHUB_OUTPUT"
+
+      - uses: marocchino/sticky-pull-request-comment@v3.0.5
+        with:
+          number_force: ${{ steps.pr.outputs.number }}
+          header: foil
+          path: pr/report.md
