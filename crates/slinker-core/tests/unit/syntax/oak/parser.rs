@@ -732,7 +732,6 @@ fn only_a_base_call_that_leaves_the_function_ends_a_path() {
             .find(|call| call.callee == "x")
             .unwrap()
             .callee_kind
-            .clone()
     };
     for ends in [
         "if (flag) x <- identity else stop('no')",
