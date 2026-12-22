@@ -4,11 +4,13 @@ use std::collections::BTreeMap;
 
 #[test]
 fn undecoded_argument_names_block_instead_of_becoming_positional() {
-    let result = OakParser.parse_binding(
-        SourceId(0),
-        r#"f <- function() system.file("pack\xe9ge"='dep')"#,
-    );
-    assert!(result.unwrap_err().contains("argument name"));
+    for body in [
+        r#"system.file("pack\xe9ge"='dep')"#,
+        r#"attr(x, "whi\xe9ch"='class') <- 'dep'"#,
+    ] {
+        let result = OakParser.parse_binding(SourceId(0), &format!("f <- function(x) {body}"));
+        assert!(result.unwrap_err().contains("argument name"), "{body}");
+    }
 }
 
 #[test]
