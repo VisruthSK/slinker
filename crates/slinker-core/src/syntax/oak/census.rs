@@ -3,8 +3,8 @@ use crate::package::Atom;
 use crate::syntax::facts::StaticArg;
 use crate::syntax::source::TextRange;
 use air_r_syntax::{
-    AnyRArgumentName, AnyRExpression, AnyRParameterName, AnyRValue, RBinaryExpression, RCall,
-    RIdentifier, RIfStatement, RLanguage, RNamespaceExpression, RRoot, RStatementList,
+    AnyRArgumentName, AnyRExpression, AnyRParameterName, AnyRValue, RCall, RIdentifier,
+    RIfStatement, RLanguage, RNamespaceExpression, RRoot, RStatementList,
 };
 use biome_rowan::{AstNode, AstNodeList, AstSeparatedList};
 use oak_core::syntax_ext::AnyRStatementExt;
@@ -95,20 +95,6 @@ pub(super) fn if_regions(root: &RRoot, index: &SemanticIndex) -> Vec<IfRegion> {
             _ => None,
         })
         .collect()
-}
-
-pub(super) fn is_replacement_target(call: &RCall) -> bool {
-    call.syntax()
-        .parent()
-        .and_then(RBinaryExpression::cast)
-        .is_some_and(|binary| {
-            binary
-                .left()
-                .is_ok_and(|left| left.syntax() == call.syntax())
-                && binary
-                    .operator()
-                    .is_ok_and(|operator| matches!(operator.text_trimmed(), "<-" | "<<-"))
-        })
 }
 
 pub(super) fn node_range(node: &impl AstNode<Language = RLanguage>) -> TextRange {

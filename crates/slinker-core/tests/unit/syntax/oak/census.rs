@@ -69,17 +69,3 @@ fn regions_are_the_syntax_nodes_not_scanned_text() {
     assert_eq!(slice(branch.then_branch), "1");
     assert_eq!(branch.else_branch.map(slice), Some("2"));
 }
-
-#[test]
-fn replacement_targets_are_calls_on_the_left_of_an_assignment() {
-    let text = "names(x) <- v\ny <- names(x)\n";
-    let parsed = parse(text, RParserOptions::default());
-    let root = parsed.tree();
-    let index = build_index(&root, NoopImportsResolver);
-    let targets = function_calls(&root, &index)
-        .unwrap()
-        .iter()
-        .map(|call| is_replacement_target(&call.node))
-        .collect::<Vec<_>>();
-    assert_eq!(targets, [true, false]);
-}

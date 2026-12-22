@@ -18,8 +18,8 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 mod census;
 use census::{
-    FunctionCall, IfRegion, expressions, function_calls, if_regions, is_replacement_target,
-    node_name, node_range, parameter_name, statement_expressions, static_arg_of,
+    FunctionCall, IfRegion, expressions, function_calls, if_regions, node_name, node_range,
+    parameter_name, statement_expressions, static_arg_of,
 };
 mod context;
 mod declarations;
@@ -339,9 +339,8 @@ fn translate_index(
         root,
         index,
         declarations: &declarations,
-        function_calls: &function_calls,
     };
-    let mut package_refs = namespace_access_facts(translation, &mut live_calls)?;
+    let mut package_refs = namespace_access_facts(translation, &mut live_calls);
     syntax_call_facts(translation, context, &mut references, &mut live_calls);
 
     deduplicate_calls(&mut live_calls);
@@ -529,13 +528,8 @@ fn name_references(
                 CalleeKind::DefinitelyExternal => NameRefKind::External,
                 CalleeKind::ConditionalFallthrough => NameRefKind::ConditionalFallthrough,
             };
-            let replaced = call.is_some_and(|call| is_replacement_target(call));
             Some(NameRef {
-                name: if replaced {
-                    BindingName::from(format!("{}<-", live_use.name))
-                } else {
-                    BindingName::from(live_use.name.as_str())
-                },
+                name: BindingName::from(live_use.name.as_str()),
                 kind,
                 phase: live_use.phase,
                 guards: Vec::new(),
@@ -584,7 +578,6 @@ struct Translation<'a> {
     root: &'a RRoot,
     index: &'a SemanticIndex,
     declarations: &'a Declarations,
-    function_calls: &'a [FunctionCall],
 }
 
 fn syntax_call_facts(
@@ -596,6 +589,7 @@ fn syntax_call_facts(
     let Translation {
         source,
         root,
+        values,
         index,
         declarations,
         ..
@@ -619,6 +613,7 @@ fn syntax_call_facts(
             CalleeKind::DefinitelyLexical => None,
             CalleeKind::ConditionalFallthrough => Some(NameRefKind::ConditionalFallthrough),
             CalleeKind::DefinitelyExternal => (callee.starts_with('%')
+                || matches!(node, AnyRExpression::RCall(_))
                 || !context.resolves_to_base(callee))
             .then_some(NameRefKind::External),
         };
@@ -648,6 +643,12 @@ fn syntax_call_facts(
                         }
                     })
                     .into()
+            }
+            AnyRExpression::RCall(target) => {
+                match call_arguments(source, values, index, call.scope, target) {
+                    Some(arguments) => arguments,
+                    None => continue,
+                }
             }
             _ => Box::default(),
         };
