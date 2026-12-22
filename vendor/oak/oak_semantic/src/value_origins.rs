@@ -1,7 +1,7 @@
 //! Traces a value back through names, assignments and parentheses to the
 //! expressions that could have produced it.
 
-use std::collections::HashMap;
+use std::cell::OnceCell;
 use std::collections::HashSet;
 
 use aether_syntax::AnyRExpression;
@@ -10,6 +10,7 @@ use aether_syntax::RRoot;
 use aether_syntax::RSyntaxKind;
 use biome_rowan::AstNode;
 use biome_rowan::TextRange;
+use rustc_hash::FxHashMap;
 
 use crate::semantic_index::DefinitionKind;
 use crate::semantic_index::SemanticIndex;
@@ -38,21 +39,32 @@ impl Default for Origins {
 pub struct ValueOrigins<'a> {
     root: &'a RRoot,
     index: &'a SemanticIndex,
-    uses: HashMap<TextRange, (ScopeId, UseId)>,
+    uses: OnceCell<FxHashMap<TextRange, (ScopeId, UseId)>>,
 }
 
 impl<'a> ValueOrigins<'a> {
     pub fn new(root: &'a RRoot, index: &'a SemanticIndex) -> Self {
-        let uses = index
-            .scope_ids()
-            .flat_map(|scope| {
-                index
-                    .uses(scope)
-                    .iter()
-                    .map(move |(use_id, use_site)| (use_site.range(), (scope, use_id)))
-            })
-            .collect();
-        Self { root, index, uses }
+        Self {
+            root,
+            index,
+            uses: OnceCell::new(),
+        }
+    }
+
+    fn use_at(&self, range: TextRange) -> Option<(ScopeId, UseId)> {
+        let uses = self.uses.get_or_init(|| {
+            let index = self.index;
+            index
+                .scope_ids()
+                .flat_map(|scope| {
+                    index
+                        .uses(scope)
+                        .iter()
+                        .map(move |(use_id, use_site)| (use_site.range(), (scope, use_id)))
+                })
+                .collect()
+        });
+        uses.get(&range).copied()
     }
 
     /// Where the value of `expression` may come from.
@@ -83,7 +95,7 @@ impl<'a> ValueOrigins<'a> {
             return;
         };
         let range = identifier.syntax().text_trimmed_range();
-        let Some(&(scope, use_id)) = self.uses.get(&range) else {
+        let Some((scope, use_id)) = self.use_at(range) else {
             origins.is_complete = false;
             return;
         };
