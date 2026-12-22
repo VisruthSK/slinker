@@ -247,7 +247,8 @@ impl<P: PackageProvider> AnalyzerState<P> {
         };
         self.reflection
             .lock()
-            .defer_loaded_query(super::reflection::LoadedQuery {
+            .loaded_queries
+            .push(super::reflection::LoadedQuery {
                 node: from,
                 owner: current,
                 name: name.into(),
@@ -260,7 +261,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
             self.diagnostic(observation.node, observation.package, Some(&observation.binding), RejectCode::UnsupportedRootTransformation,
                 "raw namespace registry observation cannot preserve private activation and registration", Some(observation.span));
         }
-        let queries = self.reflection.lock().take_loaded_queries();
+        let queries = std::mem::take(&mut self.reflection.lock().loaded_queries);
         for query in queries {
             let Some(package) = self.known_package(&query.name) else {
                 continue;
@@ -677,13 +678,16 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 | "system"
                 | "system2"
         ) {
-            self.reflection.lock().observe_process(ProcessObservation {
-                node: from,
-                package: current,
-                binding: binding.into(),
-                operation: call.callee.as_str().into(),
-                span: call.span.clone(),
-            });
+            self.reflection
+                .lock()
+                .process_observations
+                .push(ProcessObservation {
+                    node: from,
+                    package: current,
+                    binding: binding.into(),
+                    operation: call.callee.as_str().into(),
+                    span: call.span.clone(),
+                });
         }
         if let Some((formals, target)) = reflective_name_formals(&call.callee) {
             return self.reflective_lookup(site, parsed, call, formals, target);

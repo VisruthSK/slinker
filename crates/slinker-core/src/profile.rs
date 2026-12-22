@@ -1,19 +1,17 @@
 use std::cell::RefCell;
-use std::collections::HashSet;
 use std::fmt::Write as _;
-use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
-macro_rules! probes {
-    ($($variant:ident => $name:literal),+ $(,)?) => {
+macro_rules! named_variants {
+    ($type:ident: $($variant:ident => $name:literal),+ $(,)?) => {
         #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-        pub enum Probe {
+        pub enum $type {
             $($variant),+
         }
 
-        impl Probe {
+        impl $type {
             const ALL: &'static [Self] = &[$(Self::$variant),+];
 
             const fn name(self) -> &'static str {
@@ -25,31 +23,11 @@ macro_rules! probes {
     };
 }
 
-macro_rules! counters {
-    ($($variant:ident => $name:literal),+ $(,)?) => {
-        #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-        pub enum Counter {
-            $($variant),+
-        }
-
-        impl Counter {
-            const ALL: &'static [Self] = &[$(Self::$variant),+];
-
-            const fn name(self) -> &'static str {
-                match self {
-                    $(Self::$variant => $name),+
-                }
-            }
-        }
-    };
-}
-
-probes! {
+named_variants! {
+    Probe:
     Analysis => "analysis",
     ProcessNeed => "process_need",
-    ProcessParsed => "process_parsed",
     ResolveLexicalName => "resolve_lexical_name",
-    EvaluateInstalledFunction => "evaluate_installed_function",
     ParsedSource => "parsed_source",
     BindingImage => "binding_image",
     OakParseContext => "oak_parse_context",
@@ -81,16 +59,12 @@ probes! {
     ParseEffects => "parse.effects",
 }
 
-counters! {
-    LexicalMemoHits => "lexical_memo_hits",
-    LexicalMemoMisses => "lexical_memo_misses",
+named_variants! {
+    Counter:
     ParseMemoHits => "parse_memo_hits",
     ParseMemoMisses => "parse_memo_misses",
-    BindingImageHits => "binding_image_hits",
     BindingLoadProcess => "binding_load_process_binding",
-    BindingImageMisses => "binding_image_misses",
     NeedsStarted => "needs_started",
-    TransferExecutions => "transfer_executions",
     QueueDepthMax => "queue_depth_max",
     TaskSteals => "task_steals",
     WorkerBusyMicros => "worker_busy_micros",
@@ -102,9 +76,6 @@ counters! {
     FingerprintOperations => "fingerprint_operations",
     FingerprintFiles => "fingerprint_files",
     FingerprintBytes => "fingerprint_bytes",
-    QueriesRecomputed => "queries_recomputed",
-    QueriesPruned => "queries_pruned_unchanged",
-    QueriesReused => "queries_reused",
 }
 
 const PROBE_COUNT: usize = Probe::ALL.len();
@@ -116,7 +87,6 @@ struct Cell {
     exclusive_nanos: AtomicU64,
     exclusive_allocations: AtomicU64,
     exclusive_bytes: AtomicU64,
-    unique: Mutex<HashSet<u64>>,
 }
 
 struct Registry {
@@ -143,7 +113,6 @@ fn registry() -> Option<&'static Registry> {
                             exclusive_nanos: AtomicU64::new(0),
                             exclusive_allocations: AtomicU64::new(0),
                             exclusive_bytes: AtomicU64::new(0),
-                            unique: Mutex::new(HashSet::new()),
                         })
                         .collect(),
                     counters: (0..COUNTER_COUNT).map(|_| AtomicU64::new(0)).collect(),
@@ -220,20 +189,6 @@ pub fn span(probe: Probe) -> Span {
             heap::thread_bytes(),
         )),
     }
-}
-
-#[must_use]
-pub fn keyed_span(probe: Probe, key: &impl Hash) -> Span {
-    if let Some(registry) = registry() {
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        key.hash(&mut hasher);
-        registry.probes[probe as usize]
-            .unique
-            .lock()
-            .expect("profile unique set")
-            .insert(hasher.finish());
-    }
-    span(probe)
 }
 
 impl Drop for Span {
@@ -369,8 +324,8 @@ pub fn report() -> Option<String> {
     );
     let _ = writeln!(
         out,
-        "{:<30} {:>10} {:>10} {:>12} {:>12} {:>12} {:>12}",
-        "probe", "calls", "unique", "incl ms", "excl ms", "excl allocs", "excl MiB"
+        "{:<30} {:>10} {:>12} {:>12} {:>12} {:>12}",
+        "probe", "calls", "incl ms", "excl ms", "excl allocs", "excl MiB"
     );
     for probe in Probe::ALL {
         let cell = &registry.probes[*probe as usize];
@@ -378,18 +333,11 @@ pub fn report() -> Option<String> {
         if calls == 0 {
             continue;
         }
-        let unique = cell.unique.lock().expect("profile unique set").len();
-        let unique = if unique == 0 {
-            "-".to_owned()
-        } else {
-            unique.to_string()
-        };
         let _ = writeln!(
             out,
-            "{:<30} {:>10} {:>10} {:>12.1} {:>12.1} {:>12} {:>12.1}",
+            "{:<30} {:>10} {:>12.1} {:>12.1} {:>12} {:>12.1}",
             probe.name(),
             calls,
-            unique,
             millis(cell.inclusive_nanos.load(Ordering::Relaxed)),
             millis(cell.exclusive_nanos.load(Ordering::Relaxed)),
             cell.exclusive_allocations.load(Ordering::Relaxed),
@@ -596,10 +544,6 @@ pub mod heap {
             peak_mib: peak.saturating_sub(baseline) as f64 / 1_048_576.0,
             allocations: ALLOCATIONS.load(Ordering::Relaxed),
         }
-    }
-
-    pub fn live_mib() -> f64 {
-        LIVE.load(Ordering::Relaxed) as f64 / 1_048_576.0
     }
 
     pub fn summary() -> String {

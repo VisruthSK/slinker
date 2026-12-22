@@ -77,40 +77,26 @@ impl<K: Eq + Hash + Clone> Machine<K> {
 
     pub(super) fn begin(&self, key: &K) -> bool {
         let mut table = self.table();
-        match table.phases.get(key).copied() {
-            Some(Phase::Queued) => {
-                let me = std::thread::current().id();
-                table.phases.insert(key.clone(), Phase::Running(me));
-                table.staged.entry(me).or_default();
-                true
-            }
-            _ => false,
+        if table.phases.get(key) != Some(&Phase::Queued) {
+            return false;
         }
+        let me = std::thread::current().id();
+        table.phases.insert(key.clone(), Phase::Running(me));
+        table.staged.entry(me).or_default();
+        true
     }
 
     pub(super) fn claim(&self, key: &K) -> Claim {
+        let me = std::thread::current().id();
         let mut table = self.table();
         match table.phases.get(key).copied() {
-            None => {
-                table
-                    .phases
-                    .insert(key.clone(), Phase::Running(std::thread::current().id()));
-                table.pending += 1;
-                Claim::Mine
-            }
-            Some(Phase::Queued) => {
-                table
-                    .phases
-                    .insert(key.clone(), Phase::Running(std::thread::current().id()));
-                Claim::Mine
-            }
             Some(Phase::Done) => Claim::AlreadyDone,
-            Some(Phase::Running(owner)) => {
-                if owner == std::thread::current().id() {
-                    Claim::AlreadyDone
-                } else {
-                    Claim::Wait
-                }
+            Some(Phase::Running(owner)) if owner == me => Claim::AlreadyDone,
+            Some(Phase::Running(_)) => Claim::Wait,
+            unclaimed => {
+                table.phases.insert(key.clone(), Phase::Running(me));
+                table.pending += usize::from(unclaimed.is_none());
+                Claim::Mine
             }
         }
     }
@@ -125,26 +111,13 @@ impl<K: Eq + Hash + Clone> Machine<K> {
     pub(super) fn wait_done(&self, key: &K) {
         let me = std::thread::current().id();
         let mut table = self.table();
-        loop {
-            match table.phases.get(key).copied() {
-                Some(Phase::Done) | None => {
-                    table.waiting.remove(&me);
-                    return;
-                }
-                Some(Phase::Running(owner)) => {
-                    if Self::would_cycle(&table, me, owner) {
-                        table.waiting.remove(&me);
-                        return;
-                    }
-                }
-                Some(Phase::Queued) => {
-                    table.waiting.remove(&me);
-                    return;
-                }
-            }
+        while let Some(Phase::Running(owner)) = table.phases.get(key).copied()
+            && !Self::would_cycle(&table, me, owner)
+        {
             table.waiting.insert(me, key.clone());
             table = self.changed.wait(table).expect("scheduler wait");
         }
+        table.waiting.remove(&me);
     }
 
     fn would_cycle(table: &Table<K>, me: ThreadId, mut owner: ThreadId) -> bool {

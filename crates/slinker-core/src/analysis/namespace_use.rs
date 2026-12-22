@@ -146,11 +146,11 @@ impl<P: PackageProvider> AnalyzerState<P> {
                         && name != crate::ir::ROOT_RUNTIME_BINDING
                         && name != crate::ir::ROOT_ON_LOAD_BINDING
                     {
-                        self.reflection.lock().record_namespace_write(
+                        self.reflection.lock().written_callables.push((
                             package,
                             name.as_str().into(),
                             call.span.clone(),
-                        );
+                        ));
                         safe = true;
                     }
                 } else if let Some(target) = target {
@@ -244,7 +244,8 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     "namespace or frame mutation has no established stable callee and binding target", Some(call.span.clone()));
             }
         }
-        for (package, binding, span) in self.reflection.lock().take_namespace_writes() {
+        let written_callables = std::mem::take(&mut self.reflection.lock().written_callables);
+        for (package, binding, span) in written_callables {
             if self.s3.lock().requires_stability(&super::s3::CallableId {
                 package,
                 binding: binding.clone(),
@@ -328,7 +329,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
     }
 
     pub(super) fn settle_namespace_uses(&self) -> Result<bool> {
-        let observations = self.reflection.lock().take_namespace_uses();
+        let observations = std::mem::take(&mut self.reflection.lock().namespace_uses);
         let mut added = false;
         for observation in &observations {
             let usage = &observation.usage;
@@ -454,11 +455,11 @@ impl<P: PackageProvider> AnalyzerState<P> {
                         problem =
                             Some("namespace mutation has no established binding target".into());
                     } else if let Some(name) = name {
-                        self.reflection.lock().record_namespace_write(
+                        self.reflection.lock().written_callables.push((
                             package,
                             name.into(),
                             usage.span.clone(),
-                        );
+                        ));
                     }
                 }
                 (NamespaceTarget::Package(package), _)

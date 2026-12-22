@@ -75,26 +75,28 @@ fn info(location: &CacheLocation, json: bool, listing: Option<bool>) -> Result<(
     Ok(())
 }
 
+fn cache_header(report: &CacheReport) -> String {
+    match &report.location {
+        Some(location) => format!("cache: {}\n", location.display()),
+        None => "cache: disabled\n".to_owned(),
+    }
+}
+
+fn schema_state(schema: &SchemaCacheReport) -> &'static str {
+    if schema.current {
+        "current"
+    } else {
+        "obsolete"
+    }
+}
+
 fn summarize(report: &CacheReport) -> String {
     use std::fmt::Write;
-    let mut out = String::new();
-    match &report.location {
-        Some(location) => {
-            let _ = writeln!(out, "cache: {}", location.display());
-        }
-        None => out.push_str(
-            "cache: disabled
-",
-        ),
-    }
+    let mut out = cache_header(report);
     let total: u64 = report.schemas.iter().map(|schema| schema.bytes).sum();
     let _ = writeln!(out, "size:  {}", size(total));
     for schema in &report.schemas {
-        let state = if schema.current {
-            "current"
-        } else {
-            "obsolete"
-        };
+        let state = schema_state(schema);
         let _ = writeln!(
             out,
             "  {} ({state}): {}, {} entries, {} packages",
@@ -167,13 +169,7 @@ fn shortened(text: &str, full: bool) -> &str {
 
 fn render(report: &CacheReport, full: bool) -> String {
     use std::fmt::Write;
-    let mut out = String::new();
-    match &report.location {
-        Some(location) => {
-            let _ = writeln!(out, "cache: {}", location.display());
-        }
-        None => out.push_str("cache: disabled\n"),
-    }
+    let mut out = cache_header(report);
     if report.schemas.is_empty() {
         out.push_str("empty\n");
         return out;
@@ -187,11 +183,7 @@ fn render(report: &CacheReport, full: bool) -> String {
 
 fn render_schema(out: &mut String, schema: &SchemaCacheReport, full: bool) {
     use std::fmt::Write;
-    let state = if schema.current {
-        "current"
-    } else {
-        "obsolete"
-    };
+    let state = schema_state(schema);
     let _ = writeln!(
         out,
         "{} ({state}): {} in {} database file(s), {} entries",
