@@ -1,7 +1,7 @@
 use super::{
     Declarations, IfRegion, OakParseContext, Translation, ast_span, call_arguments, call_spanning,
-    is_base_call, node_name, node_range, phase_for_scope, sole_positional_argument, static_arg_of,
-    text_offset,
+    is_base_call, lexical_scope, node_name, node_range, phase_for_scope, sole_positional_argument,
+    static_arg_of, text_offset,
 };
 use crate::package::Atom;
 use crate::syntax::facts::{
@@ -114,7 +114,6 @@ pub(super) fn namespace_access_facts(
     let Translation {
         source,
         index,
-        scopes,
         declarations,
         function_calls,
         root,
@@ -164,9 +163,7 @@ pub(super) fn namespace_access_facts(
         if let Some(call) = calls.get(&(start, access_end)) {
             let raw = &call.node;
             let scope = call.scope;
-            let Some((lexical_scope, arguments)) =
-                call_arguments(source, values, index, scopes, raw)
-            else {
+            let Some(arguments) = call_arguments(source, values, index, scope, raw) else {
                 continue;
             };
             live_calls.push(CallSite {
@@ -178,7 +175,7 @@ pub(super) fn namespace_access_facts(
                     crate::syntax::QualifiedCall::Exported(Atom::from(package.as_str()))
                 }),
                 arguments,
-                scope: lexical_scope,
+                scope: lexical_scope(scope),
                 phase: phase_for_scope(index, scope),
                 guards: Vec::new(),
                 span: Span::new(*source, node_range(raw).start, node_range(raw).end),

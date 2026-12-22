@@ -23,6 +23,13 @@ use crate::use_def_map::UseDefMap;
 // File-local scope identifier
 define_index!(ScopeId);
 
+/// The scope's position in [`SemanticIndex::scope_ids`].
+impl From<ScopeId> for u32 {
+    fn from(scope: ScopeId) -> Self {
+        scope.0
+    }
+}
+
 // Scope-local symbol identifier
 define_index!(SymbolId);
 

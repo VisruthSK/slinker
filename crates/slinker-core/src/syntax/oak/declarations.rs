@@ -1,6 +1,6 @@
 use super::census::{FunctionCall, argument_name, identifier_name, node_name, static_arg_of};
 use super::context::OakParseContext;
-use super::{LexicalScopes, ast_span, callee_kind, callee_name, text_offset};
+use super::{ast_span, callee_kind, callee_name, lexical_binding, lexical_scope, text_offset};
 use crate::package::{BindingName, PackageName};
 use crate::syntax::facts::{
     BindingDeclaration, CalleeKind, DeclaredCallable, DeclaredDomain, LexicalScopeId,
@@ -29,7 +29,6 @@ pub(super) fn collect_declarations(
     calls: &[FunctionCall],
     context: &OakParseContext,
     index: &SemanticIndex,
-    scopes: &LexicalScopes,
 ) -> Declarations {
     let mut collected = Declarations {
         declarations: Vec::new(),
@@ -39,7 +38,7 @@ pub(super) fn collect_declarations(
     for function_call in calls {
         let call = &function_call.node;
         let scope = function_call.scope;
-        let lexical = scopes.ids[&scope];
+        let lexical = lexical_scope(scope);
         let Ok(function) = call.function() else {
             continue;
         };
@@ -85,14 +84,7 @@ pub(super) fn collect_declarations(
             if identifier_callee(&language).is_none_or(|callee| callee.as_str() != "slinker") {
                 continue;
             }
-            collect_slinker_declaration(
-                source,
-                index,
-                scopes,
-                (scope, lexical),
-                &language,
-                &mut collected,
-            );
+            collect_slinker_declaration(source, index, (scope, lexical), &language, &mut collected);
         }
     }
     collected
@@ -101,7 +93,6 @@ pub(super) fn collect_declarations(
 pub(super) fn collect_slinker_declaration(
     source: &SourceId,
     index: &SemanticIndex,
-    scopes: &LexicalScopes,
     (scope, lexical): (ScopeId, LexicalScopeId),
     language: &RCall,
     collected: &mut Declarations,
@@ -117,7 +108,7 @@ pub(super) fn collect_slinker_declaration(
             .and_then(|name| argument_name(&name));
         let domain = argument.value().and_then(|value| declared_domain(&value));
         let issue = match (name, domain) {
-            (Some(name), Some(domain)) => match scopes.binding(index, &name, scope) {
+            (Some(name), Some(domain)) => match lexical_binding(index, &name, scope) {
                 Some(binding)
                     if collected.declarations.iter().any(|declaration| {
                         declaration.binding == binding

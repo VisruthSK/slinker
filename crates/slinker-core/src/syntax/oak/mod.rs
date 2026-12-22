@@ -241,59 +241,26 @@ fn callee_name<'a>(index: &'a SemanticIndex, call: &FunctionCall) -> Option<&'a 
     )
 }
 
-struct LexicalScopes {
-    ids: HashMap<ScopeId, LexicalScopeId>,
-    parents: Vec<Option<LexicalScopeId>>,
+fn lexical_scope(scope: ScopeId) -> LexicalScopeId {
+    LexicalScopeId(scope.into())
 }
 
-impl LexicalScopes {
-    fn new(index: &SemanticIndex) -> Self {
-        let ids = index
-            .scope_ids()
-            .enumerate()
-            .map(|(position, scope)| {
-                let position =
-                    u32::try_from(position).expect("Air scopes are bounded by its u32 text size");
-                (scope, LexicalScopeId(position))
-            })
-            .collect::<HashMap<_, _>>();
-        let parents = index
-            .scope_ids()
-            .map(|scope| index.scope(scope).parent().map(|parent| ids[&parent]))
-            .collect();
-        Self { ids, parents }
-    }
+fn lexical_binding(index: &SemanticIndex, name: &str, scope: ScopeId) -> Option<LexicalBindingId> {
+    let (owner, _, _) = index.resolve(name, scope)?;
+    Some(LexicalBindingId {
+        defining_scope: lexical_scope(owner),
+        name: Atom::from(name),
+    })
+}
 
-    fn at(&self, index: &SemanticIndex, offset: usize) -> (ScopeId, LexicalScopeId) {
-        let offset = u32::try_from(offset).expect("offsets lie within text Air accepted");
-        let (scope, _) = index.scope_at(offset.into());
-        (scope, self.ids[&scope])
-    }
-
-    fn binding(
-        &self,
-        index: &SemanticIndex,
-        name: &str,
-        scope: ScopeId,
-    ) -> Option<LexicalBindingId> {
-        index
-            .resolve(name, scope)
-            .map(|(owner, _, _)| LexicalBindingId {
-                defining_scope: self.ids[&owner],
-                name: Atom::from(name),
-            })
-    }
-
-    fn argument_binding(
-        &self,
-        index: &SemanticIndex,
-        scope: ScopeId,
-        value: Option<&StaticArg>,
-    ) -> Option<LexicalBindingId> {
-        match value {
-            Some(StaticArg::Symbol(name)) => self.binding(index, name, scope),
-            Some(StaticArg::String(_) | StaticArg::Logical(_)) | None => None,
-        }
+fn argument_binding(
+    index: &SemanticIndex,
+    scope: ScopeId,
+    value: Option<&StaticArg>,
+) -> Option<LexicalBindingId> {
+    match value? {
+        StaticArg::Symbol(name) => lexical_binding(index, name, scope),
+        StaticArg::String(_) | StaticArg::Logical(_) => None,
     }
 }
 
@@ -335,7 +302,6 @@ fn translate_index(
     root: &RRoot,
     index: &SemanticIndex,
 ) -> Result<ParsedRFile, String> {
-    let scopes = LexicalScopes::new(index);
     let (expressions, function_calls, if_regions) = profile::scoped(Probe::ParseRegions, || {
         Ok::<_, String>((
             expressions(root)?,
@@ -344,7 +310,7 @@ fn translate_index(
         ))
     })?;
     let declarations = profile::scoped(Probe::ParseDeclarations, || {
-        collect_declarations(&source, &function_calls, context, index, &scopes)
+        collect_declarations(&source, &function_calls, context, index)
     });
     let live_uses = collect_live_uses(index, context, &declarations);
     let values = ValueOrigins::new(root, index);
@@ -366,13 +332,12 @@ fn translate_index(
         )
     });
     let calls_span = profile::span(Probe::ParseCalls);
-    let mut live_calls = lexical_calls(&source, &values, index, &scopes, &calls_by_use, &live_uses);
+    let mut live_calls = lexical_calls(&source, &values, index, &calls_by_use, &live_uses);
     let translation = Translation {
         source: &source,
         values: &values,
         root,
         index,
-        scopes: &scopes,
         declarations: &declarations,
         function_calls: &function_calls,
     };
@@ -457,7 +422,10 @@ fn translate_index(
             namespace_uses,
         }],
         issues,
-        scope_parents: exact(scopes.parents),
+        scope_parents: index
+            .scope_ids()
+            .map(|scope| index.scope(scope).parent().map(lexical_scope))
+            .collect(),
         declarations: exact(declarations.declarations),
     })
 }
@@ -581,7 +549,6 @@ fn lexical_calls(
     source: &SourceId,
     values: &ValueOrigins<'_>,
     index: &SemanticIndex,
-    scopes: &LexicalScopes,
     calls_by_use: &CallsByUse<'_>,
     live_uses: &[LiveUse],
 ) -> Vec<CallSite> {
@@ -591,7 +558,7 @@ fn lexical_calls(
         let Some(&raw) = calls_by_use.get(&(live_use.scope, live_use.use_id)) else {
             continue;
         };
-        let Some((scope, arguments)) = call_arguments(source, values, index, scopes, raw) else {
+        let Some(arguments) = call_arguments(source, values, index, live_use.scope, raw) else {
             continue;
         };
         live_calls.push(CallSite {
@@ -599,7 +566,7 @@ fn lexical_calls(
             callee_kind: live_use.callee_kind,
             qualification: None,
             arguments,
-            scope,
+            scope: lexical_scope(live_use.scope),
             phase: live_use.phase,
             guards: Vec::new(),
             span: Span::new(*source, node_range(raw).start, node_range(raw).end),
@@ -616,7 +583,6 @@ struct Translation<'a> {
     values: &'a ValueOrigins<'a>,
     root: &'a RRoot,
     index: &'a SemanticIndex,
-    scopes: &'a LexicalScopes,
     declarations: &'a Declarations,
     function_calls: &'a [FunctionCall],
 }
@@ -631,7 +597,6 @@ fn syntax_call_facts(
         source,
         root,
         index,
-        scopes,
         declarations,
         ..
     } = translation;
@@ -675,7 +640,7 @@ fn syntax_call_facts(
                     .map(|operand| {
                         let value = static_arg_of(&operand);
                         CallArgument {
-                            binding: scopes.argument_binding(index, call.scope, value.as_ref()),
+                            binding: argument_binding(index, call.scope, value.as_ref()),
                             value,
                             name: None,
                             span: Some(ast_span(source, &operand)),
@@ -691,7 +656,7 @@ fn syntax_call_facts(
             callee_kind,
             qualification: None,
             arguments,
-            scope: scopes.ids[&call.scope],
+            scope: lexical_scope(call.scope),
             phase,
             guards: Vec::new(),
             span,
@@ -1020,10 +985,9 @@ fn call_arguments(
     source: &SourceId,
     values: &ValueOrigins<'_>,
     index: &SemanticIndex,
-    scopes: &LexicalScopes,
+    scope: ScopeId,
     call: &RCall,
-) -> Option<(LexicalScopeId, Box<[CallArgument]>)> {
-    let (scope, lexical) = scopes.at(index, node_range(call).start);
+) -> Option<Box<[CallArgument]>> {
     let mut arguments = call
         .arguments()
         .ok()?
@@ -1034,7 +998,7 @@ fn call_arguments(
             let value = argument.value();
             let static_value = value.as_ref().and_then(static_arg_of);
             Some(CallArgument {
-                binding: scopes.argument_binding(index, scope, static_value.as_ref()),
+                binding: argument_binding(index, scope, static_value.as_ref()),
                 value: static_value,
                 name: argument
                     .name_clause()
@@ -1055,7 +1019,7 @@ fn call_arguments(
     {
         arguments.pop();
     }
-    Some((lexical, arguments.into()))
+    Some(arguments.into())
 }
 
 fn only_closures(origins: &Origins) -> bool {
