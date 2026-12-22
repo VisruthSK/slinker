@@ -109,9 +109,10 @@ Every run parses every retained function again, even when nothing changed. On a 
 that is about 2.5 s of CPU over four threads, and loading saved results takes about 0.37 s. Save each
 `ParsedRFile` in the analysis cache and load it instead.
 
-Where it goes: `parsed_source` in `analysis/process.rs` is the only caller of
-`OakParser::parse_binding_with_context`. `ParsedRFile` and its parts are in `syntax/facts.rs`, rows
-in `cache.rs`, and typed reads and writes in `package/store.rs`.
+Where it goes: `parsed_source` in `analysis/process.rs` parses every retained function. `ParsedRFile`
+and its parts are in `syntax/facts.rs`, rows in `cache.rs`, and typed reads and writes in
+`package/store.rs`. `analysis/calls.rs` also parses External functions, once each and without a
+context; it was not measured, so leave it alone at first.
 
 1. **Store positions without their source.** Every `Span` in `ParsedRFile` repeats a `SourceId`, which
    is only valid for one run. A parsed file has one source, so keep that source once and use `TextRange`
