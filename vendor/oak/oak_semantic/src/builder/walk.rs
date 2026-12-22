@@ -77,7 +77,7 @@ impl<R: ImportsResolver> SemanticIndexBuilder<R> {
 
     fn walk_expression(&mut self, expr: &AnyRExpression) {
         if !matches!(expr, AnyRExpression::RBinaryExpression(bin) if is_assignment(bin)) {
-            self.record_syntax_call(expr);
+            self.record_call(expr);
         }
         match expr {
             AnyRExpression::RIdentifier(ident) => {
@@ -147,10 +147,10 @@ impl<R: ImportsResolver> SemanticIndexBuilder<R> {
             // clauses contain `RIdentifier` nodes that should not be recorded
             // as uses.
             AnyRExpression::RCall(call) => {
-                // Record the callee as a use (a no-op for `pkg::fn`) before
-                // handling NSE.
-                if let Ok(func) = call.function() {
-                    self.walk_expression(&func);
+                // `record_call()` already used a callee given by name.
+                match call.function() {
+                    Ok(AnyRExpression::RIdentifier(_)) | Err(_) => {},
+                    Ok(func) => self.walk_expression(&func),
                 }
 
                 if let Some(effects) = self.argument_effects(call) {

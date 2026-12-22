@@ -1,4 +1,4 @@
-use super::census::{Census, node_range};
+use super::census::{IfRegion, node_range};
 use super::context::OakParseContext;
 use super::proofs::is_base_call;
 use super::{CallSite, static_first_string};
@@ -63,11 +63,11 @@ pub(super) fn apply_guard_regions_to_effects(
 pub(super) fn if_guard_regions(
     context: &OakParseContext,
     index: &SemanticIndex,
-    census: &Census,
+    regions: &[IfRegion],
     calls: &[CallSite],
 ) -> Vec<(TextRange, PackageGuard)> {
     let mut guards = Vec::new();
-    for region in &census.ifs {
+    for region in regions {
         let (scope, _) = index.scope_at(region.condition.syntax().text_trimmed_range().start());
         if !context.resolves_to_base("if") || index.resolve("if", scope).is_some() {
             continue;

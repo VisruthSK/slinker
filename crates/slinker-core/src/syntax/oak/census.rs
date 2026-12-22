@@ -4,20 +4,11 @@ use crate::syntax::facts::StaticArg;
 use crate::syntax::source::TextRange;
 use air_r_syntax::{
     AnyRArgumentName, AnyRExpression, AnyRParameterName, AnyRValue, RBinaryExpression, RCall,
-    RIdentifier, RIfStatement, RLanguage, RNamespaceExpression, RRoot, RStatementList, RSyntaxKind,
+    RIdentifier, RIfStatement, RLanguage, RRoot, RStatementList, RSyntaxKind,
 };
 use biome_rowan::{AstNode, AstNodeList, AstSeparatedList};
 use oak_core::syntax_ext::{AnyRStatementExt, RIdentifierExt};
-use oak_semantic::semantic_index::DefinitionKind;
-use std::collections::HashMap;
-
-pub(super) struct Census {
-    pub(super) calls: Vec<RCall>,
-    pub(super) expressions: Vec<AnyRExpression>,
-    pub(super) namespaces: HashMap<usize, RNamespaceExpression>,
-    by_callee: HashMap<(usize, usize), usize>,
-    pub(super) ifs: Vec<IfRegion>,
-}
+use oak_semantic::semantic_index::{CallKind, DefinitionKind, ScopeId, SemanticIndex, UseId};
 
 #[derive(Debug, Clone)]
 pub(super) struct IfRegion {
@@ -26,53 +17,42 @@ pub(super) struct IfRegion {
     pub(super) else_branch: Option<TextRange>,
 }
 
-impl Census {
-    pub(super) fn of(root: &RRoot) -> Result<Self, String> {
-        let mut census = Self {
-            calls: Vec::new(),
-            expressions: Vec::new(),
-            namespaces: HashMap::new(),
-            by_callee: HashMap::new(),
-            ifs: Vec::new(),
-        };
-        for node in root.syntax().descendants() {
-            if let Some(expression) = AnyRExpression::cast(node.clone()) {
-                census.expressions.push(expression);
-            }
-            match node.kind() {
-                RSyntaxKind::R_IDENTIFIER => {
-                    if RIdentifier::cast(node).is_some_and(|name| identifier_name(&name).is_none())
-                    {
-                        return Err(
-                            "escaped identifiers have no established Oak binding identity".into(),
-                        );
-                    }
-                }
-                RSyntaxKind::R_NAMESPACE_EXPRESSION => {
-                    if let Some(namespace) = RNamespaceExpression::cast(node) {
-                        census
-                            .namespaces
-                            .insert(node_range(&namespace).start, namespace);
-                    }
-                }
-                RSyntaxKind::R_CALL => {
-                    if let Some(call) = RCall::cast(node) {
-                        census.add_call(call)?;
-                    }
-                }
-                RSyntaxKind::R_IF_STATEMENT => {
-                    census.ifs.extend(
-                        RIfStatement::cast(node).and_then(|statement| if_region(&statement)),
-                    );
-                }
-                _ => {}
-            }
-        }
-        Ok(census)
+pub(super) fn expressions(root: &RRoot) -> Result<Vec<AnyRExpression>, String> {
+    let expressions = root
+        .syntax()
+        .descendants()
+        .filter_map(AnyRExpression::cast)
+        .collect::<Vec<_>>();
+    if root
+        .syntax()
+        .descendants()
+        .filter_map(RIdentifier::cast)
+        .any(|name| identifier_name(&name).is_none())
+    {
+        return Err("escaped identifiers have no established Oak binding identity".into());
     }
+    Ok(expressions)
+}
 
-    fn add_call(&mut self, call: RCall) -> Result<(), String> {
-        let arguments = call.arguments().map_err(|error| error.to_string())?;
+pub(super) struct FunctionCall {
+    pub(super) scope: ScopeId,
+    pub(super) use_id: Option<UseId>,
+    pub(super) node: RCall,
+}
+
+pub(super) fn function_calls(
+    root: &RRoot,
+    index: &SemanticIndex,
+) -> Result<Vec<FunctionCall>, String> {
+    let mut calls = Vec::new();
+    for call in index.calls() {
+        let AnyRExpression::RCall(node) = call.node.to_node(root.syntax()) else {
+            continue;
+        };
+        if call.kind != CallKind::Function {
+            continue;
+        }
+        let arguments = node.arguments().map_err(|error| error.to_string())?;
         for argument in arguments.items().iter() {
             let argument = argument.map_err(|error| error.to_string())?;
             if let Some(clause) = argument.name_clause() {
@@ -82,47 +62,39 @@ impl Census {
                 }
             }
         }
-        if let Ok(function) = call.function() {
-            let range = node_range(&function);
-            self.by_callee
-                .entry((range.start, range.end))
-                .or_insert(self.calls.len());
-        }
-        self.calls.push(call);
-        Ok(())
+        calls.push(FunctionCall {
+            scope: call.scope,
+            use_id: call.use_id,
+            node,
+        });
     }
+    Ok(calls)
+}
 
-    pub(super) fn call_of(&self, callee_start: usize, callee_end: usize) -> Option<&RCall> {
-        let call = self
-            .calls
-            .get(*self.by_callee.get(&(callee_start, callee_end))?)?;
-        Some(call)
-    }
+pub(super) fn if_regions(root: &RRoot, index: &SemanticIndex) -> Vec<IfRegion> {
+    index
+        .calls()
+        .iter()
+        .filter(|call| call.kind == CallKind::Control)
+        .filter_map(|call| match call.node.to_node(root.syntax()) {
+            AnyRExpression::RIfStatement(statement) => if_region(&statement),
+            _ => None,
+        })
+        .collect()
+}
 
-    pub(super) fn is_callee(&self, start: usize, end: usize) -> bool {
-        self.by_callee.contains_key(&(start, end))
-    }
-
-    pub(super) fn is_replacement_target(&self, callee_start: usize, callee_end: usize) -> bool {
-        let Some(call) = self
-            .by_callee
-            .get(&(callee_start, callee_end))
-            .and_then(|index| self.calls.get(*index))
-        else {
-            return false;
-        };
-        call.syntax()
-            .parent()
-            .and_then(RBinaryExpression::cast)
-            .is_some_and(|binary| {
-                binary
-                    .left()
-                    .is_ok_and(|left| left.syntax() == call.syntax())
-                    && binary
-                        .operator()
-                        .is_ok_and(|operator| matches!(operator.text_trimmed(), "<-" | "<<-"))
-            })
-    }
+pub(super) fn is_replacement_target(call: &RCall) -> bool {
+    call.syntax()
+        .parent()
+        .and_then(RBinaryExpression::cast)
+        .is_some_and(|binary| {
+            binary
+                .left()
+                .is_ok_and(|left| left.syntax() == call.syntax())
+                && binary
+                    .operator()
+                    .is_ok_and(|operator| matches!(operator.text_trimmed(), "<-" | "<<-"))
+        })
 }
 
 pub(super) struct Assignment {

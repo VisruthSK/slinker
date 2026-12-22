@@ -11,14 +11,14 @@ use air_r_syntax::{AnyRExpression, RCall, RRoot};
 use biome_rowan::{AstNode, AstSeparatedList};
 use oak_semantic::build_index;
 use oak_semantic::semantic_index::{
-    DefinitionKind, ScopeId, ScopeKind, SemanticDiagnostic, SemanticIndex, SyntaxCall,
-    SyntaxCallKind, UseId,
+    CallKind, DefinitionKind, ScopeId, ScopeKind, SemanticDiagnostic, SemanticIndex, UseId,
 };
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 mod census;
 use census::{
-    Census, IfRegion, assignment_of, node_name, node_range, parameter_name, statement_expressions,
+    FunctionCall, IfRegion, assignment_of, expressions, function_calls, if_regions,
+    is_replacement_target, node_name, node_range, parameter_name, statement_expressions,
     static_arg_of,
 };
 mod context;
@@ -101,16 +101,20 @@ impl OakParser {
     }
 }
 
-fn data_mask_ranges(context: &OakParseContext, census: &Census) -> Vec<std::ops::Range<usize>> {
-    census
-        .calls
+fn data_mask_ranges(
+    context: &OakParseContext,
+    index: &SemanticIndex,
+    calls: &[FunctionCall],
+) -> Vec<std::ops::Range<usize>> {
+    calls
         .iter()
         .filter(|call| {
-            base_callee(call, context).is_some_and(|callee| {
-                matches!(callee.as_str(), "with" | "within" | "subset" | "transform")
+            callee_name(index, call).is_some_and(|callee| {
+                matches!(callee, "with" | "within" | "subset" | "transform")
+                    && context.resolves_to_base(callee)
             })
         })
-        .filter_map(|call| call.arguments().ok())
+        .filter_map(|call| call.node.arguments().ok())
         .flat_map(|arguments| {
             arguments
                 .items()
@@ -228,15 +232,13 @@ fn is_dots_element(name: &str) -> bool {
         .is_some_and(|index| !index.is_empty() && index.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
-fn identifier_callee(call: &RCall) -> Option<String> {
-    let AnyRExpression::RIdentifier(identifier) = call.function().ok()? else {
-        return None;
-    };
-    census::identifier_name(&identifier)
-}
-
-fn base_callee(call: &RCall, context: &OakParseContext) -> Option<String> {
-    identifier_callee(call).filter(|callee| context.resolves_to_base(callee.as_str()))
+fn callee_name<'a>(index: &'a SemanticIndex, call: &FunctionCall) -> Option<&'a str> {
+    let symbols = index.symbols(call.scope);
+    Some(
+        symbols
+            .symbol(index.uses(call.scope)[call.use_id?].symbol())
+            .name(),
+    )
 }
 
 struct LexicalScopes {
@@ -348,26 +350,43 @@ fn translate_index(
     index: &SemanticIndex,
 ) -> Result<ParsedRFile, String> {
     let scopes = LexicalScopes::new(index);
-    let census = profile::scoped(Probe::ParseRegions, || Census::of(root))?;
+    let (expressions, function_calls, if_regions) = profile::scoped(Probe::ParseRegions, || {
+        Ok::<_, String>((
+            expressions(root)?,
+            function_calls(root, index)?,
+            if_regions(root, index),
+        ))
+    })?;
     let declarations = profile::scoped(Probe::ParseDeclarations, || {
-        collect_declarations(&source, &census, context, index, &scopes)
+        collect_declarations(&source, &function_calls, context, index, &scopes)
     });
     let live_uses = collect_live_uses(index, context, &declarations);
 
-    let if_regions = &census.ifs;
+    let calls_by_use = function_calls
+        .iter()
+        .filter_map(|call| Some(((call.scope, call.use_id?), &call.node)))
+        .collect::<CallsByUse<'_>>();
 
     let mut references = profile::scoped(Probe::ParseReferences, || {
-        name_references(&source, context, root, index, &census, &live_uses)
+        name_references(
+            &source,
+            context,
+            root,
+            index,
+            &function_calls,
+            &calls_by_use,
+            &live_uses,
+        )
     });
     let calls_span = profile::span(Probe::ParseCalls);
-    let mut live_calls = lexical_calls(&source, root, index, &scopes, &census, &live_uses);
+    let mut live_calls = lexical_calls(&source, root, index, &scopes, &calls_by_use, &live_uses);
     let translation = Translation {
         source: &source,
         root,
         index,
         scopes: &scopes,
         declarations: &declarations,
-        census: &census,
+        function_calls: &function_calls,
     };
     let mut package_refs = namespace_access_facts(translation, &live_uses, &mut live_calls)?;
     syntax_call_facts(translation, context, &mut references, &mut live_calls);
@@ -376,7 +395,7 @@ fn translate_index(
     drop(calls_span);
 
     let guards_span = profile::span(Probe::ParseGuards);
-    let mut guard_regions = if_guard_regions(context, index, &census, &live_calls);
+    let mut guard_regions = if_guard_regions(context, index, &if_regions, &live_calls);
     apply_guard_regions_to_references(&guard_regions, &mut references);
     apply_guard_regions_to_package_refs(&guard_regions, &mut package_refs);
     apply_guard_regions_to_calls(&guard_regions, &mut live_calls);
@@ -396,11 +415,11 @@ fn translate_index(
         index,
         &scopes,
         &namespace_aliases,
-        if_regions,
+        &if_regions,
     );
     let namespace_uses = collect_namespace_uses(
         source,
-        &census,
+        &expressions,
         index,
         &scopes,
         &live_calls,
@@ -427,12 +446,17 @@ fn translate_index(
                 .collect::<Vec<_>>()
         })
         .unwrap_or_default();
-    let namespace_info_reads = collect_namespace_info_reads(source, &census, &declarations);
+    let namespace_info_reads = collect_namespace_info_reads(source, &expressions, &declarations);
     let calls: Vec<CallSite> = live_calls;
     let mut issues = translate_diagnostics(source, index);
     issues.extend(declarations.issues);
     issues.extend(shadowed_control_forms(
-        &source, context, root, index, &census, &live_uses,
+        &source,
+        context,
+        root,
+        index,
+        &calls_by_use,
+        &live_uses,
     ));
 
     let used_parameters = used_parameters(index);
@@ -471,9 +495,10 @@ fn collect_live_uses(
 ) -> Vec<LiveUse> {
     let mut live_uses = Vec::new();
     let syntax_uses = index
-        .syntax_calls()
+        .calls()
         .iter()
-        .map(|call| (call.scope, call.use_id))
+        .filter(|call| call.kind != CallKind::Function)
+        .filter_map(|call| Some((call.scope, call.use_id?)))
         .collect::<HashSet<_>>();
 
     for scope in index.scope_ids() {
@@ -533,18 +558,19 @@ fn name_references(
     context: &OakParseContext,
     root: &RRoot,
     index: &SemanticIndex,
-    census: &Census,
+    function_calls: &[FunctionCall],
+    calls_by_use: &CallsByUse<'_>,
     live_uses: &[LiveUse],
 ) -> Vec<NameRef> {
-    let data_masks = data_mask_ranges(context, census);
+    let data_masks = data_mask_ranges(context, index, function_calls);
     live_uses
         .iter()
         .filter_map(|live_use| {
+            let call = calls_by_use.get(&(live_use.scope, live_use.use_id));
             let masked = data_masks.iter().any(|mask| mask.contains(&live_use.start));
             let kind = match live_use.callee_kind {
                 CalleeKind::DefinitelyLexical
-                    if census.is_callee(live_use.start, live_use.end)
-                        && !reaches_only_closures(root, index, live_use) =>
+                    if call.is_some() && !reaches_only_closures(root, index, live_use) =>
                 {
                     NameRefKind::MaybeLocal
                 }
@@ -555,7 +581,7 @@ fn name_references(
                 CalleeKind::DefinitelyExternal => NameRefKind::External,
                 CalleeKind::ConditionalFallthrough => NameRefKind::ConditionalFallthrough,
             };
-            let replaced = census.is_replacement_target(live_use.start, live_use.end);
+            let replaced = call.is_some_and(|call| is_replacement_target(call));
             Some(NameRef {
                 name: if replaced {
                     BindingName::from(format!("{}<-", live_use.name))
@@ -576,13 +602,13 @@ fn lexical_calls(
     root: &RRoot,
     index: &SemanticIndex,
     scopes: &LexicalScopes,
-    census: &Census,
+    calls_by_use: &CallsByUse<'_>,
     live_uses: &[LiveUse],
 ) -> Vec<CallSite> {
     let mut live_calls = Vec::new();
 
     for live_use in live_uses {
-        let Some(raw) = census.call_of(live_use.start, live_use.end) else {
+        let Some(&raw) = calls_by_use.get(&(live_use.scope, live_use.use_id)) else {
             continue;
         };
         let Some((scope, arguments)) = call_arguments(source, root, index, live_uses, scopes, raw)
@@ -603,6 +629,8 @@ fn lexical_calls(
     live_calls
 }
 
+type CallsByUse<'a> = HashMap<(ScopeId, UseId), &'a RCall>;
+
 #[derive(Clone, Copy)]
 struct Translation<'a> {
     source: &'a SourceId,
@@ -610,7 +638,7 @@ struct Translation<'a> {
     index: &'a SemanticIndex,
     scopes: &'a LexicalScopes,
     declarations: &'a Declarations,
-    census: &'a Census,
+    function_calls: &'a [FunctionCall],
 }
 
 fn syntax_call_facts(
@@ -627,17 +655,20 @@ fn syntax_call_facts(
         declarations,
         ..
     } = translation;
-    for call in index.syntax_calls() {
-        if call.kind == SyntaxCallKind::Control {
+    for call in index.calls() {
+        if call.kind != CallKind::Operation {
             continue;
         }
+        let Some(use_id) = call.use_id else {
+            continue;
+        };
         let node = call.node.to_node(root.syntax());
         let span = ast_span(source, &node);
         if declarations.is_inert(span.start) {
             continue;
         }
-        let (callee, callee_range) = syntax_callee(index, call);
-        let callee_kind = callee_kind(index, call.scope, call.use_id);
+        let (callee, callee_range) = syntax_callee(index, call.scope, use_id);
+        let callee_kind = callee_kind(index, call.scope, use_id);
         let phase = phase_for_scope(index, call.scope);
         let reference = match callee_kind {
             CalleeKind::DefinitelyLexical => None,
@@ -688,11 +719,11 @@ fn syntax_call_facts(
     }
 }
 
-fn syntax_callee<'a>(index: &'a SemanticIndex, call: &SyntaxCall) -> (&'a str, TextRange) {
-    let use_site = &index.uses(call.scope)[call.use_id];
+fn syntax_callee(index: &SemanticIndex, scope: ScopeId, use_id: UseId) -> (&str, TextRange) {
+    let use_site = &index.uses(scope)[use_id];
     let range = use_site.range();
     (
-        index.symbols(call.scope).symbol(use_site.symbol()).name(),
+        index.symbols(scope).symbol(use_site.symbol()).name(),
         TextRange::new(text_offset(range.start()), text_offset(range.end())),
     )
 }
@@ -702,7 +733,7 @@ fn shadowed_control_forms(
     context: &OakParseContext,
     root: &RRoot,
     index: &SemanticIndex,
-    census: &Census,
+    calls_by_use: &CallsByUse<'_>,
     live_uses: &[LiveUse],
 ) -> Vec<SemanticIssue> {
     let issue = |name: &str, span| SemanticIssue {
@@ -713,20 +744,21 @@ fn shadowed_control_forms(
         span: Some(span),
     };
     let forms = index
-        .syntax_calls()
+        .calls()
         .iter()
-        .filter(|call| call.kind == SyntaxCallKind::Control)
+        .filter(|call| call.kind == CallKind::Control)
         .filter_map(|call| {
-            let (name, _) = syntax_callee(index, call);
+            let use_id = call.use_id?;
+            let (name, _) = syntax_callee(index, call.scope, use_id);
             let is_base = context.resolves_to_base(name)
-                && callee_kind(index, call.scope, call.use_id) == CalleeKind::DefinitelyExternal;
+                && callee_kind(index, call.scope, use_id) == CalleeKind::DefinitelyExternal;
             (!is_base).then(|| issue(name, ast_span(source, &call.node.to_node(root.syntax()))))
         });
     let returns = live_uses
         .iter()
         .filter(|live_use| live_use.name == "return")
-        .filter_map(|live_use| census.call_of(live_use.start, live_use.end))
-        .map(|call| issue("return", ast_span(source, call)));
+        .filter_map(|live_use| calls_by_use.get(&(live_use.scope, live_use.use_id)))
+        .map(|call| issue("return", ast_span(source, *call)));
     forms.chain(returns).collect()
 }
 

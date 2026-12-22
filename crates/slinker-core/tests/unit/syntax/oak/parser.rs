@@ -890,6 +890,15 @@ fn syntax_calls_follow_the_binding_of_their_function() {
 }
 
 #[test]
+fn a_string_in_callee_position_names_the_function() {
+    let parsed = parse_source("f <- function(x) \"g\"(x)");
+    assert_eq!(parsed.expressions[0].calls[0].callee, "g");
+    assert_eq!(reference_names(&parsed), ["g"]);
+    let parsed = parse_source("f <- function(x) { g <- function(y) y; \"g\"(x) }");
+    assert!(reference_names(&parsed).is_empty());
+}
+
+#[test]
 fn helper_formal_does_not_discharge_fallthrough() {
     let context = OakParseContext::default();
     let parsed = OakParser

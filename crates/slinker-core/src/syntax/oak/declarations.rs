@@ -1,10 +1,10 @@
-use super::census::{Census, argument_name, node_name, static_arg_of};
+use super::census::{FunctionCall, argument_name, identifier_name, node_name, static_arg_of};
 use super::context::OakParseContext;
-use super::{LexicalScopes, ast_span, identifier_callee, text_offset};
+use super::{LexicalScopes, ast_span, callee_kind, callee_name, text_offset};
 use crate::package::{BindingName, PackageName};
 use crate::syntax::facts::{
-    BindingDeclaration, DeclaredCallable, DeclaredDomain, LexicalScopeId, SemanticIssue,
-    SemanticIssueKind, StaticArg,
+    BindingDeclaration, CalleeKind, DeclaredCallable, DeclaredDomain, LexicalScopeId,
+    SemanticIssue, SemanticIssueKind, StaticArg,
 };
 use crate::syntax::source::SourceId;
 use air_r_syntax::{AnyRExpression, RCall};
@@ -26,7 +26,7 @@ impl Declarations {
 
 pub(super) fn collect_declarations(
     source: &SourceId,
-    census: &Census,
+    calls: &[FunctionCall],
     context: &OakParseContext,
     index: &SemanticIndex,
     scopes: &LexicalScopes,
@@ -36,19 +36,20 @@ pub(super) fn collect_declarations(
         inert: Vec::new(),
         issues: Vec::new(),
     };
-    for call in &census.calls {
-        let start = text_offset(call.syntax().text_trimmed_range().start());
-        let (scope, lexical) = scopes.at(index, start);
+    for function_call in calls {
+        let call = &function_call.node;
+        let scope = function_call.scope;
+        let lexical = scopes.ids[&scope];
         let Ok(function) = call.function() else {
             continue;
         };
-        let is_declare = match &function {
-            AnyRExpression::RIdentifier(_) => identifier_callee(call).is_some_and(|callee| {
-                callee.as_str() == "declare"
-                    && context.resolves_to_base(callee.as_str())
-                    && index.resolve(callee.as_str(), scope).is_none()
-            }),
-            AnyRExpression::RNamespaceExpression(namespace) => {
+        let is_declare = match (function_call.use_id, &function) {
+            (Some(use_id), _) => {
+                callee_name(index, function_call) == Some("declare")
+                    && context.resolves_to_base("declare")
+                    && callee_kind(index, scope, use_id) == CalleeKind::DefinitelyExternal
+            }
+            (None, AnyRExpression::RNamespaceExpression(namespace)) => {
                 namespace
                     .left()
                     .ok()
@@ -233,4 +234,11 @@ pub(super) fn sole_positional_argument(call: &RCall) -> Option<AnyRExpression> {
         return None;
     }
     argument.value()
+}
+
+fn identifier_callee(call: &RCall) -> Option<String> {
+    let AnyRExpression::RIdentifier(identifier) = call.function().ok()? else {
+        return None;
+    };
+    identifier_name(&identifier)
 }

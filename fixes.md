@@ -1570,7 +1570,7 @@ An experiment bypassing slinker's binding refinements produced five failing exis
 
 The pin is Ark `f9c03a51e6eee989b4d28a29fc8a6172ed2b9cac` (2026-12-15). It has static-value handlers and callee-import dependencies, but does not supply these contracts:
 
-- `SemanticIndex::semantic_calls` records selected cross-file semantic calls, not every ordinary call slinker consumes. The other call forms come from our `syntax_calls` patch.
+- `SemanticIndex::semantic_calls` records only selected cross-file calls. Our `calls` patch lists every call.
 - Generic assignment provenance must preserve aliases, reassignment alternatives and producer identity; slinker then attaches namespace obligations to those producers.
 
 Binding, evaluation order and `<<-` targets now come from Oak through the patches in `vendor/oak/patches`, and slinker has no flow analysis of its own. The remaining items above should be patches too.
