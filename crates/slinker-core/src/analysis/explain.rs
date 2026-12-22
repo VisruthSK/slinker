@@ -201,11 +201,8 @@ impl ExplanationDag {
                     _ => None,
                 };
                 let (class, visibility) = presentation(&exported_members);
-                let cyclic = members.len() > 1
-                    || graph
-                        .edges
-                        .iter()
-                        .any(|edge| edge.from.0 == members[0] && edge.to.0 == members[0]);
+                let cyclic =
+                    members.len() > 1 || adjacency[members[0]].binary_search(&members[0]).is_ok();
                 ExplanationComponent {
                     id: component_ids[component].clone(),
                     members: exported_members,
@@ -325,6 +322,32 @@ impl ExplanationDag {
             diagnostics: blockers(plan, &node_ids),
             stats,
         })
+    }
+}
+
+struct VisitedNodes {
+    last_walk: Vec<usize>,
+    walk: usize,
+}
+
+impl VisitedNodes {
+    fn new(count: usize) -> Self {
+        Self {
+            last_walk: vec![0; count],
+            walk: 0,
+        }
+    }
+
+    fn start_walk(&mut self) {
+        self.walk += 1;
+    }
+
+    fn visit(&mut self, node: usize) -> bool {
+        std::mem::replace(&mut self.last_walk[node], self.walk) != self.walk
+    }
+
+    fn contains(&self, node: usize) -> bool {
+        self.last_walk[node] == self.walk
     }
 }
 
@@ -527,17 +550,16 @@ fn attribute_roots(
     roots: &[ExplanationRoot],
     by_id: &BTreeMap<&str, usize>,
 ) {
+    let mut visited = VisitedNodes::new(components.len());
+    let mut pending = Vec::new();
     for root in roots {
-        let start = by_id[root.component.as_str()];
-        let mut seen = vec![false; components.len()];
-        let mut queue = VecDeque::from([start]);
-        while let Some(component) = queue.pop_front() {
-            if seen[component] {
-                continue;
+        visited.start_walk();
+        pending.push(by_id[root.component.as_str()]);
+        while let Some(component) = pending.pop() {
+            if visited.visit(component) {
+                components[component].root_causes.push(root.id.clone());
+                pending.extend_from_slice(&adjacency[component]);
             }
-            seen[component] = true;
-            components[component].root_causes.push(root.id.clone());
-            queue.extend(adjacency[component].iter().copied());
         }
     }
     for component in components {
@@ -551,14 +573,28 @@ fn mark_redundant_edges(
     adjacency: &[Vec<usize>],
     by_id: &BTreeMap<&str, usize>,
 ) {
+    let mut outgoing = adjacency.iter().map(|_| Vec::new()).collect::<Vec<_>>();
     for edge in edges {
-        let from = by_id[edge.from.as_str()];
-        let to = by_id[edge.to.as_str()];
-        edge.reachability_redundant = adjacency[from]
-            .iter()
-            .copied()
-            .filter(|next| *next != to)
-            .any(|next| reaches(next, to, adjacency));
+        outgoing[by_id[edge.from.as_str()]].push(edge);
+    }
+    let mut reached_through_another = VisitedNodes::new(adjacency.len());
+    let mut pending = Vec::new();
+    for (from, edges) in outgoing.into_iter().enumerate() {
+        if edges.len() < 2 {
+            continue;
+        }
+        reached_through_another.start_walk();
+        for &next in &adjacency[from] {
+            pending.extend_from_slice(&adjacency[next]);
+        }
+        while let Some(node) = pending.pop() {
+            if reached_through_another.visit(node) {
+                pending.extend_from_slice(&adjacency[node]);
+            }
+        }
+        for edge in edges {
+            edge.reachability_redundant = reached_through_another.contains(by_id[edge.to.as_str()]);
+        }
     }
 }
 
@@ -573,6 +609,7 @@ fn project_transparent_paths(
         .map(|edge| ((edge.from.as_str(), edge.to.as_str()), edge.id.as_str()))
         .collect::<BTreeMap<_, _>>();
     let mut projected = Vec::new();
+    let mut visited = VisitedNodes::new(components.len());
     for source in 0..components.len() {
         if components[source].visibility == PresentationVisibility::Transparent {
             continue;
@@ -580,12 +617,12 @@ fn project_transparent_paths(
         let mut neighbors = adjacency[source].clone();
         neighbors.sort_by(|left, right| ids[*left].cmp(&ids[*right]));
         let mut queue = VecDeque::new();
-        let mut seen = vec![false; components.len()];
+        visited.start_walk();
         for next in neighbors {
             if components[next].visibility != PresentationVisibility::Transparent {
                 continue;
             }
-            seen[next] = true;
+            visited.visit(next);
             queue.push_back((
                 next,
                 vec![next],
@@ -599,8 +636,7 @@ fn project_transparent_paths(
                 let mut next_edges = edge_path.clone();
                 next_edges.push(edge_ids[&(ids[current].as_str(), ids[next].as_str())].to_owned());
                 if components[next].visibility == PresentationVisibility::Transparent {
-                    if !seen[next] {
-                        seen[next] = true;
+                    if visited.visit(next) {
                         let mut next_via = via.clone();
                         next_via.push(next);
                         queue.push_back((next, next_via, next_edges));
@@ -630,22 +666,6 @@ fn project_transparent_paths(
     projected.sort();
     projected.dedup();
     projected
-}
-
-fn reaches(start: usize, target: usize, adjacency: &[Vec<usize>]) -> bool {
-    let mut seen = vec![false; adjacency.len()];
-    let mut queue = VecDeque::from([start]);
-    while let Some(node) = queue.pop_front() {
-        if node == target {
-            return true;
-        }
-        if seen[node] {
-            continue;
-        }
-        seen[node] = true;
-        queue.extend(adjacency[node].iter().copied());
-    }
-    false
 }
 
 fn package_summaries(
