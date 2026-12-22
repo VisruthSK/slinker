@@ -395,8 +395,7 @@ impl<R: ImportsResolver> SemanticIndexBuilder<R> {
         // during initial execution.
         self.walk.use_def_maps[ScopeId::from(0)].fold_lazy_defs();
         let file_final_bindings = self.walk.use_def_maps[ScopeId::from(0)]
-            .final_bindings()
-            .clone();
+            .final_bindings();
 
         let use_def_maps: IndexVec<ScopeId, _> = self
             .walk
