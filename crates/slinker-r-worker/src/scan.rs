@@ -4,9 +4,9 @@ use harp::environment_iter::BindingValue;
 use harp::object::RObject;
 use slinker_core::package::{
     BindingImage, BindingName, BindingOrigin, BindingRepresentation, ClassName, ClosureSource,
-    EmbeddedClosureSource, EmbeddedEnvironmentRef, EnvironmentLabel, MemberPath, ObjectImage,
-    ObjectIssue, ObjectIssueKind, ObjectKind, PrivateBindingImage, PrivateEnvironmentImage,
-    UnsupportedObject,
+    EmbeddedClosureSource, EmbeddedEnvironmentRef, EnvironmentLabel, MemberPath, MemberStep,
+    ObjectImage, ObjectIssue, ObjectIssueKind, ObjectKind, PrivateBindingImage,
+    PrivateEnvironmentImage, UnsupportedObject,
 };
 use slinker_core::worker::protocol::{NormalizedSource, WorkerNormalization};
 use std::collections::{HashMap, HashSet};
@@ -273,8 +273,11 @@ impl<'a> ObjectScanner<'a> {
             image.object_kind = ObjectKind::Altrep;
             image.issues = altrep_issues(path, &harp::utils::r_altrep_class(value));
         }
+        let mut parsed_code = false;
         match kind {
-            libr::CLOSXP => self.scan_closure(&mut image, value, path, site)?,
+            libr::CLOSXP => {
+                parsed_code = self.scan_closure(&mut image, value, path, site)? == Reparsed::Exact;
+            }
             libr::BUILTINSXP | libr::SPECIALSXP => {
                 image
                     .primitive_dispatch
@@ -306,8 +309,10 @@ impl<'a> ObjectScanner<'a> {
             ));
         }
         for (step, child) in super::walk::children(value)? {
-            image.has_attributes |=
-                matches!(step, slinker_core::package::MemberStep::Attribute { .. });
+            if parsed_code && matches!(step, MemberStep::Formals | MemberStep::Body) {
+                continue;
+            }
+            image.has_attributes |= matches!(step, MemberStep::Attribute { .. });
             let member = self.scan_value(child, &path.child(step), Site::Member, depth + 1)?;
             image.absorb_members(member);
         }
@@ -321,7 +326,7 @@ impl<'a> ObjectScanner<'a> {
         value: libr::SEXP,
         path: &MemberPath,
         site: Site<'_>,
-    ) -> InspectionResult<()> {
+    ) -> InspectionResult<Reparsed> {
         let environment = self.environment_ref(harp::r::fn_env(value))?;
         let source = self.deparse(site, value)?;
         let reparsed = Reparsed::of(value, &source);
@@ -361,7 +366,7 @@ impl<'a> ObjectScanner<'a> {
             }),
         }
         image.environment = Some(environment);
-        Ok(())
+        Ok(reparsed)
     }
 
     fn scan_environment(
