@@ -1002,7 +1002,7 @@ impl PackageProvider for PackageStore {
         let batcher = self.binding_batcher(&package.identity);
         let index = self.index(package)?;
         for name in names {
-            if index.binding_names.contains(*name) {
+            if index.binding_names.contains(name) {
                 self.submit_binding(&batcher, package, &index, name);
             }
         }
