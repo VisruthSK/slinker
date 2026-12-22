@@ -629,15 +629,3 @@ invisible(loadNamespace("tools", lib.loc = R.home("library")))
   }
   list(rdb = read("rdb"), rdx = read("rdx"), rds = read("rds"))
 }
-
-.slinker_environment_key <- function(registries, environment) {
-  for (database in names(registries)) {
-    registry <- registries[[database]]
-    for (key in ls(registry, all.names = TRUE, sorted = FALSE)) {
-      if (identical(registry[[key]], environment)) {
-        return(paste0(database, ":", sub("^env::", "", key)))
-      }
-    }
-  }
-  ""
-}
