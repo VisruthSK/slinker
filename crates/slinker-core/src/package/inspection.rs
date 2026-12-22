@@ -141,9 +141,11 @@ impl Lanes {
 
 pub(super) type Execute<'a, Q, V> = &'a dyn Fn(&mut WorkerClient, &[Q]) -> Result<Vec<V>>;
 
+type Pending<Q, V> = Vec<(Q, Arc<Slot<V>>)>;
+
 pub(super) struct Batcher<Q, V> {
     slots: Mutex<HashMap<Q, Arc<Slot<V>>>>,
-    pending: Mutex<Vec<(Q, Arc<Slot<V>>)>>,
+    pending: Mutex<Pending<Q, V>>,
 }
 
 impl<Q: Eq + Hash + Clone, V: Clone> Default for Batcher<Q, V> {
@@ -205,7 +207,7 @@ impl<Q: Eq + Hash + Clone, V: Clone> Batcher<Q, V> {
             }
             let guard = lanes.idle(start);
             match guard {
-                Some(guard) => self.serve(guard, execute),
+                Some(guard) => self.serve_until(slot, guard, execute),
                 None => slot.wait_briefly(),
             }
         }
@@ -218,43 +220,67 @@ impl<Q: Eq + Hash + Clone, V: Clone> Batcher<Q, V> {
         }
     }
 
-    fn serve(&self, mut guard: LaneGuard<'_>, execute: Execute<'_, Q, V>) {
-        loop {
+    fn serve_until(&self, slot: &Slot<V>, mut guard: LaneGuard<'_>, execute: Execute<'_, Q, V>) {
+        while slot.peek().is_none() {
             let batch = {
                 let mut pending = self.pending.lock().expect("batcher pending");
-                let take = pending.len().min(BATCH);
-                pending.drain(..take).collect::<Vec<_>>()
+                if let Some(wanted) = pending
+                    .iter()
+                    .position(|(_, queued)| std::ptr::eq(Arc::as_ptr(queued), slot))
+                {
+                    let last = pending.len() - 1;
+                    pending.swap(wanted, last);
+                }
+                Self::take(&mut pending)
             };
             if batch.is_empty() {
                 return;
             }
-            let queries = batch
-                .iter()
-                .map(|(query, _)| query.clone())
-                .collect::<Vec<_>>();
-            let outcome = guard
-                .client()
-                .and_then(|client| execute(client, &queries))
-                .and_then(|values| {
-                    if values.len() == queries.len() {
-                        Ok(values)
-                    } else {
-                        Err(Error::Analysis(
-                            "worker answered a different batch size".into(),
-                        ))
-                    }
-                });
-            match outcome {
-                Ok(values) => {
-                    for ((_, slot), value) in batch.into_iter().zip(values) {
-                        slot.fill(Ok(value));
-                    }
+            Self::run(batch, &mut guard, execute);
+        }
+    }
+
+    fn serve(&self, mut guard: LaneGuard<'_>, execute: Execute<'_, Q, V>) {
+        loop {
+            let batch = Self::take(&mut self.pending.lock().expect("batcher pending"));
+            if batch.is_empty() {
+                return;
+            }
+            Self::run(batch, &mut guard, execute);
+        }
+    }
+
+    fn take(pending: &mut Pending<Q, V>) -> Pending<Q, V> {
+        pending.split_off(pending.len().saturating_sub(BATCH))
+    }
+
+    fn run(mut batch: Pending<Q, V>, guard: &mut LaneGuard<'_>, execute: Execute<'_, Q, V>) {
+        let queries = batch
+            .iter()
+            .map(|(query, _)| query.clone())
+            .collect::<Vec<_>>();
+        let outcome = guard
+            .client()
+            .and_then(|client| execute(client, &queries))
+            .and_then(|values| {
+                if values.len() == queries.len() {
+                    Ok(values)
+                } else {
+                    Err(Error::Analysis(
+                        "worker answered a different batch size".into(),
+                    ))
                 }
-                Err(error) => {
-                    let message = error.to_string();
-                    for (_, slot) in batch {
-                        slot.fill(Err(message.clone()));
-                    }
+            });
+        match outcome {
+            Ok(values) => {
+                for ((_, slot), value) in batch.into_iter().zip(values) {
+                    slot.fill(Ok(value));
+                }
+            }
+            Err(error) if batch.len() == 1 => batch.remove(0).1.fill(Err(error.to_string())),
+            Err(_) => {
+                for single in batch {
+                    Self::run(vec![single], guard, execute);
                 }
             }
         }

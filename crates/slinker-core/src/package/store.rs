@@ -380,7 +380,6 @@ pub struct PackageStore {
     delivered:
         Mutex<HashMap<PackageIdentity, HashMap<EnvironmentLabel, Arc<PrivateEnvironmentImage>>>>,
     published_environments: Mutex<HashSet<(PackageIdentity, EnvironmentLabel)>>,
-    demanded: Mutex<HashSet<(PackageIdentity, String)>>,
     dispatch: Memo<(Option<PackageIdentity>, String), DispatchObservation>,
     normalizer: Batcher<String, Normalization>,
     cache: Cache,
@@ -425,7 +424,6 @@ impl PackageStore {
             bindings: Mutex::new(HashMap::new()),
             delivered: Mutex::new(HashMap::new()),
             published_environments: Mutex::new(HashSet::new()),
-            demanded: Mutex::new(HashSet::new()),
             dispatch: Memo::default(),
             normalizer: Batcher::default(),
             cache: Cache::new(cache, ANALYSIS_SCHEMA)?,
@@ -777,26 +775,17 @@ impl PackageStore {
             return batcher.known(&query).expect("a seeded binding is known");
         };
         batcher.drive(&self.lanes, &slot, &|client, names| {
-            self.execute_bindings(package, &index, client, names)
+            self.execute_bindings(&batcher, package, &index, client, names)
         })
     }
 
-    fn look_ahead(
+    fn queue_references(
         &self,
+        batcher: &BindingBatcher,
         package: &InstalledPackage,
-        name: &str,
+        index: &Arc<PackageIndex>,
         image: &PackageImage,
-    ) -> Result<()> {
-        let first_demand = self
-            .demanded
-            .lock()
-            .expect("demanded bindings")
-            .insert((package.identity.clone(), name.to_owned()));
-        if !first_demand {
-            return Ok(());
-        }
-        let index = self.index(package)?;
-        let batcher = self.binding_batcher(&package.identity);
+    ) {
         let referenced = image
             .bindings
             .values()
@@ -813,9 +802,8 @@ impl PackageStore {
             .filter(|word| index.binding_names.contains(word))
             .collect::<BTreeSet<_>>();
         for word in referenced {
-            self.submit_binding(&batcher, package, &index, word);
+            self.submit_binding(batcher, package, index, word);
         }
-        Ok(())
     }
 
     fn binding_batcher(&self, identity: &PackageIdentity) -> Arc<BindingBatcher> {
@@ -877,6 +865,7 @@ impl PackageStore {
 
     fn execute_bindings(
         &self,
+        batcher: &BindingBatcher,
         package: &InstalledPackage,
         index: &Arc<PackageIndex>,
         client: &mut WorkerClient,
@@ -891,7 +880,10 @@ impl PackageStore {
                 let privates = self.deliver(&package.identity, &mut binding);
                 self.adopt_worker_normalizations(std::mem::take(&mut binding.normalizations));
                 self.publish_binding(package, name, &binding, &privates);
-                Self::package_image(&package.identity, Arc::clone(index), binding, privates)
+                let image =
+                    Self::package_image(&package.identity, Arc::clone(index), binding, privates)?;
+                self.queue_references(batcher, package, index, &image);
+                Ok(image)
             })
             .collect()
     }
@@ -963,9 +955,7 @@ impl PackageProvider for PackageStore {
     }
 
     fn binding_image(&self, package: &InstalledPackage, name: &str) -> Result<Arc<PackageImage>> {
-        let image = self.load_binding(package, name)?;
-        self.look_ahead(package, name, &image)?;
-        Ok(image)
+        self.load_binding(package, name)
     }
 
     fn queue_binding_images(&self, package: &InstalledPackage, names: &[&str]) -> Result<()> {
