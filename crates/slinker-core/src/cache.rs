@@ -101,10 +101,23 @@ impl Cache {
             .optional()
             .ok()??;
         drop(database);
-        if Digest::of(&bytes).as_str() != digest {
-            return None;
+        let value = (Digest::of(&bytes).as_str() == digest)
+            .then(|| serde_json::from_slice(&bytes).ok())
+            .flatten();
+        if value.is_none() {
+            self.remove_unreadable(key, &digest);
         }
-        serde_json::from_slice(&bytes).ok()
+        value
+    }
+
+    fn remove_unreadable(&self, key: &ArtifactKey, digest: &str) {
+        if let Some(Ok(database)) = self.database.as_ref().map(Mutex::lock) {
+            let (kind, package, key) = key.columns();
+            let _ = database.execute(
+                "DELETE FROM artifacts WHERE kind=?1 AND package=?2 AND key=?3 AND digest=?4",
+                (kind, package, key, digest),
+            );
+        }
     }
 
     pub fn remove_package(&self, package: &PackageName) -> Result<usize> {
