@@ -20,8 +20,9 @@ missing fact.
   change in any track also leaves the code it touches cleaner, including pruning tests that pin
   obsolete details of the area it reworks.
 - Retained object graphs stay R-serialized payload bundles; the IR describes and bounds them
-  instead of modeling their allocations. Prefer one restoration path for retained functions and
-  values once Track J establishes its load, alias, and rewrite obligations.
+  instead of modeling their allocations. Functions that can be written faithfully as R source are
+  emitted as ordinary definitions in per-package files under `R/`, so generated packages stay
+  readable; only the remaining objects use bundles.
 - Linked namespaces are registered under private names, so a slinked package never occupies or
   reaches the real package's name. Slinking testthat stays a later milestone.
 - A Linked namespace reports its original name (`getNamespaceName`, `environmentName`,
@@ -134,21 +135,15 @@ Done when:
 
 ---
 
-## Track J: Checked construction with one restoration path
+## Track J: Checked native and load construction
 
 - Lower native observations into checked Root and Linked load operations. Preserve registration interface, R call form including `.External2`, forced-symbol behavior, argument validation, exact binding maps, callback obligations, and the declared installed native resource tree.
-- Flatten the redundant value/closure/environment construction tables. Namespace parent chains belong to namespace construction; binding initialization directly describes its source/bundle, lifecycle/native operation, or External access. Keep typed code occurrences, relocations, imports, and bundle identities.
-- Evaluate uniform retained-function/value bundles. Preserve untouched installed formals/body/attributes and sharing; verify any actual edited closure sites and reject unsupported aliases/patch homes. Do not assume `body<-` or deparse/reparse preserves metadata.
-- Establish original activation boundaries before using uniform restoration. Root exports/S3 methods and hooks must become available at the correct stage; the original `.onLoad` must replace the bootstrap before recursive invocation. Restore the absent-hook state when appropriate. Preserve supported Root `.onAttach` behavior and the accepted shared-S3-registry exception.
-- Evaluate object-based relocations carrying established namespace references in target-R language objects to remove persistent named Root support state. Preserve original function enclosures, untouched subtrees/attributes, aliases, and private namespace restoration. A real-namespace serialization control is not proof of this migration.
-- When the unified path passes its oracle, delete source/payload classification, ordinary function assignment emission, per-closure `eval(parse(...))`, `.slinker_original_on_load`, obsolete Root load splits, and replaced tables/APIs in the same change.
 - Remove remaining inspection/safety records from execution IR; native load plans must expose only checked operations. Keep metadata and output-layout validation in preflight, with `PureRStatic::check` as the sole buildable constructor.
 
 Done when:
 - direct source and built-tarball installations match the original across defaults, attributes, operators, sharing/cycles, payload patches, imports, hooks, S3, native calls/resources, and all relevant dependency load states;
 - `check` and `build` agree on semantic/representation rejection; publication never precedes validation;
-- the materializer executes checked construction with no alternative semantic authority;
-- obsolete construction paths are deleted and net production-line changes are measured without double counting. A flattening-only step is valid; serialization migration is not complete until its own oracle passes.
+- the materializer executes checked construction with no alternative semantic authority.
 
 ---
 

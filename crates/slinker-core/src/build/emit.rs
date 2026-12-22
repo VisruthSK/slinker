@@ -1,10 +1,9 @@
 use super::BuildContextError;
 use super::relocated::RelocatedCode;
 use crate::ir::{
-    BindingId, BindingName, ClosureId, ExternalBindingAccess, GenericHome, ImportSlotIr,
-    InitialBindingState, LinkBindingState, LinkNamespaceState, Namespace, NamespaceActivationIr,
-    PackageId, PayloadBundleIr, PayloadDependency, ProgramIr, RegisteredNamespace, RemovedImportIr,
-    S3RegistrationId, Value, ValueId,
+    BindingId, BindingName, CodeId, ExternalBindingAccess, GenericHome, ImportSlotIr,
+    LinkBindingState, Namespace, NamespaceActivationIr, PackageId, PayloadBundleIr,
+    PayloadDependency, ProgramIr, RegisteredNamespace, RemovedImportIr, S3RegistrationId,
 };
 
 use std::collections::BTreeMap;
@@ -100,9 +99,9 @@ fn linked_functions_source(
     namespace: &Namespace,
     package: &str,
 ) -> Result<Option<String>, BuildContextError> {
-    let definitions = namespace_closures(program, namespace)
-        .map(|(name, closure)| {
-            let definition = closure_definition(program, code, closure, name)?;
+    let definitions = namespace_functions(program, namespace)
+        .map(|(name, _, code_id)| {
+            let definition = function_definition(program, code, code_id, name)?;
             Ok(format!("{} = {definition}", r_string(name)))
         })
         .collect::<Result<Vec<_>, BuildContextError>>()?;
@@ -121,8 +120,8 @@ fn root_closures_source(
 ) -> Result<String, BuildContextError> {
     let root_on_load = program.root_artifact().on_load;
     let mut source = String::new();
-    for (name, closure) in namespace_closures(program, program.root_namespace()) {
-        let name = if Some(closure) == root_on_load {
+    for (name, binding, code_id) in namespace_functions(program, program.root_namespace()) {
+        let name = if Some(binding) == root_on_load {
             ROOT_ON_LOAD_BINDING
         } else {
             name.as_str()
@@ -131,19 +130,18 @@ fn root_closures_source(
             source,
             "base::assign({}, {})\n",
             r_string(name),
-            closure_definition(program, code, closure, name)?
+            function_definition(program, code, code_id, name)?
         );
     }
     Ok(source)
 }
 
-fn closure_definition<'a>(
+fn function_definition<'a>(
     program: &ProgramIr,
     code: &'a RelocatedCode,
-    closure: ClosureId,
+    code_id: CodeId,
     name: &str,
 ) -> Result<&'a str, BuildContextError> {
-    let code_id = program.closure(closure).code;
     let text = code.source(code_id);
     program
         .code(code_id)
@@ -276,7 +274,7 @@ fn emit_activation(out: &mut String, program: &ProgramIr, activation: &Namespace
             ),
         }
     }
-    if namespace_closures(program, namespace).next().is_some() {
+    if namespace_functions(program, namespace).next().is_some() {
         emit!(
             out,
             "    .slinker_define(ns, functions[[{}]])",
@@ -306,28 +304,27 @@ fn emit_activation(out: &mut String, program: &ProgramIr, activation: &Namespace
     );
 }
 
-fn namespace_closures<'a>(
+fn namespace_functions<'a>(
     program: &'a ProgramIr,
     namespace: &'a Namespace,
-) -> impl Iterator<Item = (&'a BindingName, ClosureId)> {
-    namespace.bindings.iter().filter_map(|(name, binding)| {
-        match initial_value(program, *binding).map(|value| program.value(value)) {
-            Some(Value::Closure(closure)) => Some((name, *closure)),
+) -> impl Iterator<Item = (&'a BindingName, BindingId, CodeId)> {
+    namespace
+        .bindings
+        .iter()
+        .filter_map(|(name, &binding)| match program.binding(binding).state {
+            LinkBindingState::Source { code, .. } => Some((name, binding, code)),
             _ => None,
-        }
-    })
+        })
 }
 
 fn payload_bundle<'a>(
     program: &'a ProgramIr,
     namespace: &Namespace,
 ) -> Option<&'a PayloadBundleIr> {
-    match &namespace.state {
-        LinkNamespaceState::Root(state) | LinkNamespaceState::Linked(state) => {
-            state.payload.map(|bundle| program.payload_bundle(bundle))
-        }
-        LinkNamespaceState::External { .. } => None,
-    }
+    namespace
+        .state
+        .payload()
+        .map(|bundle| program.payload_bundle(bundle))
 }
 
 fn external_payload_dependencies(program: &ProgramIr, bundle: &PayloadBundleIr) -> RExpr {
@@ -343,16 +340,6 @@ fn external_payload_dependencies(program: &ProgramIr, bundle: &PayloadBundleIr) 
             PayloadDependency::Linked(_) => None,
         }
     }))
-}
-
-fn initial_value(program: &ProgramIr, binding: BindingId) -> Option<ValueId> {
-    match &program.binding(binding).state {
-        LinkBindingState::Materialized {
-            initial: InitialBindingState::Value(value),
-            ..
-        } => Some(*value),
-        LinkBindingState::Materialized { .. } | LinkBindingState::External { .. } => None,
-    }
 }
 
 pub(super) fn binding_reference(program: &ProgramIr, binding: BindingId) -> RExpr {

@@ -1,7 +1,5 @@
 use super::*;
-use crate::ir::{
-    MaterializedRole, MaterializedSlot, MaterializedSlotSource, RootArtifactIr, TargetContract,
-};
+use crate::ir::{MaterializedRole, MaterializedSlot, RootArtifactIr, TargetContract};
 use crate::package::{Digest, PackageId, PackageIdentity};
 
 fn program() -> ProgramIr {
@@ -23,10 +21,7 @@ fn program() -> ProgramIr {
         .finish_materialized_namespace(
             root,
             MaterializedRole::Root,
-            [MaterializedSlot {
-                name: "value".into(),
-                source: MaterializedSlotSource::Payload,
-            }],
+            [("value".into(), MaterializedSlot::Payload)],
         )
         .namespace;
     let load = builder.root_load(namespace);

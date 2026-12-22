@@ -586,8 +586,6 @@ fn print_analysis(target: &TargetEnvironment, plan: &LinkIr) {
     println!("linked program");
     println!("  namespaces: {}", program.namespaces().len());
     println!("  bindings: {}", program.bindings().len());
-    println!("  closures: {}", program.closures().len());
-    println!("  environments: {}", program.environments().len());
     println!("  relocations: {}", program.relocations().len());
     println!();
     println!("provenance");
