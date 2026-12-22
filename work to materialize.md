@@ -94,7 +94,66 @@ acceptance cases here.
 ## Next up
 
 1. Track I: finish semantic ownership in Air/Oak. Replace the remaining local language-analysis mechanisms, not just the source scanner. The component inventory and API gaps are in `fixes.md` under "Air/Oak ownership inventory".
-2. Track H: measure worker phases and semantic coordination after the correctness oracles are fixed. Public explanation simplification is an independent optional schema change.
+2. Track K: support S4 class objects and closed generics, with voucher (fs Linked) as the milestone.
+3. Track H: measure worker phases and semantic coordination after the correctness oracles are fixed. Public explanation simplification is an independent optional schema change.
+
+---
+
+## Track K: Object systems and closed-world dispatch
+
+First milestone: slink voucher with fs Linked and cli External. It covers S4 class objects, audited
+native code, a load hook, and computed lookups in a small package with its own tests. Voucher with
+cli Linked as well is a later milestone, because cli evaluates code it builds at run time.
+
+### Closed-world declarations (#2)
+
+`s3()` already declares the exact class vectors a binding can hold, and a generic keeps only matching
+methods when every call passes a declared class. Remaining:
+
+- Let an author close a generic: name every class it can receive, once, for all of its calls,
+  instead of annotating each function that calls it.
+- Let a Root author state such facts about Linked code, whose source they cannot annotate. Decide
+  where these live and tie each one to the exact package version it describes.
+- Extend declared classes to S4, S7, and R6 as each system gains support, one constructor per system.
+- Declarations are trusted: they state what analysis cannot prove. Low priority: an opt-in debugging
+  check in the generated package that raises an error when a dispatched value breaks its declaration.
+  It is off by default and must not force an argument earlier than the original does.
+- A closed world covers only the calls the generated package makes. Methods another package registers
+  on an External generic stay visible, and a declaration must not claim otherwise.
+
+### S4 (#8)
+
+- Represent class definitions, generics, method tables, validity and initialize methods, class
+  unions, and `setOldClass` registrations, and retain them by demand. Today any S4 object blocks.
+- Give Linked classes an identity that cannot collide with the real package's when both are loaded.
+  `class(x)`, `is()`, `isVirtualClass()`, and `show()` must report what the original reports.
+- Decide what happens to S4 objects saved by the original package and read by the generated one, and
+  the reverse.
+
+### R6 (#7)
+
+- Retain generators with their methods, active bindings, private members, and inheritance across
+  Linked packages. A parent class is looked up when an object is created, so that lookup must reach
+  the private copy.
+- Keep whole classes at first. `self$name` and `private$name` prune members only with proof that no
+  computed access exists.
+
+### S7 (#4)
+
+- Retain classes, properties, generics, and methods, including methods S7 registers at load through
+  `S7::methods_register()` on S3, S4, and External generics.
+- Preserve the package-qualified class names S7 dispatches on, without colliding with the real package.
+
+Order: S4 first, because voucher needs it; then closed generics; then R6 and S7. Each system is
+separate work, and a construct slinker cannot represent keeps blocking.
+
+Done when:
+- each system has fixtures comparing original and generated packages for construction, dispatch,
+  inheritance, and printing, with the Linked dependency absent, installed, and already loaded;
+- a declaration that leaves out a class the static calls can prove is rejected, and a malformed one
+  blocks;
+- `cran_packages.rs` runs voucher's own tests with fs Linked and cli External, and they pass. The
+  existing case with both Linked keeps asserting its block until cli is supported.
 
 ---
 
@@ -139,7 +198,7 @@ Done when:
 - General External caller-effect analysis. Direct External caller-frame access is blocked; this does not establish general effects through indirect calls or native code. A blanket declaration requirement for External calls is not authorized by the recorded caller-reflection finding.
 - Broader S3 precision: pruning installed registrations, exact `NextMethod` vectors, and inferred constructor classes. Require complete caller knowledge and independent dispatch oracles first.
 - Resource/call coverage: explicit `system.file` `lib.loc` and computed arguments/paths, Linked `.onLoad` `libname` lowering, and dynamic-key private-environment operations. Do not widen the profile to repair an existing soundness failure.
-- A richer realistic CRAN-like fixture and additional S4/S7/introspection/evaluation coverage. Preserve the existing corpus and fail-closed boundaries; any future construction profile must establish lexical sharing, laziness, and identity independently.
+- A richer realistic CRAN-like fixture and additional introspection/evaluation coverage. Preserve the existing corpus and fail-closed boundaries; any future construction profile must establish lexical sharing, laziness, and identity independently.
 - Optional explanation-schema reduction to deterministic nodes, typed edges, diagnostics, and requested paths. It deliberately removes consumed presentation outputs; preserve the evidence used by `why`/`path` and keep this independent of semantic migrations.
 - Query-level analysis incrementality, only after measurements justify it and explicit input dependencies and invalidation are established. Reuse must preserve the program, provenance, and blockers. Do not restore runtime construction interpretation or allocation summaries.
 - Extending default-argument specialization to S3 methods, lifecycle hooks, native callbacks, condition handlers, `on.exit`, and finalizers. Revisit only for demonstrated coverage needs that justify the added caller tracking.
