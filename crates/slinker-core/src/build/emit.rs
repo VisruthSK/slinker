@@ -224,12 +224,10 @@ fn emit_activation(out: &mut String, program: &ProgramIr, activation: &Namespace
         "  local({{\n    ns <- namespaces[[{}]]\n    imports <- parent.env(ns)",
         r_string(package.registered_namespace().as_str())
     );
-    for native in &activation.native_components {
-        let Some(library) = native.library.path() else {
-            continue;
-        };
+    for native in &activation.native_loads {
         let symbols = native
-            .bindings()
+            .symbols
+            .iter()
             .map(|symbol| {
                 format!(
                     "{} = {}",
@@ -243,9 +241,9 @@ fn emit_activation(out: &mut String, program: &ProgramIr, activation: &Namespace
             out,
             "    .slinker_load_native(ns, {}, {}, {}, {}, c({symbols}))",
             r_string(name),
-            r_string(&native.name),
+            r_string(&native.component),
             r_string(&native.alias),
-            r_string(library)
+            r_string(&native.library)
         );
     }
     if program
@@ -464,7 +462,7 @@ pub(super) fn render_namespace(program: &ProgramIr) -> String {
             r_string(&program.binding(import.target).name)
         );
     }
-    for native in &program.root_artifact().native_components {
+    for native in &program.root_artifact().dynlibs {
         let registration = native.registration.iter().map(|fixes| {
             format!(
                 ".registration = TRUE, .fixes = c({}, {})",
@@ -482,7 +480,7 @@ pub(super) fn render_namespace(program: &ProgramIr) -> String {
         emit!(
             out,
             "useDynLib({})",
-            std::iter::once(r_string(&native.name).into_source())
+            std::iter::once(r_string(&native.component).into_source())
                 .chain(registration)
                 .chain(symbols)
                 .collect::<Vec<_>>()

@@ -28,7 +28,7 @@ fn program() -> ProgramIr {
     builder.finish(RootArtifactIr {
         description: None,
         exports: Default::default(),
-        native_components: Vec::new(),
+        dynlibs: Vec::new(),
         on_load: None,
         load,
     })
