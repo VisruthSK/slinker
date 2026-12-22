@@ -1,0 +1,104 @@
+Subject: [PATCH] Call only the replacement function for an assignment target
+
+---
+ crates/oak_semantic/src/builder/calls.rs | 22 ++++++++++++++-----
+ crates/oak_semantic/src/builder/walk.rs  | 27 +++++++++++++++++++++---
+ 2 files changed, 41 insertions(+), 8 deletions(-)
+
+diff --git a/crates/oak_semantic/src/builder/calls.rs b/crates/oak_semantic/src/builder/calls.rs
+index d98408ab..0b1b8db9 100644
+--- a/crates/oak_semantic/src/builder/calls.rs
++++ b/crates/oak_semantic/src/builder/calls.rs
+@@ -79,16 +79,28 @@ impl<R: ImportsResolver> SemanticIndexBuilder<R> {
+                     (accessor(&current), extract.left().ok())
+                 },
+                 AnyRExpression::RCall(call) => {
+-                    let Ok(AnyRExpression::RIdentifier(callee)) = call.function() else {
+-                        return;
+-                    };
+                     let object = call
+                         .arguments()
+                         .ok()
+                         .and_then(|arguments| arguments.items().iter().find_map(|item| item.ok()))
+                         .and_then(|argument| argument.value());
+-                    let range = callee.syntax().text_trimmed_range();
+-                    (Some((callee.name_text(), range)), object)
++                    let function = match call.function() {
++                        Ok(AnyRExpression::RIdentifier(callee)) => {
++                            Some((callee.name_text(), callee.syntax().text_trimmed_range()))
++                        },
++                        Ok(AnyRExpression::AnyRValue(AnyRValue::RStringValue(callee))) => {
++                            string_value(&callee)
++                                .map(|name| (name, callee.syntax().text_trimmed_range()))
++                        },
++                        Ok(AnyRExpression::RNamespaceExpression(callee)) => {
++                            self.record_namespace_access(&callee, "<-");
++                            self.push_call(CallKind::Operation, None, &current);
++                            target = object;
++                            continue;
++                        },
++                        _ => None,
++                    };
++                    (function, object)
+                 },
+                 _ => return,
+             };
+diff --git a/crates/oak_semantic/src/builder/walk.rs b/crates/oak_semantic/src/builder/walk.rs
+index dfd60ae7..188e9e5c 100644
+--- a/crates/oak_semantic/src/builder/walk.rs
++++ b/crates/oak_semantic/src/builder/walk.rs
+@@ -79,6 +79,10 @@ impl<R: ImportsResolver> SemanticIndexBuilder<R> {
+         if !matches!(expr, AnyRExpression::RBinaryExpression(bin) if is_assignment(bin)) {
+             self.record_call(expr);
+         }
++        self.walk_parts(expr);
++    }
++
++    fn walk_parts(&mut self, expr: &AnyRExpression) {
+         match expr {
+             AnyRExpression::RIdentifier(ident) => {
+                 let name = ident.name_text();
+@@ -473,8 +477,16 @@ impl<R: ImportsResolver> SemanticIndexBuilder<R> {
+ 
+         let Some((name, range)) = assignment_name(&target) else {
+             // Complex target (`x$foo <- rhs`, `x[1] <- rhs`, etc.) does
+-            // not represent a binding. We recurse for uses.
+-            self.walk_expression(&target);
++            // not represent a binding. We recurse for uses. The target itself is
++            // not a call: `names(x) <- v` runs `names<-`, never `names`.
++            match &target {
++                AnyRExpression::RCall(call) => {
++                    if let Ok(arguments) = call.arguments() {
++                        self.walk_arguments(&arguments.items());
++                    }
++                },
++                _ => self.walk_parts(&target),
++            }
+             return;
+         };
+ 
+@@ -517,6 +529,10 @@ impl<R: ImportsResolver> SemanticIndexBuilder<R> {
+     }
+ 
+     fn walk_namespace_access(&mut self, expr: &RNamespaceExpression) {
++        self.record_namespace_access(expr, "");
++    }
++
++    pub(super) fn record_namespace_access(&mut self, expr: &RNamespaceExpression, suffix: &str) {
+         let Ok(operator) = expr.operator() else {
+             return;
+         };
+@@ -542,7 +558,12 @@ impl<R: ImportsResolver> SemanticIndexBuilder<R> {
+         let offset = expr.syntax().text_trimmed_range().start();
+         self.walk
+             .namespace_accesses
+-            .push(NamespaceAccess::new(package, symbol, kind, offset));
++            .push(NamespaceAccess::new(
++                package,
++                format!("{symbol}{suffix}"),
++                kind,
++                offset,
++            ));
+     }
+ 
+     // Handle effects recognised by the scan and emit semantic calls

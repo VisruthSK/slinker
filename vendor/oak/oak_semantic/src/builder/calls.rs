@@ -79,16 +79,28 @@ impl<R: ImportsResolver> SemanticIndexBuilder<R> {
                     (accessor(&current), extract.left().ok())
                 },
                 AnyRExpression::RCall(call) => {
-                    let Ok(AnyRExpression::RIdentifier(callee)) = call.function() else {
-                        return;
-                    };
                     let object = call
                         .arguments()
                         .ok()
                         .and_then(|arguments| arguments.items().iter().find_map(|item| item.ok()))
                         .and_then(|argument| argument.value());
-                    let range = callee.syntax().text_trimmed_range();
-                    (Some((callee.name_text(), range)), object)
+                    let function = match call.function() {
+                        Ok(AnyRExpression::RIdentifier(callee)) => {
+                            Some((callee.name_text(), callee.syntax().text_trimmed_range()))
+                        },
+                        Ok(AnyRExpression::AnyRValue(AnyRValue::RStringValue(callee))) => {
+                            string_value(&callee)
+                                .map(|name| (name, callee.syntax().text_trimmed_range()))
+                        },
+                        Ok(AnyRExpression::RNamespaceExpression(callee)) => {
+                            self.record_namespace_access(&callee, "<-");
+                            self.push_call(CallKind::Operation, None, &current);
+                            target = object;
+                            continue;
+                        },
+                        _ => None,
+                    };
+                    (function, object)
                 },
                 _ => return,
             };

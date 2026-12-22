@@ -870,6 +870,40 @@ fn an_escaped_name_binds_the_name_it_denotes() {
 }
 
 #[test]
+fn an_assignment_target_calls_only_what_r_calls() {
+    for (body, expected) in [
+        ("fa(x) <- 1", &["fa<-"][..]),
+        ("fa(x) = 1", &["fa<-"]),
+        ("1 -> fa(x)", &["fa<-"]),
+        ("'fa'(x) <- 1", &["fa<-"]),
+        ("fa(fb(x)) <- 1", &["fa<-", "fb", "fb<-"]),
+        ("fa(x)[1] <- 1", &["[<-", "fa", "fa<-"]),
+        ("x$a[1] <- 1", &["$", "$<-", "[<-"]),
+        ("pkg::fa(x) <- 1", &["fa<-"]),
+        ("pkg::fa(x)[1] <- 1", &["[<-", "fa", "fa<-"]),
+    ] {
+        let parsed = parse_source(&format!("f <- function(x) {{ {body} }}"));
+        let calls = parsed.expressions[0]
+            .calls
+            .iter()
+            .map(|call| call.callee.to_string())
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(
+            calls.iter().map(String::as_str).collect::<Vec<_>>(),
+            expected,
+            "{body}"
+        );
+    }
+    let parsed = parse_source("f <- function(x) pkg::fa(x)[1] <- 1");
+    let symbols = parsed.expressions[0]
+        .package_refs
+        .iter()
+        .map(|reference| reference.symbol.to_string())
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(symbols, ["fa".to_owned(), "fa<-".to_owned()].into());
+}
+
+#[test]
 fn syntax_calls_follow_the_binding_of_their_function() {
     use CalleeKind::{ConditionalFallthrough, DefinitelyExternal, DefinitelyLexical};
     for (body, callee, expected) in [

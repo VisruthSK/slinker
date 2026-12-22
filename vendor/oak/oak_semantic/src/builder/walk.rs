@@ -79,6 +79,10 @@ impl<R: ImportsResolver> SemanticIndexBuilder<R> {
         if !matches!(expr, AnyRExpression::RBinaryExpression(bin) if is_assignment(bin)) {
             self.record_call(expr);
         }
+        self.walk_parts(expr);
+    }
+
+    fn walk_parts(&mut self, expr: &AnyRExpression) {
         match expr {
             AnyRExpression::RIdentifier(ident) => {
                 let name = ident.name_text();
@@ -473,8 +477,16 @@ impl<R: ImportsResolver> SemanticIndexBuilder<R> {
 
         let Some((name, range)) = assignment_name(&target) else {
             // Complex target (`x$foo <- rhs`, `x[1] <- rhs`, etc.) does
-            // not represent a binding. We recurse for uses.
-            self.walk_expression(&target);
+            // not represent a binding. We recurse for uses. The target itself is
+            // not a call: `names(x) <- v` runs `names<-`, never `names`.
+            match &target {
+                AnyRExpression::RCall(call) => {
+                    if let Ok(arguments) = call.arguments() {
+                        self.walk_arguments(&arguments.items());
+                    }
+                },
+                _ => self.walk_parts(&target),
+            }
             return;
         };
 
@@ -517,6 +529,10 @@ impl<R: ImportsResolver> SemanticIndexBuilder<R> {
     }
 
     fn walk_namespace_access(&mut self, expr: &RNamespaceExpression) {
+        self.record_namespace_access(expr, "");
+    }
+
+    pub(super) fn record_namespace_access(&mut self, expr: &RNamespaceExpression, suffix: &str) {
         let Ok(operator) = expr.operator() else {
             return;
         };
@@ -542,7 +558,12 @@ impl<R: ImportsResolver> SemanticIndexBuilder<R> {
         let offset = expr.syntax().text_trimmed_range().start();
         self.walk
             .namespace_accesses
-            .push(NamespaceAccess::new(package, symbol, kind, offset));
+            .push(NamespaceAccess::new(
+                package,
+                format!("{symbol}{suffix}"),
+                kind,
+                offset,
+            ));
     }
 
     // Handle effects recognised by the scan and emit semantic calls
