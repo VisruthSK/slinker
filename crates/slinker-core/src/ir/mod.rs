@@ -6,7 +6,7 @@ pub use crate::package::{
 };
 
 use crate::package::{DataSetId, Digest, SymbolName};
-use crate::package::{NativeComponent, NativeInterface};
+use crate::package::{NativeInterface, NativeRegistration, NativeSymbolBinding};
 use crate::syntax::TextRange;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -34,9 +34,6 @@ macro_rules! id_type {
 
 id_type!(NamespaceId);
 id_type!(BindingId);
-id_type!(ValueId);
-id_type!(ClosureId);
-id_type!(EnvironmentId);
 id_type!(CodeId);
 id_type!(CodeOccurrenceId);
 id_type!(S3RegistrationId);
@@ -128,17 +125,17 @@ pub struct Binding {
     pub state: LinkBindingState,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum InitialBindingState {
-    Unbound,
-    Value(ValueId),
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LinkBindingState {
-    Materialized {
+    Unbound {
         namespace: NamespaceId,
-        initial: InitialBindingState,
+    },
+    Source {
+        namespace: NamespaceId,
+        code: CodeId,
+    },
+    Payload {
+        namespace: NamespaceId,
     },
     External {
         namespace: NamespaceId,
@@ -169,18 +166,20 @@ impl ExportTable {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug)]
 pub enum LinkNamespaceState {
-    Root(MaterializedNamespaceState),
-    Linked(MaterializedNamespaceState),
-    External { package: PackageId },
+    Root { payload: Option<PayloadBundleId> },
+    Linked { payload: Option<PayloadBundleId> },
+    External,
 }
 
-#[derive(Clone, Debug)]
-pub struct MaterializedNamespaceState {
-    pub namespace_environment: EnvironmentId,
-    pub imports_environment: EnvironmentId,
-    pub payload: Option<PayloadBundleId>,
+impl LinkNamespaceState {
+    pub fn payload(self) -> Option<PayloadBundleId> {
+        match self {
+            Self::Root { payload } | Self::Linked { payload } => payload,
+            Self::External => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -221,36 +220,6 @@ pub struct RemovedImportIr {
 pub struct ImportBindingIr {
     pub local: BindingName,
     pub target: BindingId,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum EnvironmentKind {
-    Namespace(NamespaceId),
-    Imports(NamespaceId),
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum EnvironmentParentIr {
-    Materialized(EnvironmentId),
-    BaseNamespace,
-}
-
-#[derive(Clone, Debug)]
-pub struct Environment {
-    pub kind: EnvironmentKind,
-    pub parent: EnvironmentParentIr,
-}
-
-#[derive(Clone, Debug)]
-pub struct Closure {
-    pub code: CodeId,
-    pub enclosure: EnvironmentId,
-}
-
-#[derive(Clone, Debug)]
-pub enum Value {
-    Closure(ClosureId),
-    Payload(PayloadBundleId),
 }
 
 #[derive(Clone, Debug)]
@@ -427,10 +396,25 @@ impl std::fmt::Display for InvalidRelocation {
 }
 
 #[derive(Clone, Debug)]
+pub struct LinkedNativeLoadIr {
+    pub component: ComponentName,
+    pub alias: String,
+    pub library: ResourcePath,
+    pub symbols: Vec<NativeSymbolBinding>,
+}
+
+#[derive(Clone, Debug)]
+pub struct RootDynLibIr {
+    pub component: ComponentName,
+    pub registration: Option<NativeRegistration>,
+    pub symbols: Vec<NativeSymbolBinding>,
+}
+
+#[derive(Clone, Debug)]
 pub struct NamespaceActivationIr {
     pub namespace: NamespaceId,
     pub on_load: Option<BindingId>,
-    pub native_components: Vec<NativeComponent>,
+    pub native_loads: Vec<LinkedNativeLoadIr>,
     pub exports: ExportTable,
     pub removed_bindings: Vec<BindingName>,
 }
@@ -439,8 +423,8 @@ pub struct NamespaceActivationIr {
 pub struct RootArtifactIr {
     pub description: Option<Arc<str>>,
     pub exports: ExportTable,
-    pub native_components: Vec<NativeComponent>,
-    pub on_load: Option<ClosureId>,
+    pub dynlibs: Vec<RootDynLibIr>,
+    pub on_load: Option<BindingId>,
     pub load: RootLoadIr,
 }
 
@@ -567,9 +551,6 @@ pub struct ProgramIr {
     packages: BTreeMap<PackageId, PackageIr>,
     namespaces: Vec<Namespace>,
     bindings: Vec<Binding>,
-    values: Vec<Value>,
-    closures: Vec<Closure>,
-    environments: Vec<Environment>,
     codes: Vec<CodeIr>,
     activations: Vec<NamespaceActivationIr>,
     s3_registrations: Vec<S3RegistrationIr>,
@@ -607,18 +588,6 @@ impl ProgramIr {
 
     pub fn bindings(&self) -> &[Binding] {
         &self.bindings
-    }
-
-    pub fn values(&self) -> &[Value] {
-        &self.values
-    }
-
-    pub fn closures(&self) -> &[Closure] {
-        &self.closures
-    }
-
-    pub fn environments(&self) -> &[Environment] {
-        &self.environments
     }
 
     pub fn codes(&self) -> &[CodeIr] {
@@ -693,7 +662,7 @@ impl ProgramIr {
     pub fn root_namespace(&self) -> &Namespace {
         self.namespaces
             .iter()
-            .find(|namespace| matches!(namespace.state, LinkNamespaceState::Root(_)))
+            .find(|namespace| matches!(namespace.state, LinkNamespaceState::Root { .. }))
             .expect("ProgramIr has one Root namespace")
     }
 
@@ -703,25 +672,15 @@ impl ProgramIr {
 
     pub fn binding_namespace(&self, id: BindingId) -> NamespaceId {
         match &self.binding(id).state {
-            LinkBindingState::Materialized { namespace, .. }
+            LinkBindingState::Unbound { namespace }
+            | LinkBindingState::Source { namespace, .. }
+            | LinkBindingState::Payload { namespace }
             | LinkBindingState::External { namespace, .. } => *namespace,
         }
     }
 
-    pub fn closure(&self, id: ClosureId) -> &Closure {
-        &self.closures[id.index()]
-    }
-
-    pub fn environment(&self, id: EnvironmentId) -> &Environment {
-        &self.environments[id.index()]
-    }
-
     pub fn code(&self, id: CodeId) -> &CodeIr {
         &self.codes[id.index()]
-    }
-
-    pub fn value(&self, id: ValueId) -> &Value {
-        &self.values[id.index()]
     }
 
     pub fn s3_registration(&self, id: S3RegistrationId) -> &S3RegistrationIr {
@@ -738,9 +697,6 @@ pub struct ProgramBuilder {
     packages: BTreeMap<PackageId, PackageIr>,
     namespaces: Vec<Namespace>,
     bindings: Vec<Binding>,
-    values: Vec<Value>,
-    closures: Vec<Closure>,
-    environments: Vec<Environment>,
     codes: Vec<CodeIr>,
     activations: Vec<NamespaceActivationIr>,
     s3_registrations: Vec<S3RegistrationIr>,
@@ -758,19 +714,9 @@ pub struct FinalizedNamespace {
 }
 
 #[derive(Clone, Debug)]
-pub struct MaterializedSlot {
-    pub name: BindingName,
-    pub source: MaterializedSlotSource,
-}
-
-#[derive(Clone, Debug)]
-pub enum MaterializedSlotSource {
+pub enum MaterializedSlot {
     Unbound,
-    Closure {
-        source: Arc<str>,
-        normalized_shape: Digest,
-        assigned_value_start: Option<usize>,
-    },
+    Source(CodeIr),
     Payload,
 }
 
@@ -786,9 +732,6 @@ impl ProgramBuilder {
             )]),
             namespaces: Vec::new(),
             bindings: Vec::new(),
-            values: Vec::new(),
-            closures: Vec::new(),
-            environments: Vec::new(),
             codes: Vec::new(),
             activations: Vec::new(),
             s3_registrations: Vec::new(),
@@ -846,76 +789,51 @@ impl ProgramBuilder {
         &mut self,
         package: PackageId,
         role: MaterializedRole,
-        slots: impl IntoIterator<Item = MaterializedSlot>,
+        slots: impl IntoIterator<Item = (BindingName, MaterializedSlot)>,
     ) -> FinalizedNamespace {
         let namespace = NamespaceId::from_index(self.namespaces.len());
-        let imports_environment = self.add_environment(Environment {
-            kind: EnvironmentKind::Imports(namespace),
-            parent: EnvironmentParentIr::BaseNamespace,
-        });
-        let namespace_environment = self.add_environment(Environment {
-            kind: EnvironmentKind::Namespace(namespace),
-            parent: EnvironmentParentIr::Materialized(imports_environment),
-        });
         let mut bindings = BTreeMap::new();
-        let mut payload = None;
-        for slot in slots {
-            let (initial, bundle) = match slot.source {
-                MaterializedSlotSource::Unbound => (InitialBindingState::Unbound, None),
-                MaterializedSlotSource::Payload => {
-                    let bundle = *payload.get_or_insert_with(|| {
-                        let id = PayloadBundleId::from_index(self.payload_bundles.len());
-                        self.payload_bundles.push(PayloadBundleIr {
-                            namespace,
-                            bindings: Vec::new(),
-                            closure_patches: Vec::new(),
-                            dependencies: BTreeSet::new(),
-                        });
-                        id
-                    });
-                    let value = self.add_value(Value::Payload(bundle));
-                    (InitialBindingState::Value(value), Some(bundle))
-                }
-                MaterializedSlotSource::Closure {
-                    source,
-                    normalized_shape,
-                    assigned_value_start,
-                } => {
-                    let code =
-                        self.add_code(CodeIr::new(source, normalized_shape, assigned_value_start));
-                    let closure = self.add_closure(Closure {
-                        code,
-                        enclosure: namespace_environment,
-                    });
-                    let value = self.add_value(Value::Closure(closure));
-                    (InitialBindingState::Value(value), None)
-                }
+        let mut payload = Vec::new();
+        for (name, slot) in slots {
+            let carried = matches!(slot, MaterializedSlot::Payload);
+            let state = match slot {
+                MaterializedSlot::Unbound => LinkBindingState::Unbound { namespace },
+                MaterializedSlot::Source(code) => LinkBindingState::Source {
+                    namespace,
+                    code: self.add_code(code),
+                },
+                MaterializedSlot::Payload => LinkBindingState::Payload { namespace },
             };
             let binding = self.add_binding(Binding {
-                name: slot.name.clone(),
-                state: LinkBindingState::Materialized { namespace, initial },
+                name: name.clone(),
+                state,
             });
-            if let Some(bundle) = bundle {
-                self.payload_bundles[bundle.index()].bindings.push(binding);
+            if carried {
+                payload.push(binding);
             }
             assert!(
-                bindings.insert(slot.name, binding).is_none(),
+                bindings.insert(name, binding).is_none(),
                 "duplicate namespace slot"
             );
         }
-        let state = MaterializedNamespaceState {
-            namespace_environment,
-            imports_environment,
-            payload,
-        };
+        let payload = (!payload.is_empty()).then(|| {
+            let id = PayloadBundleId::from_index(self.payload_bundles.len());
+            self.payload_bundles.push(PayloadBundleIr {
+                namespace,
+                bindings: payload,
+                closure_patches: Vec::new(),
+                dependencies: BTreeSet::new(),
+            });
+            id
+        });
         let id = self.add_namespace(Namespace {
             package,
             bindings: bindings.clone(),
             imports: BTreeMap::new(),
             import_records: Vec::new(),
             state: match role {
-                MaterializedRole::Root => LinkNamespaceState::Root(state),
-                MaterializedRole::Linked => LinkNamespaceState::Linked(state),
+                MaterializedRole::Root => LinkNamespaceState::Root { payload },
+                MaterializedRole::Linked => LinkNamespaceState::Linked { payload },
             },
             s3_registrations: Vec::new(),
         });
@@ -948,7 +866,7 @@ impl ProgramBuilder {
             bindings: slots.clone(),
             imports: BTreeMap::new(),
             import_records: Vec::new(),
-            state: LinkNamespaceState::External { package },
+            state: LinkNamespaceState::External,
             s3_registrations: Vec::new(),
         });
         assert_eq!(id, namespace);
@@ -964,27 +882,9 @@ impl ProgramBuilder {
         id
     }
 
-    pub fn add_environment(&mut self, environment: Environment) -> EnvironmentId {
-        let id = EnvironmentId::from_index(self.environments.len());
-        self.environments.push(environment);
-        id
-    }
-
-    pub fn add_value(&mut self, value: Value) -> ValueId {
-        let id = ValueId::from_index(self.values.len());
-        self.values.push(value);
-        id
-    }
-
     pub fn add_code(&mut self, code: CodeIr) -> CodeId {
         let id = CodeId::from_index(self.codes.len());
         self.codes.push(code);
-        id
-    }
-
-    pub fn add_closure(&mut self, closure: Closure) -> ClosureId {
-        let id = ClosureId::from_index(self.closures.len());
-        self.closures.push(closure);
         id
     }
 
@@ -1076,10 +976,8 @@ impl ProgramBuilder {
             .get(name)
             .map(|binding| &self.bindings[binding.index()].state)
         {
-            Some(LinkBindingState::Materialized {
-                initial: InitialBindingState::Value(value),
-                ..
-            }) => matches!(self.values[value.index()], Value::Closure(_)),
+            Some(LinkBindingState::Source { .. }) => true,
+            Some(LinkBindingState::Payload { .. }) => false,
             _ => match owner.imports.get(name) {
                 None => true,
                 Some(ImportSlotIr::Bound(target)) => !self.is_linked_binding(*target),
@@ -1091,7 +989,7 @@ impl ProgramBuilder {
     fn is_linked_binding(&self, binding: BindingId) -> bool {
         matches!(
             self.namespaces[self.binding_namespace(binding).index()].state,
-            LinkNamespaceState::Linked(_)
+            LinkNamespaceState::Linked { .. }
         )
     }
 
@@ -1107,10 +1005,7 @@ impl ProgramBuilder {
     }
 
     pub fn payload_bundle(&self, namespace: NamespaceId) -> Option<PayloadBundleId> {
-        match &self.namespaces[namespace.index()].state {
-            LinkNamespaceState::Root(state) | LinkNamespaceState::Linked(state) => state.payload,
-            LinkNamespaceState::External { .. } => None,
-        }
+        self.namespaces[namespace.index()].state.payload()
     }
 
     pub fn add_payload_closure(
@@ -1141,9 +1036,9 @@ impl ProgramBuilder {
             return Ok(None);
         }
         let dependency = match self.namespaces[namespace.index()].state {
-            LinkNamespaceState::Root(_) => return Err(InvalidPayloadDependency::RootNamespace),
-            LinkNamespaceState::Linked(_) => PayloadDependency::Linked(namespace),
-            LinkNamespaceState::External { .. } => PayloadDependency::External(namespace),
+            LinkNamespaceState::Root { .. } => return Err(InvalidPayloadDependency::RootNamespace),
+            LinkNamespaceState::Linked { .. } => PayloadDependency::Linked(namespace),
+            LinkNamespaceState::External => PayloadDependency::External(namespace),
         };
         bundle.dependencies.insert(dependency);
         Ok(Some(dependency))
@@ -1231,34 +1126,18 @@ impl ProgramBuilder {
         }
     }
 
-    pub fn binding_closure(&self, binding: BindingId) -> Option<ClosureId> {
-        let LinkBindingState::Materialized {
-            initial: InitialBindingState::Value(value),
-            ..
-        } = &self.bindings[binding.index()].state
-        else {
-            return None;
-        };
-        let Value::Closure(closure) = &self.values[value.index()] else {
-            return None;
-        };
-        Some(*closure)
-    }
-
     pub fn binding_is_payload(&self, binding: BindingId) -> bool {
-        let LinkBindingState::Materialized {
-            initial: InitialBindingState::Value(value),
-            ..
-        } = &self.bindings[binding.index()].state
-        else {
-            return false;
-        };
-        matches!(self.values[value.index()], Value::Payload(_))
+        matches!(
+            self.bindings[binding.index()].state,
+            LinkBindingState::Payload { .. }
+        )
     }
 
     pub fn binding_code(&self, binding: BindingId) -> Option<CodeId> {
-        self.binding_closure(binding)
-            .map(|closure| self.closures[closure.index()].code)
+        match self.bindings[binding.index()].state {
+            LinkBindingState::Source { code, .. } => Some(code),
+            _ => None,
+        }
     }
 
     pub fn binding_name(&self, binding: BindingId) -> &str {
@@ -1267,7 +1146,9 @@ impl ProgramBuilder {
 
     pub fn binding_namespace(&self, binding: BindingId) -> NamespaceId {
         match &self.bindings[binding.index()].state {
-            LinkBindingState::Materialized { namespace, .. }
+            LinkBindingState::Unbound { namespace }
+            | LinkBindingState::Source { namespace, .. }
+            | LinkBindingState::Payload { namespace }
             | LinkBindingState::External { namespace, .. } => *namespace,
         }
     }
@@ -1279,9 +1160,6 @@ impl ProgramBuilder {
             packages: self.packages,
             namespaces: self.namespaces,
             bindings: self.bindings,
-            values: self.values,
-            closures: self.closures,
-            environments: self.environments,
             codes: self.codes,
             activations: self.activations,
             s3_registrations: self.s3_registrations,

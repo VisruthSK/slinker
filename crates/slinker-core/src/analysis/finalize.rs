@@ -14,10 +14,10 @@ use crate::ir::ResourceIr;
 use crate::ir::{
     BindingId, BindingName, ClosureHome, CodeId, ExportTable, ExternalPackageContract,
     FinalizedNamespace, GenericHome, ImportRecordIr, ImportSlotIr, InvalidDataset,
-    InvalidPayloadDependency, InvalidRelocation, MaterializedRole, MaterializedSlot,
-    MaterializedSlotSource, NamespaceId, ObjectStep, PackageRole as LinkedPackageRole,
-    PayloadDependency, ProgramBuilder, ProgramIr, ROOT_ON_LOAD_BINDING, ROOT_RUNTIME_BINDING,
-    RelocationTarget, RemovedImportIr, RootArtifactIr, TargetContract,
+    InvalidPayloadDependency, InvalidRelocation, LinkedNativeLoadIr, MaterializedRole,
+    MaterializedSlot, NamespaceId, ObjectStep, PackageRole as LinkedPackageRole, PayloadDependency,
+    ProgramBuilder, ProgramIr, ROOT_ON_LOAD_BINDING, ROOT_RUNTIME_BINDING, RelocationTarget,
+    RemovedImportIr, RootArtifactIr, RootDynLibIr, TargetContract,
 };
 use crate::metadata::{
     Relation, RelationField, intersect_requirements, relations, required_runtime_relations,
@@ -27,8 +27,7 @@ use crate::package::PackageImage;
 use crate::package::PackageSources;
 use crate::package::reachable_environment_labels;
 use crate::package::{
-    EnvironmentLabel, ImportSpec, NativeComponent, PackageAvailability, PackageId, PackageName,
-    PackageProvider,
+    EnvironmentLabel, ImportSpec, PackageAvailability, PackageId, PackageName, PackageProvider,
 };
 use crate::profile::{self, Probe};
 use crate::source::generated_description;
@@ -256,7 +255,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
             builder.add_activation(NamespaceActivationIr {
                 namespace,
                 on_load: namespaces.on_load.get(&namespace).copied(),
-                native_components: namespaces
+                native_loads: namespaces
                     .linked_natives
                     .remove(&namespace)
                     .unwrap_or_default(),
@@ -265,16 +264,10 @@ impl<P: PackageProvider> AnalyzerState<P> {
             });
         }
         let root_namespace = namespaces.ids[&self.packages.name(root)].namespace;
-        let root_on_load = namespaces
-            .on_load
-            .get(&root_namespace)
-            .and_then(|&binding| {
-                let closure = builder.binding_closure(binding);
-                if closure.is_none() {
-                    issues.push(FinalizationIssue::RootOnLoadNotRelocatable);
-                }
-                closure
-            });
+        let root_on_load = namespaces.on_load.get(&root_namespace).copied();
+        if root_on_load.is_some_and(|binding| builder.binding_code(binding).is_none()) {
+            issues.push(FinalizationIssue::RootOnLoadNotRelocatable);
+        }
         profile::scoped(Probe::FinalizeRelocations, || {
             self.plan_relocations(&mut builder, &namespaces.ids, &mut issues)
         })?;
@@ -283,7 +276,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
         let program = builder.finish(RootArtifactIr {
             description,
             exports: root_exports,
-            native_components: namespaces.root_natives,
+            dynlibs: namespaces.root_dynlibs,
             on_load: root_on_load,
             load,
         });
@@ -396,36 +389,27 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     }
                 }
             }
-            let slots = names.iter().map(|name| {
-                let source = match image.binding(name) {
-                    None => MaterializedSlotSource::Unbound,
-                    Some(binding) => {
-                        match (&binding.object.closure, {
-                            let key = (package, SourceKey::Binding(name.clone()));
-                            let parses = self.parses.lock();
-                            parses
-                                .shape(&key)
-                                .cloned()
-                                .map(|shape| (shape, parses.assigned_value_start(&key)))
-                        }) {
-                            (Some(closure), Some((normalized_shape, assigned_value_start)))
+            let slots = names.into_iter().map(|name| {
+                let slot = image
+                    .binding(&name)
+                    .map_or(MaterializedSlot::Unbound, |binding| {
+                        let key = (package, SourceKey::Binding(name.clone()));
+                        let parses = self.parses.lock();
+                        match (&binding.object.closure, parses.shape(&key)) {
+                            (Some(closure), Some(shape))
                                 if closure.environment == namespace_label
                                     && !binding.object.has_attributes =>
                             {
-                                MaterializedSlotSource::Closure {
-                                    source: Arc::clone(&closure.source),
-                                    normalized_shape,
-                                    assigned_value_start,
-                                }
+                                MaterializedSlot::Source(CodeIr::new(
+                                    Arc::clone(&closure.source),
+                                    shape.clone(),
+                                    parses.assigned_value_start(&key),
+                                ))
                             }
-                            _ => MaterializedSlotSource::Payload,
+                            _ => MaterializedSlot::Payload,
                         }
-                    }
-                };
-                MaterializedSlot {
-                    name: name.clone(),
-                    source,
-                }
+                    });
+                (name, slot)
             });
             let namespace = builder.finish_materialized_namespace(package, materialized, slots);
             if image.index.lifecycle.on_load {
@@ -469,19 +453,39 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 );
             }
             match materialized {
-                MaterializedRole::Root => namespaces.root_natives.clone_from(&image.index.dynlibs),
-                MaterializedRole::Linked => {
-                    namespaces
-                        .linked_natives
-                        .insert(namespace.namespace, image.index.dynlibs.clone());
+                MaterializedRole::Root => {
+                    namespaces.root_dynlibs = image
+                        .index
+                        .dynlibs
+                        .iter()
+                        .map(|native| RootDynLibIr {
+                            component: native.name.clone(),
+                            registration: native.registration.clone(),
+                            symbols: native.symbols.clone(),
+                        })
+                        .collect();
                 }
-            }
-            for native in &image.index.dynlibs {
-                if let (LinkedPackageRole::Linked, Some(_)) = (role, native.library.path()) {
-                    builder.add_resource(ResourceIr {
-                        package,
-                        path: crate::package::ResourcePath::native_libraries(),
-                    });
+                MaterializedRole::Linked => {
+                    let loads = image
+                        .index
+                        .dynlibs
+                        .iter()
+                        .filter_map(|native| {
+                            Some(LinkedNativeLoadIr {
+                                component: native.name.clone(),
+                                alias: native.alias.clone(),
+                                library: native.library.path()?.clone(),
+                                symbols: native.bindings().collect(),
+                            })
+                        })
+                        .collect::<Vec<_>>();
+                    if !loads.is_empty() {
+                        builder.add_resource(ResourceIr {
+                            package,
+                            path: crate::package::ResourcePath::native_libraries(),
+                        });
+                    }
+                    namespaces.linked_natives.insert(namespace.namespace, loads);
                 }
             }
             namespaces.ids.insert(package_name, namespace);
@@ -1398,8 +1402,8 @@ type LinkedActivationContents = (ExportTable, Vec<BindingName>);
 struct FinalizedNamespaces {
     ids: HashMap<PackageName, FinalizedNamespace>,
     on_load: HashMap<NamespaceId, BindingId>,
-    root_natives: Vec<NativeComponent>,
-    linked_natives: HashMap<NamespaceId, Vec<NativeComponent>>,
+    root_dynlibs: Vec<RootDynLibIr>,
+    linked_natives: HashMap<NamespaceId, Vec<LinkedNativeLoadIr>>,
 }
 
 fn activation_order<C>(

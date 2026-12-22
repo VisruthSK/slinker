@@ -1,7 +1,6 @@
 use slinker_core::ir::{
-    BindingId, ClosureHome, ClosureId, CodeId, EnvironmentId, EnvironmentKind, ImportSlotIr,
-    InitialBindingState, LinkBindingState, LinkNamespaceState, NamespaceId, PackageId, ProgramIr,
-    RelocationTarget, ResourceId, S3RegistrationId, Value, ValueId,
+    BindingId, ClosureHome, CodeId, ImportSlotIr, LinkBindingState, LinkNamespaceState,
+    NamespaceId, PackageId, ProgramIr, RelocationTarget, ResourceId, S3RegistrationId,
 };
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
@@ -35,36 +34,6 @@ impl<'a> Canonical<'a> {
     fn code(&self, id: CodeId) -> String {
         let code = self.program.code(id);
         format!("code[{}|{}]", code.normalized_shape(), code.source())
-    }
-
-    fn environment(&self, id: EnvironmentId) -> String {
-        match self.program.environment(id).kind {
-            EnvironmentKind::Namespace(namespace) => {
-                format!("ns-env({})", self.namespace(namespace))
-            }
-            EnvironmentKind::Imports(namespace) => {
-                format!("imports-env({})", self.namespace(namespace))
-            }
-        }
-    }
-
-    fn closure(&self, id: ClosureId) -> String {
-        let closure = self.program.closure(id);
-        format!(
-            "closure({} in {})",
-            self.code(closure.code),
-            self.environment(closure.enclosure)
-        )
-    }
-
-    fn value(&self, id: ValueId) -> String {
-        match self.program.value(id) {
-            Value::Closure(closure) => self.closure(*closure),
-            Value::Payload(bundle) => format!(
-                "payload({})",
-                self.namespace(self.program.payload_bundle(*bundle).namespace())
-            ),
-        }
     }
 
     fn resource(&self, id: ResourceId) -> String {
@@ -137,27 +106,17 @@ impl<'a> Canonical<'a> {
         }
         for namespace in program.namespaces() {
             let key = self.package(namespace.package);
-            match &namespace.state {
-                LinkNamespaceState::Root(state) | LinkNamespaceState::Linked(state) => lines
-                    .insert(format!(
-                        "namespace {key} materialized {} {} payload={:?}",
-                        self.environment(state.namespace_environment),
-                        self.environment(state.imports_environment),
-                        state.payload.map(
-                            |bundle| self.namespace(program.payload_bundle(bundle).namespace())
-                        ),
-                    )),
-                LinkNamespaceState::External { package } => lines.insert(format!(
-                    "namespace {key} external {}",
-                    self.package(*package)
-                )),
+            let state = match namespace.state {
+                LinkNamespaceState::Root { .. } => "root",
+                LinkNamespaceState::Linked { .. } => "linked",
+                LinkNamespaceState::External => "external",
             };
+            lines.insert(format!("namespace {key} {state}"));
             for (name, binding) in &namespace.bindings {
                 let state = match &program.binding(*binding).state {
-                    LinkBindingState::Materialized { initial, .. } => match initial {
-                        InitialBindingState::Unbound => "unbound".to_owned(),
-                        InitialBindingState::Value(value) => self.value(*value),
-                    },
+                    LinkBindingState::Unbound { .. } => "unbound".to_owned(),
+                    LinkBindingState::Source { code, .. } => self.code(*code),
+                    LinkBindingState::Payload { .. } => "payload".to_owned(),
                     LinkBindingState::External { access, .. } => format!("external {access:?}"),
                 };
                 lines.insert(format!("binding {key}::{name} = {state}"));
@@ -175,9 +134,6 @@ impl<'a> Canonical<'a> {
             for registration in &namespace.s3_registrations {
                 lines.insert(format!("namespace-s3 {key} {}", self.s3(*registration)));
             }
-        }
-        for registration in program.s3_registrations().iter().enumerate() {
-            let _ = registration;
         }
         for (_, resource) in program.indexed_resources() {
             lines.insert(format!(
@@ -239,7 +195,7 @@ impl<'a> Canonical<'a> {
                 "activation {} on_load={:?} natives={:?} exports={:?} removed={:?}",
                 self.namespace(activation.namespace),
                 activation.on_load.map(|binding| self.binding(binding)),
-                activation.native_components,
+                activation.native_loads,
                 activation.exports.names(),
                 activation.removed_bindings,
             ));
@@ -249,8 +205,8 @@ impl<'a> Canonical<'a> {
             "root-artifact description={:?} exports={:?} natives={:?} on_load={:?}",
             root.description,
             root.exports.names(),
-            root.native_components,
-            root.on_load.map(|closure| self.closure(closure)),
+            root.dynlibs,
+            root.on_load.map(|binding| self.binding(binding)),
         ));
         for (stage, load) in [
             ("before", root.load.before_bootstrap()),
