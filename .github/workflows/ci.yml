@@ -142,8 +142,22 @@ jobs:
 
       - run: cargo nextest run --locked --workspace --tests --all-features --no-fail-fast
 
-      - if: matrix.os == 'ubuntu-latest' && matrix.r == 'release'
-        run: cargo build --locked --release --all-features
+  release:
+    name: Release build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - run: cargo build --locked --release --all-features
 
   bench:
     name: Benchmarks

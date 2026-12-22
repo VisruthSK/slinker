@@ -1,6 +1,6 @@
 mod common;
 
-use common::{assert_success, discover_r_home, install_package, run_r, slinker};
+use common::{assert_success, discover_r_home, install_package, install_packages, run_r, slinker};
 use std::fs;
 use std::path::Path;
 
@@ -14,7 +14,7 @@ fn package(path: &Path, name: &str, imports: &str, code: &str) {
 #[test]
 fn structural_payload_members_retain_each_callable_as_in_original_r() {
     let r = discover_r_home();
-    for (label, members, call) in [
+    let cases = [
         (
             "intrinsic",
             "list(function() if (is.function(.Generic)) hidden() else 'wrong')",
@@ -65,57 +65,60 @@ fn structural_payload_members_retain_each_callable_as_in_original_r() {
             "structure(expression(1L), callback=function() hidden())",
             "attr(bundle, 'callback')()",
         ),
-    ] {
-        let temp = tempfile::tempdir().unwrap();
-        let original = temp.path().join("original");
-        fs::create_dir(&original).unwrap();
-        let dep = temp.path().join("dep");
-        package(
-            &dep,
-            "sounddep",
-            "",
-            &format!(
-                "hidden <- function() 'expected'\n`TRUE` <- hidden\n.Generic <- hidden\nSummary.foo <- function(..., na.rm=FALSE) 'expected'\nbundle <- {members}\nrun <- function() {call}\n"
-            ),
-        );
-        install_package(&r, &dep, &original);
-        let root = temp.path().join("root");
-        package(
-            &root,
-            "soundroot",
-            "Imports: sounddep\n",
-            "run <- function() sounddep::run()",
-        );
-        install_package(&r, &root, &original);
-        let oracle = "stopifnot(identical(soundroot::run(), 'expected'))";
-        run_r(&r, &original, oracle);
-        let output = temp.path().join("generated");
-        let result = slinker(&[
-            "build".as_ref(),
-            root.as_os_str(),
-            "--lib".as_ref(),
-            original.as_os_str(),
-            "--output".as_ref(),
-            output.as_os_str(),
-        ]);
-        assert_success(&result, &format!("build {label} payload"));
-        let generated = temp.path().join("generated-library");
-        fs::create_dir(&generated).unwrap();
-        install_package(&r, &output, &generated);
-        for mode in ["absent", "installed", "loaded"] {
-            let libraries = if mode == "absent" {
-                generated.clone().into_os_string()
-            } else {
-                std::env::join_paths([&generated, &original]).unwrap()
-            };
-            let preload = if mode == "loaded" {
-                "loadNamespace('sounddep');"
-            } else {
-                ""
-            };
-            run_r(&r, libraries, &format!("{preload} {oracle}"));
-        }
+    ];
+    let temp = tempfile::tempdir().unwrap();
+    let original = temp.path().join("original");
+    fs::create_dir(&original).unwrap();
+    let mut code = String::from(
+        "`TRUE` <- function() 'expected'\n.Generic <- function() 'expected'\nSummary.foo <- function(..., na.rm=FALSE) 'expected'\n",
+    );
+    let mut calls = Vec::new();
+    for (label, members, call) in cases {
+        let hidden = format!("hidden_{label}");
+        let bundle = format!("bundle_{label}");
+        code.push_str(&format!(
+            "{hidden} <- function() 'expected'\n{bundle} <- {}\n",
+            members.replace("hidden", &hidden)
+        ));
+        calls.push(format!("{label} = {}", call.replace("bundle", &bundle)));
     }
+    code.push_str(&format!("run <- function() c({})\n", calls.join(", ")));
+    let dep = temp.path().join("dep");
+    package(&dep, "sounddep", "", &code);
+    let root = temp.path().join("root");
+    package(
+        &root,
+        "soundroot",
+        "Imports: sounddep\n",
+        "run <- function() sounddep::run()",
+    );
+    install_packages(&r, &[&dep, &root], &original);
+    let oracle = format!(
+        "values <- soundroot::run(); wrong <- names(values)[values != 'expected']; if (length(values) != {} || length(wrong)) stop('wrong members: ', toString(wrong))",
+        cases.len()
+    );
+    run_r(&r, &original, &oracle);
+    let output = temp.path().join("generated");
+    let result = slinker(&[
+        "build".as_ref(),
+        root.as_os_str(),
+        "--lib".as_ref(),
+        original.as_os_str(),
+        "--output".as_ref(),
+        output.as_os_str(),
+    ]);
+    assert_success(&result, "build structural payloads");
+    let generated = temp.path().join("generated-library");
+    fs::create_dir(&generated).unwrap();
+    install_package(&r, &output, &generated);
+    run_r(&r, &generated, &oracle);
+    let installed = std::env::join_paths([&generated, &original]).unwrap();
+    run_r(&r, &installed, &oracle);
+    run_r(
+        &r,
+        &installed,
+        &format!("loadNamespace('sounddep'); {oracle}"),
+    );
 }
 
 #[test]

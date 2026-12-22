@@ -115,12 +115,44 @@ pub fn install_package_using(
     library: &Path,
     libraries: impl AsRef<OsStr>,
 ) {
+    install_packages_using(r_home, &[package], library, libraries);
+}
+
+pub fn install_packages_using(
+    r_home: &Path,
+    packages: &[&Path],
+    library: &Path,
+    libraries: impl AsRef<OsStr>,
+) {
     let output = Command::new(r_executable(r_home))
         .args(["CMD", "INSTALL", "--no-test-load"])
         .arg(format!("--library={}", library.display()))
-        .arg(package)
+        .args(packages)
         .env("R_LIBS", libraries.as_ref())
         .output()
         .expect("R CMD INSTALL");
     assert_success(&output, "R CMD INSTALL");
+}
+
+pub fn tree(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut files = Vec::new();
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(directory) = pending.pop() {
+        for entry in fs::read_dir(&directory).expect("list").flatten() {
+            if entry.path().is_dir() {
+                pending.push(entry.path());
+            } else {
+                files.push((
+                    entry
+                        .path()
+                        .strip_prefix(root)
+                        .expect("relative")
+                        .to_path_buf(),
+                    fs::read(entry.path()).expect("read"),
+                ));
+            }
+        }
+    }
+    files.sort();
+    files
 }
