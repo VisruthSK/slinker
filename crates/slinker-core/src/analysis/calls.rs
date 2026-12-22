@@ -810,29 +810,33 @@ impl<P: PackageProvider> AnalyzerState<P> {
         if self.is_root(site.package) || self.packages.is_platform(external) {
             return Ok(());
         }
-        if self.external_observes_caller(external, binding)? {
+        if self.external_may_observe_caller(external, binding)? {
             self.diagnostic(site.node, site.package, Some(site.binding), RejectCode::DynamicLookup,
-                format!("External `{}::{binding}` observes its caller frame, whose Linked bindings are not preserved by this call contract", self.packages.name(external)), Some(call.span.clone()));
+                format!("External `{}::{binding}` may observe its caller frame, whose Linked bindings are not preserved by this call contract", self.packages.name(external)), Some(call.span.clone()));
         }
         Ok(())
     }
 
-    fn external_observes_caller(&self, external: PackageId, binding: &str) -> Result<bool> {
+    fn external_may_observe_caller(&self, external: PackageId, binding: &str) -> Result<bool> {
         let callable = CallableId {
             package: external,
             binding: binding.into(),
         };
-        if let Some(observes) = self.external_caller_observers.lock().get(&callable) {
-            return Ok(*observes);
+        if let Some(may_observe) = self.external_caller_observers.lock().get(&callable) {
+            return Ok(*may_observe);
         }
-        let observes = self.external_source_observes_caller(external, binding)?;
+        let may_observe = self.external_source_may_observe_caller(external, binding)?;
         self.external_caller_observers
             .lock()
-            .insert(callable, observes);
-        Ok(observes)
+            .insert(callable, may_observe);
+        Ok(may_observe)
     }
 
-    fn external_source_observes_caller(&self, external: PackageId, binding: &str) -> Result<bool> {
+    fn external_source_may_observe_caller(
+        &self,
+        external: PackageId,
+        binding: &str,
+    ) -> Result<bool> {
         let image = self.packages.binding_image(external, binding)?;
         let Some(closure) = image
             .binding(binding)
@@ -847,7 +851,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
             closure.source.clone(),
         );
         let Ok(parsed) = crate::syntax::OakParser.parse_binding(source, &closure.source) else {
-            return Ok(false);
+            return Ok(true);
         };
         Ok(parsed
             .expressions
