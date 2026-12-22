@@ -99,7 +99,6 @@ acceptance cases here.
 ## Next up
 
 1. Track K: support S4 class objects and closed generics, with voucher (fs Linked) as the milestone.
-2. Track H: measure worker phases and semantic coordination after the correctness oracles are fixed. Public explanation simplification is an independent optional schema change.
 
 ---
 
@@ -158,20 +157,6 @@ Done when:
   blocks;
 - `cran_packages.rs` runs voucher's own tests with fs Linked and cli External, and they pass. The
   existing case with both Linked keeps asserting its block until cli is supported.
-
----
-
-## Track H: Static analysis performance
-
-- Measure worker startup, IPC, parsing, filesystem fingerprinting, SQLite serialization, and semantic graph work separately. Keep function-level retention and an independent correctness oracle fixed.
-- Evaluate a single owner of semantic mutation with immutable parallel observations. Replace semantic-thread claims/waits/locks only after program/blocker/provenance equivalence and sequential measurements justify it.
-- Remove dead interpreter/query counters. Use real semantic work counts, and compare actual cold/warm/edit results outside timed regions; counts alone are not a correctness oracle.
-- Keep SQLite for the analysis cache; do not introduce an ORM or semantic incrementality for storage.
-
-Done when:
-- cold, warm, and one-file-edit measurements use the same semantic workload;
-- the soundness and installation-independence corpus passes unchanged;
-- any coordination replacement removes its superseded scheduler/locking mechanism, and reports measured tradeoffs without restoring query/allocation interpretation.
 
 ---
 

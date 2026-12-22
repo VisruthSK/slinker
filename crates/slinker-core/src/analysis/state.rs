@@ -365,9 +365,6 @@ impl<P: PackageProvider> AnalyzerState<P> {
             let _store = profile::span(Probe::StoreBindingImage);
             self.packages.binding_image(package, binding)?
         };
-        {
-            let _merge = profile::span(Probe::ObjectsMerge);
-        }
         let sources = partial
             .bindings
             .values()
