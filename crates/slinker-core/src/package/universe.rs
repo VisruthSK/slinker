@@ -243,9 +243,9 @@ impl<P: PackageProvider> TargetUniverse<P> {
         self.store.prefetch_canonical_syntax(sources)
     }
 
-    pub fn prefetch_binding_images(&self, id: PackageId, names: &[&str]) -> Result<()> {
+    pub fn queue_binding_images(&self, id: PackageId, names: &[&str]) -> Result<()> {
         self.store
-            .prefetch_binding_images(&self.entry(id).package, names)
+            .queue_binding_images(&self.entry(id).package, names)
     }
 }
 

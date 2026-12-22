@@ -352,7 +352,7 @@ pub trait PackageProvider: PackageResolver {
     fn prefetch_canonical_syntax(&self, _sources: &[&str]) -> Result<()> {
         Ok(())
     }
-    fn prefetch_binding_images(&self, _package: &InstalledPackage, _names: &[&str]) -> Result<()> {
+    fn queue_binding_images(&self, _package: &InstalledPackage, _names: &[&str]) -> Result<()> {
         Ok(())
     }
 }
@@ -998,19 +998,13 @@ impl PackageProvider for PackageStore {
         Ok(image)
     }
 
-    fn prefetch_binding_images(&self, package: &InstalledPackage, names: &[&str]) -> Result<()> {
+    fn queue_binding_images(&self, package: &InstalledPackage, names: &[&str]) -> Result<()> {
         let batcher = self.binding_batcher(&package.identity);
         let index = self.index(package)?;
-        let mut submitted = false;
         for name in names {
-            submitted |= self
-                .submit_binding(&batcher, package, &index, name)
-                .is_some();
-        }
-        if submitted {
-            batcher.lead(&self.lanes, &|client, names| {
-                self.execute_bindings(package, &index, client, names)
-            });
+            if index.binding_names.contains(*name) {
+                self.submit_binding(&batcher, package, &index, name);
+            }
         }
         Ok(())
     }
