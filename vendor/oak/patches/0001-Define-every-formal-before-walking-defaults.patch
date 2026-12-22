@@ -1,0 +1,45 @@
+Subject: [PATCH] Define every formal before walking defaults
+
+---
+ crates/oak_semantic/src/builder/walk.rs | 18 ++++++++----------
+ 1 file changed, 8 insertions(+), 10 deletions(-)
+
+diff --git a/crates/oak_semantic/src/builder/walk.rs b/crates/oak_semantic/src/builder/walk.rs
+index 128b209d..6a8af2d7 100644
+--- a/crates/oak_semantic/src/builder/walk.rs
++++ b/crates/oak_semantic/src/builder/walk.rs
+@@ -361,13 +361,17 @@ impl<R: ImportsResolver> SemanticIndexBuilder<R> {
+     }
+ 
+     fn walk_parameters(&mut self, params: &RParameters) {
+-        for param in params.items().iter() {
+-            let Ok(param) = param else { continue };
+-            self.walk_parameter(&param);
++        for param in params.items().iter().flatten() {
++            self.define_parameter(&param);
++        }
++        for param in params.items().iter().flatten() {
++            if let Some(value) = param.default().and_then(|default| default.value().ok()) {
++                self.walk_expression(&value);
++            }
+         }
+     }
+ 
+-    fn walk_parameter(&mut self, param: &RParameter) {
++    fn define_parameter(&mut self, param: &RParameter) {
+         let flags = SymbolFlags::IS_BOUND.union(SymbolFlags::IS_PARAMETER);
+ 
+         if let Ok(name) = param.name() {
+@@ -399,12 +403,6 @@ impl<R: ImportsResolver> SemanticIndexBuilder<R> {
+                 AnyRParameterName::RBogusParameterName(_) => {},
+             }
+         }
+-
+-        if let Some(default) = param.default() {
+-            if let Ok(value) = default.value() {
+-                self.walk_expression(&value);
+-            }
+-        }
+     }
+ 
+     fn walk_assignment(&mut self, op: &RBinaryExpression) {

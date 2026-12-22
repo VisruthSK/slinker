@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
+exclude = ["vendor"]
 
 [workspace.package]
 version = "0.1.0"
@@ -37,7 +38,7 @@ air_r_syntax = { git = "https://github.com/posit-dev/air", rev = "1fb34aa2eecc7a
 biome_rowan = { git = "https://github.com/biomejs/biome", rev = "8c43bc0b620e0db4ec841ae20756acedcead9599" }
 
 # Oak semantic analysis only. Do not pull Ark runtime/LSP/Jupyter crates.
-oak_semantic = { git = "https://github.com/posit-dev/ark", rev = "f9c03a51e6eee989b4d28a29fc8a6172ed2b9cac" }
+oak_semantic = { path = "vendor/oak/oak_semantic" }
 oak_core = { git = "https://github.com/posit-dev/ark", rev = "f9c03a51e6eee989b4d28a29fc8a6172ed2b9cac" }
 harp = { git = "https://github.com/posit-dev/ark", rev = "f9c03a51e6eee989b4d28a29fc8a6172ed2b9cac" }
 libr = { git = "https://github.com/posit-dev/ark", rev = "f9c03a51e6eee989b4d28a29fc8a6172ed2b9cac" }

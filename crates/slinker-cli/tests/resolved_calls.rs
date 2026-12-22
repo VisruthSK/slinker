@@ -218,7 +218,7 @@ fn external_caller_frame_reflection_blocks_before_removing_its_target() {
 }
 
 #[test]
-fn loop_bindings_with_unproved_evaluation_block_before_publication() {
+fn loop_bindings_follow_r_evaluation_order() {
     for (entry, expected) in [
         ("function() { for (values in values) {}; values }", "3L"),
         (
@@ -267,14 +267,17 @@ fn loop_bindings_with_unproved_evaluation_block_before_publication() {
         run_r(&r_home, &original, &oracle);
         let output = work.path().join("output");
         let result = build(&source, &output, &original, &work.path().join("cache"), "1");
-        assert!(
-            !result.status.success(),
-            "unproven loop binding built: {entry}"
-        );
-        assert!(String::from_utf8_lossy(&result.stderr).contains("for-loop binding"));
-        assert!(
-            !output.exists(),
-            "unproven loop-sequence build published output"
+        assert_success(&result, entry);
+        let generated = work.path().join("generated");
+        fs::create_dir(&generated).unwrap();
+        install_package(&r_home, &output, &generated);
+        run_r(&r_home, &generated, &oracle);
+        let installed = std::env::join_paths([&generated, &original]).unwrap();
+        run_r(&r_home, &installed, &oracle);
+        run_r(
+            &r_home,
+            &installed,
+            &format!("loadNamespace('sequencedep'); {oracle}"),
         );
     }
 }

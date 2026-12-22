@@ -1,0 +1,133 @@
+Subject: [PATCH] Report whether a superassignment target is bound
+
+---
+ crates/oak_semantic/src/builder.rs        |  9 +++++++--
+ crates/oak_semantic/src/builder/walk.rs   |  8 ++++++++
+ crates/oak_semantic/src/semantic_index.rs | 19 +++++++++++++++++++
+ 3 files changed, 34 insertions(+), 2 deletions(-)
+
+diff --git a/crates/oak_semantic/src/builder.rs b/crates/oak_semantic/src/builder.rs
+index c9f1c4da..0ae0a06b 100644
+--- a/crates/oak_semantic/src/builder.rs
++++ b/crates/oak_semantic/src/builder.rs
+@@ -67,6 +67,7 @@ use crate::semantic_index::ScopeKind;
+ use crate::semantic_index::SemanticCall;
+ use crate::semantic_index::SemanticDiagnostic;
+ use crate::semantic_index::SemanticIndex;
++use crate::semantic_index::SuperTarget;
+ use crate::semantic_index::SymbolFlags;
+ use crate::semantic_index::SymbolId;
+ use crate::semantic_index::SymbolTableBuilder;
+@@ -204,6 +205,7 @@ struct WalkState {
+     bindings_at_sources: BindingTimelineBuilder,
+     /// Flow states at each `break` and `next` of the enclosing loops.
+     loop_jumps: Vec<(ScopeId, Vec<FlowSnapshot>)>,
++    super_targets: FxHashMap<TextRange, SuperTarget>,
+ }
+ 
+ impl<R: ImportsResolver> SemanticIndexBuilder<R> {
+@@ -264,6 +266,7 @@ impl<R: ImportsResolver> SemanticIndexBuilder<R> {
+                 namespace_accesses: Vec::new(),
+                 bindings_at_sources: BindingTimelineBuilder::default(),
+                 loop_jumps: Vec::new(),
++                super_targets: FxHashMap::default(),
+             },
+         }
+     }
+@@ -399,7 +402,7 @@ impl<R: ImportsResolver> SemanticIndexBuilder<R> {
+         self.callee_dependencies
+             .sort_by_key(|dependency| (dependency.range.start(), dependency.range.end()));
+ 
+-        SemanticIndex::new(
++        let mut index = SemanticIndex::new(
+             self.scopes,
+             symbol_tables,
+             self.walk.definitions,
+@@ -412,7 +415,9 @@ impl<R: ImportsResolver> SemanticIndexBuilder<R> {
+             self.diagnostics,
+             file_final_bindings,
+             self.walk.bindings_at_sources,
+-        )
++        );
++        index.super_targets = self.walk.super_targets;
++        index
+     }
+ }
+ 
+diff --git a/crates/oak_semantic/src/builder/walk.rs b/crates/oak_semantic/src/builder/walk.rs
+index af6976ec..e1f34ec0 100644
+--- a/crates/oak_semantic/src/builder/walk.rs
++++ b/crates/oak_semantic/src/builder/walk.rs
+@@ -58,6 +58,7 @@ use crate::semantic_index::ScopeKind;
+ use crate::semantic_index::SemanticCall;
+ use crate::semantic_index::SemanticCallKind;
+ use crate::semantic_index::SemanticDiagnostic;
++use crate::semantic_index::SuperTarget;
+ use crate::semantic_index::SymbolFlags;
+ use crate::semantic_index::SymbolId;
+ use crate::semantic_index::Use;
+@@ -979,6 +980,13 @@ impl<R: ImportsResolver> SemanticIndexBuilder<R> {
+             range,
+         });
+         self.walk.use_def_maps[target_scope].ensure_symbol(target_symbol);
++        if target_scope != ScopeId::from(0) {
++            let is_bound = !self.walk.use_def_maps[target_scope].is_may_be_unbound(target_symbol);
++            self.walk.super_targets.insert(range, SuperTarget {
++                scope: target_scope,
++                is_bound,
++            });
++        }
+         self.walk.use_def_maps[target_scope].record_super_definition(target_symbol, target_def_id);
+     }
+ 
+diff --git a/crates/oak_semantic/src/semantic_index.rs b/crates/oak_semantic/src/semantic_index.rs
+index fb6080a8..d83d397c 100644
+--- a/crates/oak_semantic/src/semantic_index.rs
++++ b/crates/oak_semantic/src/semantic_index.rs
+@@ -97,6 +97,9 @@ pub struct SemanticIndex {
+     // into user-facing diagnostics.
+     diagnostics: Vec<SemanticDiagnostic>,
+ 
++    // The enclosing binding each `<<-` selects, keyed by the assigned name.
++    pub(crate) super_targets: FxHashMap<TextRange, SuperTarget>,
++
+     // The file scope's exit flow state: for each top-level symbol, the
+     // definitions still in effect once the file has run top to bottom. This is
+     // the file's exports (see `exports()`). Only the file scope's exit state is
+@@ -253,6 +256,7 @@ impl SemanticIndex {
+             callee_dependencies,
+             namespace_accesses,
+             diagnostics,
++            super_targets: FxHashMap::default(),
+             final_bindings,
+             bindings_at_sources: Arc::new(timeline),
+             source_ranks,
+@@ -422,6 +426,12 @@ impl SemanticIndex {
+         &self.diagnostics
+     }
+ 
++    /// The enclosing binding selected by the `<<-` whose assigned name is at
++    /// `range`. `None` when no lexical ancestor other than the file binds it.
++    pub fn super_target(&self, range: TextRange) -> Option<&SuperTarget> {
++        self.super_targets.get(&range)
++    }
++
+     /// Returns file-scope names visible at any load-time `source()` call in
+     /// `offsets`.
+     ///
+@@ -651,6 +661,15 @@ impl SemanticIndex {
+     }
+ }
+ 
++/// The enclosing scope a `<<-` writes to.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub struct SuperTarget {
++    pub scope: ScopeId,
++    /// Whether every path that creates the assigning closure has already bound
++    /// the name in `scope`. Otherwise R may write to an outer scope instead.
++    pub is_bound: bool,
++}
++
+ /// Key for looking up an enclosing snapshot. Keyed by the nested scope and the
+ /// `UseId` of the free variable in that scope, so consumers do an O(1) lookup
+ /// straight from a use without re-walking the ancestor chain. The lookup

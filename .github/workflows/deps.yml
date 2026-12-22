@@ -33,7 +33,7 @@ jobs:
           ark=$(gh api repos/posit-dev/ark/commits/main --jq .sha)
           manifest=$(gh api -H 'Accept: application/vnd.github.raw' "repos/posit-dev/ark/contents/Cargo.toml?ref=$ark")
           pin() { sed -n -E "s/^$1 = .*rev = \"([0-9a-f]{40})\".*/\1/p" <<< "$2"; }
-          current=$(pin oak_semantic "$(cat Cargo.toml)")
+          current=$(pin oak_core "$(cat Cargo.toml)")
           air=$(pin aether_syntax "$manifest")
           biome=$(pin biome_rowan "$manifest")
           test -n "$current" && test -n "$air" && test -n "$biome"
@@ -56,13 +56,15 @@ jobs:
             echo "$branch already proposed"
             exit 0
           fi
+          python3 vendor/oak/update.py
           cargo update --workspace || cargo update
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git switch -c "$branch"
-          git commit -am "Update Ark pins to ${LATEST:0:7}"
+          git add Cargo.toml Cargo.lock vendor/oak
+          git commit -m "Update Ark pins to ${LATEST:0:7}"
           git push -u origin "$branch"
           gh pr create --draft --head "$branch" \
             --title "Update Ark pins to ${LATEST:0:7}" \
-            --body "Moves Ark to ${LATEST:0:7}, with the Air and biome revisions Ark uses there. [Upstream changes](https://github.com/posit-dev/ark/compare/$CURRENT...$LATEST). Upstream API changes may need matching source changes before CI passes."
+            --body "Moves Ark to ${LATEST:0:7}, with the Air and biome revisions Ark uses there, and rebuilds the patched Oak copy. [Upstream changes](https://github.com/posit-dev/ark/compare/$CURRENT...$LATEST). Upstream API changes may need matching source changes before CI passes."
           gh workflow run ci.yml --ref "$branch"

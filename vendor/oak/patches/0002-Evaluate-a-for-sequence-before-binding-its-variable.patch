@@ -1,0 +1,61 @@
+Subject: [PATCH] Evaluate a for sequence before binding its variable
+
+---
+ crates/oak_semantic/src/builder/scan.rs |  8 ++++----
+ crates/oak_semantic/src/builder/walk.rs | 10 ++++++----
+ 2 files changed, 10 insertions(+), 8 deletions(-)
+
+diff --git a/crates/oak_semantic/src/builder/scan.rs b/crates/oak_semantic/src/builder/scan.rs
+index 2af3e576..939e1c2a 100644
+--- a/crates/oak_semantic/src/builder/scan.rs
++++ b/crates/oak_semantic/src/builder/scan.rs
+@@ -195,6 +195,10 @@ impl<R: ImportsResolver> SemanticIndexBuilder<R> {
+             },
+ 
+             AnyRExpression::RForStatement(stmt) => {
++                if let Ok(sequence) = stmt.sequence() {
++                    self.scan_expression(&sequence);
++                }
++
+                 // The for-variable is always bound (R sets it to NULL for empty
+                 // sequences), so it binds before the body regardless of flow.
+                 if let Ok(variable) = stmt.variable() {
+@@ -203,10 +207,6 @@ impl<R: ImportsResolver> SemanticIndexBuilder<R> {
+                     }
+                 }
+ 
+-                if let Ok(sequence) = stmt.sequence() {
+-                    self.scan_expression(&sequence);
+-                }
+-
+                 self.scan_loop_body(stmt.body().ok());
+             },
+ 
+diff --git a/crates/oak_semantic/src/builder/walk.rs b/crates/oak_semantic/src/builder/walk.rs
+index 6a8af2d7..b23a50c6 100644
+--- a/crates/oak_semantic/src/builder/walk.rs
++++ b/crates/oak_semantic/src/builder/walk.rs
+@@ -180,6 +180,12 @@ impl<R: ImportsResolver> SemanticIndexBuilder<R> {
+             },
+ 
+             AnyRExpression::RForStatement(stmt) => {
++                // R evaluates the sequence before it binds the variable, so
++                // `for (x in x)` reads the previous `x`.
++                if let Ok(sequence) = stmt.sequence() {
++                    self.walk_expression(&sequence);
++                }
++
+                 // The for variable is always bound (R sets it to NULL for
+                 // empty sequences), so its binding is recorded before the
+                 // snapshot. Assignments inside the body are conditional
+@@ -195,10 +201,6 @@ impl<R: ImportsResolver> SemanticIndexBuilder<R> {
+                     }
+                 }
+ 
+-                if let Ok(sequence) = stmt.sequence() {
+-                    self.walk_expression(&sequence);
+-                }
+-
+                 self.walk_loop_body(stmt.body().ok(), true);
+             },
+ 

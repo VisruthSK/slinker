@@ -1019,7 +1019,6 @@ dependencies = [
 [[package]]
 name = "oak_semantic"
 version = "0.1.0"
-source = "git+https://github.com/posit-dev/ark?rev=f9c03a51e6eee989b4d28a29fc8a6172ed2b9cac#f9c03a51e6eee989b4d28a29fc8a6172ed2b9cac"
 dependencies = [
  "air_r_syntax",
  "anyhow",

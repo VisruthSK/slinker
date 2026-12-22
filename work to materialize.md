@@ -18,8 +18,9 @@ missing fact.
 - Soundness first. Coverage work waits until known ways a successful build can diverge are closed.
   Correct results outrank speed. Fixing an unsound proof may block packages that built before; report
   which ones.
-- Follow Oak. Language facts come from Oak wherever it supplies them. Where it cannot establish one,
-  slinker blocks and the gap becomes an Oak handoff in `fixes.md`; it does not keep a local guess.
+- Follow Oak. Language facts come from Oak wherever it supplies them. Where it gets
+  one wrong or lacks it, fix Oak with a small patch in `vendor/oak/patches`, or block. Do not add a
+  second analysis in slinker. Never file issues on the upstream repositories.
 - Work is organized as tracks, not a global stage order. "Next up" below is the current pick. Every
   change in any track also leaves the code it touches cleaner, including pruning tests that pin
   obsolete details of the area it reworks.
@@ -177,9 +178,9 @@ Done when:
 
 ## Track I: Air/Oak semantic ownership
 
-Air/Oak changes are natural-language handoffs only; do not make commits in those projects. A coordinated pin update is allowed when validated upstream APIs replace local mechanisms.
+Changes to Oak are patches in `vendor/oak/patches`, one per fix, each checked against R. `vendor/oak/update.py` applies them to the pinned Ark. Delete a patch when Ark fixes the same thing.
 
-- Make Oak the sole owner of generic binding and control-flow facts: for-sequence evaluation order, later formals in defaults, lazy recursive closure bindings, returning-path binding guarantees, and captured superassignment targets. Preserve the existing R oracles; replace local proofs only when the dependency supplies their contract.
+- Teach Oak that base `stop`, `q`, `quit` and `return` end a path, so an `if` chain ending in `stop` keeps its binding facts.
 - Use a complete upstream callable-syntax view for ordinary calls, operators, extraction/subsetting, replacement calls, and language control forms. Delete the competing local call discovery and node census when that API covers the same occurrences and shadowing rules.
 - Put decoded literal/name values and full R argument matching in Air/Oak. Raw strings, escaped names, missing arguments, partial matching, dots, and explicit invalid/unknown outcomes belong to those APIs. The current convenience helpers are not equivalent replacements.
 - Delegate generic assignment alias provenance and required-true branch facts to Oak. Keep namespace retention, package availability/activation, declarations, resource policy, and supported-profile decisions in slinker.
