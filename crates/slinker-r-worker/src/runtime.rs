@@ -116,7 +116,7 @@ impl WorkerRuntime {
 
     pub(super) fn canonical_syntax(&self, source: &str) -> InspectionResult<(String, bool)> {
         let normalized = self.normalize_syntax(source)?;
-        let stable = self.normalize_syntax(&normalized)? == normalized;
+        let stable = normalized == source || self.normalize_syntax(&normalized)? == normalized;
         Ok((normalized, stable))
     }
 
