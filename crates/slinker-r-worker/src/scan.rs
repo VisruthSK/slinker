@@ -219,7 +219,7 @@ impl<'a> ObjectScanner<'a> {
             ),
             BindingValue::Promise { promise } => match policy {
                 PromisePolicy::Force => (
-                    BindingRepresentation::LazyLoadPromise,
+                    BindingRepresentation::Value,
                     harp::utils::r_promise_force_with_rollback(promise.sexp).map_err(|error| {
                         format!("failed to force demanded {}::{name}: {error}", self.package)
                     })?,

@@ -114,7 +114,6 @@ pub struct EmbeddedEnvironmentRef {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum BindingRepresentation {
     Value,
-    LazyLoadPromise,
     Promise { forced: bool },
     ActiveBinding,
     Altrep { class: String },

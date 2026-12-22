@@ -236,6 +236,7 @@ pub enum WorkerResponse {
     Bindings {
         request_id: u64,
         bindings: Vec<WorkerBinding>,
+        reachable: Vec<BindingName>,
     },
     DispatchGenerics {
         request_id: u64,

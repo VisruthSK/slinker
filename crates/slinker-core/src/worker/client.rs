@@ -1,7 +1,7 @@
+use crate::package::{BindingName, DispatchObservation, SyntaxValidation};
 use crate::package::{
     CanonicalSyntax, DataSetId, DatasetName, FrozenPackages, InstalledPackage, Normalization,
 };
-use crate::package::{DispatchObservation, SyntaxValidation};
 use crate::profile::{self, Counter, Probe};
 use crate::worker::protocol::WorkerPackageIndex;
 use crate::worker::protocol::{
@@ -274,7 +274,7 @@ impl WorkerClient {
         &mut self,
         package: &InstalledPackage,
         names: &[&str],
-    ) -> Result<Vec<WorkerBinding>> {
+    ) -> Result<(Vec<WorkerBinding>, Vec<BindingName>)> {
         profile::add(Counter::RBatchItems, names.len() as u64);
         self.call(
             "binding batch",
@@ -284,14 +284,17 @@ impl WorkerClient {
                 names: names.iter().map(|name| (*name).into()).collect(),
             },
             |response| match response {
-                WorkerResponse::Bindings { bindings, .. }
-                    if bindings.len() == names.len()
-                        && bindings
-                            .iter()
-                            .zip(names)
-                            .all(|(binding, name)| binding.binding.name == *name) =>
+                WorkerResponse::Bindings {
+                    bindings,
+                    reachable,
+                    ..
+                } if bindings.len() == names.len()
+                    && bindings
+                        .iter()
+                        .zip(names)
+                        .all(|(binding, name)| binding.binding.name == *name) =>
                 {
-                    Some(bindings)
+                    Some((bindings, reachable))
                 }
                 _ => None,
             },

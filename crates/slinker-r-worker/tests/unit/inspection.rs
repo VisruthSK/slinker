@@ -162,10 +162,7 @@ fn harp_inspection_preserves_lazy_active_altrep_and_private_state() {
     let lazy = scanner
         .top_binding("lazy", BindingOrigin::Code, lazy.value)
         .expect("inspect demanded promise");
-    assert_eq!(
-        lazy.object.representation,
-        BindingRepresentation::LazyLoadPromise
-    );
+    assert_eq!(lazy.object.representation, BindingRepresentation::Value);
     assert!(lazy.object.closure.is_some());
     assert_eq!(
         i32::try_from(image_environment.get("counter").expect("image counter")).expect("integer"),

@@ -13,6 +13,7 @@ use std::ffi::CString;
 struct PackageImageContext {
     image: harp::object::RObject,
     index: WorkerPackageIndex,
+    unreached: HashSet<BindingName>,
     delivered: HashSet<EnvironmentLabel>,
     labels: HashMap<libr::SEXP, EnvironmentLabel>,
 }
@@ -184,11 +185,13 @@ impl WorkerRuntime {
                     )
                 })?;
             let index = worker_package_index(&image)?;
+            let unreached = index.binding_names.iter().cloned().collect();
             self.contexts.insert(
                 key.clone(),
                 PackageImageContext {
                     image,
                     index,
+                    unreached,
                     delivered: HashSet::new(),
                     labels: HashMap::new(),
                 },
@@ -393,6 +396,36 @@ impl WorkerRuntime {
         })
     }
 
+    fn newly_reachable(
+        &mut self,
+        package: &protocol::PackageSpec,
+        mut frontier: Vec<BindingName>,
+    ) -> InspectionResult<Vec<BindingName>> {
+        let context = self.context(package)?;
+        let environment = context.image.elt("image_env")?;
+        frontier.retain(|name| context.unreached.remove(name));
+        let mut reachable = Vec::new();
+        while !frontier.is_empty() {
+            let mentioned = harp::RFunction::new("", ".slinker_mentioned_names")
+                .add(environment.clone())
+                .add(
+                    frontier
+                        .iter()
+                        .map(BindingName::to_string)
+                        .collect::<Vec<_>>(),
+                )
+                .call()
+                .and_then(Vec::<String>::try_from)?;
+            frontier = mentioned
+                .into_iter()
+                .map(BindingName::from)
+                .filter(|name| context.unreached.remove(name))
+                .collect();
+            reachable.extend_from_slice(&frontier);
+        }
+        Ok(reachable)
+    }
+
     pub(super) fn image_environment(
         &mut self,
         package: &protocol::PackageSpec,
@@ -492,6 +525,9 @@ impl WorkerRuntime {
                     .iter()
                     .map(|name| self.binding(&package, name.as_str()))
                     .collect::<OperationResult<Vec<_>>>()?,
+                reachable: self
+                    .newly_reachable(&package, names)
+                    .coded(WorkerErrorCode::BindingForce)?,
             },
             WorkerRequest::DataLibrary {
                 request_id,

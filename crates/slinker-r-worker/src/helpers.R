@@ -587,6 +587,19 @@ invisible(loadNamespace("tools", lib.loc = R.home("library")))
   list(known = FALSE, generics = character())
 }
 
+.slinker_mentioned_names <- function(environment, names) {
+  as.character(unique(unlist(lapply(names, function(name) {
+    tryCatch({
+      value <- get(name, envir = environment, inherits = FALSE)
+      if (typeof(value) == "closure") {
+        all.names(as.call(c(
+          as.name("function"), as.list(formals(value)), body(value)
+        )))
+      }
+    }, error = function(error) NULL)
+  }))))
+}
+
 .slinker_dispatch_generics <- function(environment, name) {
   .slinker_callable_dispatch(get(name, envir = environment, inherits = FALSE))
 }

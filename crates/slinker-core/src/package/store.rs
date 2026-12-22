@@ -15,19 +15,13 @@ use crate::worker::service::WorkerService;
 use crate::{Error, Result, TargetEnvironment};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 const AIR_VERSION: &str = "0.11.0";
-fn identifiers(source: &str) -> impl Iterator<Item = &str> {
-    source
-        .split(|character: char| !(character.is_alphanumeric() || matches!(character, '.' | '_')))
-        .filter(|word| !word.is_empty())
-}
-
 pub(crate) const ANALYSIS_SCHEMA: &str = "slinker-analysis-v1";
 
 const SOURCES_PER_WORKER: usize = 48;
@@ -776,33 +770,6 @@ impl PackageStore {
         })
     }
 
-    fn queue_references(
-        &self,
-        batcher: &BindingBatcher,
-        package: &InstalledPackage,
-        index: &Arc<PackageIndex>,
-        image: &PackageImage,
-    ) {
-        let referenced = image
-            .bindings
-            .values()
-            .map(|binding| &binding.object)
-            .chain(
-                image
-                    .private_environments
-                    .values()
-                    .flat_map(|environment| environment.bindings.values())
-                    .map(|private| &private.object),
-            )
-            .flat_map(ObjectImage::closure_sources)
-            .flat_map(identifiers)
-            .filter(|word| index.binding_names.contains(word))
-            .collect::<BTreeSet<_>>();
-        for word in referenced {
-            self.submit_binding(batcher, package, index, word);
-        }
-    }
-
     fn binding_batcher(&self, identity: &PackageIdentity) -> Arc<BindingBatcher> {
         Arc::clone(
             self.bindings
@@ -869,18 +836,18 @@ impl PackageStore {
         names: &[String],
     ) -> Result<Vec<Arc<PackageImage>>> {
         let refs = names.iter().map(String::as_str).collect::<Vec<_>>();
-        client
-            .bindings(package, &refs)?
+        let (bindings, reachable) = client.bindings(package, &refs)?;
+        for name in reachable.iter().rev() {
+            self.submit_binding(batcher, package, index, name);
+        }
+        bindings
             .into_iter()
             .zip(names)
             .map(|(mut binding, name)| {
                 let privates = self.deliver(&package.identity, &mut binding);
                 self.adopt_worker_normalizations(std::mem::take(&mut binding.normalizations));
                 self.publish_binding(package, name, &binding, &privates);
-                let image =
-                    Self::package_image(&package.identity, Arc::clone(index), binding, privates)?;
-                self.queue_references(batcher, package, index, &image);
-                Ok(image)
+                Self::package_image(&package.identity, Arc::clone(index), binding, privates)
             })
             .collect()
     }
