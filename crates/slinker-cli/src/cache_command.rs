@@ -17,7 +17,9 @@ enum CacheCommand {
     Dir,
     #[command(about = "Print the cache size")]
     Size,
-    #[command(about = "Delete everything cached, or everything cached for PKG; the next run rebuilds it")]
+    #[command(
+        about = "Delete everything cached, or everything cached for PKG; the next run rebuilds it"
+    )]
     Clean {
         #[arg(value_name = "PKG", value_parser = crate::package_name)]
         packages: Vec<PackageName>,
