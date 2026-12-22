@@ -1,7 +1,7 @@
 use super::BuildContextError;
 use super::emit::{RExpr, namespace_expression, namespace_get, native_library, r_string};
 use crate::ir::{BindingLookup, CodeId, ProgramIr, RelocationTarget};
-use crate::package::{CanonicalSyntax, Digest, SyntaxValidation};
+use crate::package::{CanonicalSyntax, SyntaxValidation};
 use crate::syntax::TextRange;
 use crate::worker::protocol::{AppendedArgumentSpec, RelocationSiteSpec};
 use crate::worker::service::PreparationWorker;
@@ -30,13 +30,11 @@ impl RelocatedCode {
             let original = code.source();
             let source = match planned.remove(&id) {
                 None => {
-                    let CanonicalSyntax::Stable(normalized) = worker.canonical_syntax(original)?
-                    else {
+                    let CanonicalSyntax::Stable(shape) = worker.canonical_syntax(original)? else {
                         return Err(BuildContextError::InvalidCode(format!(
                             "CodeIr {id:?} is not stable across target-R parse/deparse"
                         )));
                     };
-                    let shape = Digest::of(&normalized);
                     if &shape != code.normalized_shape() {
                         return Err(BuildContextError::InvalidCode(format!(
                             "CodeIr {id:?} changed normalized shape before emission: expected {}, got {}",

@@ -10,8 +10,8 @@ use crate::ir::ExternalBindingAccess;
 use crate::package::EnvironmentLabel;
 use crate::package::PackageRole;
 use crate::package::{
-    BindingName, BindingRepresentation, CanonicalSyntax, ClosureSource, Digest, MemberPath,
-    ObjectImage, ObjectKind, PackageId, PackageImage, PackageProvider, SyntaxValidation,
+    BindingName, BindingRepresentation, CanonicalSyntax, ClosureSource, MemberPath, ObjectImage,
+    ObjectKind, PackageId, PackageImage, PackageProvider, SyntaxValidation,
 };
 use crate::profile::{self, Counter, Probe};
 use crate::syntax::{
@@ -937,7 +937,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
             .parses
             .lock()
             .register(key.clone(), &self.packages.name(id), text);
-        let CanonicalSyntax::Stable(normalized) = self.packages.canonical_syntax(text)? else {
+        let CanonicalSyntax::Stable(shape) = self.packages.canonical_syntax(text)? else {
             self.diagnostic(
                 owner_node,
                 id,
@@ -951,9 +951,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
             self.parses.lock().block(key);
             return Ok(None);
         };
-        self.parses
-            .lock()
-            .record_shape(key, Digest::of(&normalized));
+        self.parses.lock().record_shape(key, shape);
         Ok(Some(source))
     }
 
