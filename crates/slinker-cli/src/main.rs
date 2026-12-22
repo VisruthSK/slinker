@@ -252,10 +252,6 @@ impl UserCommand {
 }
 
 fn main() -> ExitCode {
-    #[cfg(feature = "profile")]
-    if slinker_core::profile::heap::sampling_requested() {
-        slinker_core::profile::heap::enable_site_sampling();
-    }
     match Cli::parse().command {
         Command::RWorker { protocol } => report(
             slinker_r_worker::run(&protocol).map_err(Into::into),
