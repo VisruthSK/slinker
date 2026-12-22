@@ -6,10 +6,11 @@ use air_r_syntax::{
     AnyRArgumentName, AnyRExpression, AnyRParameterName, AnyRValue, RCall, RIdentifier,
     RIfStatement, RLanguage, RRoot, RStatementList,
 };
-use biome_rowan::{AstNode, AstNodeList, AstSeparatedList};
+use biome_rowan::{AstNode, AstNodeList, AstPtr, AstSeparatedList};
 use oak_core::syntax_ext::AnyRStatementExt;
 use oak_semantic::names::RIdentifierExt;
-use oak_semantic::semantic_index::{CallKind, ScopeId, SemanticIndex, UseId};
+use oak_semantic::semantic_index::{Call, CallKind, ScopeId, SemanticIndex, UseId};
+use rustc_hash::{FxBuildHasher, FxHashMap};
 
 #[derive(Debug, Clone)]
 pub(super) struct IfRegion {
@@ -37,6 +38,22 @@ pub(super) fn expressions(root: &RRoot) -> Result<Vec<AnyRExpression>, String> {
         .collect()
 }
 
+pub(super) struct IndexedNodes<'a>(FxHashMap<AstPtr<AnyRExpression>, &'a AnyRExpression>);
+
+impl<'a> IndexedNodes<'a> {
+    pub(super) fn new(expressions: &'a [AnyRExpression]) -> Self {
+        let mut nodes = FxHashMap::with_capacity_and_hasher(expressions.len(), FxBuildHasher);
+        for expression in expressions {
+            nodes.entry(AstPtr::new(expression)).or_insert(expression);
+        }
+        Self(nodes)
+    }
+
+    pub(super) fn of(&self, call: &Call) -> &'a AnyRExpression {
+        self.0[&call.node]
+    }
+}
+
 pub(super) struct FunctionCall {
     pub(super) scope: ScopeId,
     pub(super) use_id: Option<UseId>,
@@ -44,15 +61,14 @@ pub(super) struct FunctionCall {
 }
 
 pub(super) fn function_calls(
-    root: &RRoot,
+    nodes: &IndexedNodes<'_>,
     index: &SemanticIndex,
 ) -> Result<Vec<FunctionCall>, String> {
     let mut calls = Vec::new();
     for call in index.calls() {
-        let Some(node) = call.node.clone().cast::<RCall>() else {
+        let AnyRExpression::RCall(node) = nodes.of(call) else {
             continue;
         };
-        let node = node.to_node(root.syntax());
         let arguments = node.arguments().map_err(|error| error.to_string())?;
         for argument in arguments.items().iter() {
             let argument = argument.map_err(|error| error.to_string())?;
@@ -67,19 +83,21 @@ pub(super) fn function_calls(
             calls.push(FunctionCall {
                 scope: call.scope,
                 use_id: call.use_id,
-                node,
+                node: node.clone(),
             });
         }
     }
     Ok(calls)
 }
 
-pub(super) fn if_regions(root: &RRoot, index: &SemanticIndex) -> Vec<IfRegion> {
+pub(super) fn if_regions(nodes: &IndexedNodes<'_>, index: &SemanticIndex) -> Vec<IfRegion> {
     index
         .calls()
         .iter()
-        .filter_map(|call| call.node.clone().cast::<RIfStatement>())
-        .filter_map(|statement| if_region(&statement.to_node(root.syntax())))
+        .filter_map(|call| match nodes.of(call) {
+            AnyRExpression::RIfStatement(statement) => if_region(statement),
+            _ => None,
+        })
         .collect()
 }
 

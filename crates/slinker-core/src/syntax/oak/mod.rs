@@ -15,12 +15,13 @@ use oak_semantic::semantic_index::{
     CallKind, DefinitionKind, ScopeId, ScopeKind, SemanticDiagnostic, SemanticIndex, UseId,
 };
 use oak_semantic::value_origins::{Origins, ValueOrigins, assigned_value};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use rustc_hash::FxHashMap;
+use std::collections::{BTreeSet, HashSet};
 
 mod census;
 use census::{
-    FunctionCall, IfRegion, expressions, function_calls, if_regions, node_name, node_range,
-    parameter_name, statement_expressions, static_arg_of,
+    FunctionCall, IfRegion, IndexedNodes, expressions, function_calls, if_regions, node_name,
+    node_range, parameter_name, statement_expressions, static_arg_of,
 };
 mod context;
 mod declarations;
@@ -37,11 +38,7 @@ pub(crate) use context::{NamespaceImportResolution, NamespaceImports};
 
 use context::SlinkerImportsResolver;
 use declarations::{Declarations, collect_declarations, sole_positional_argument};
-use guards::{
-    apply_guard_regions_to_calls, apply_guard_regions_to_effects,
-    apply_guard_regions_to_package_refs, apply_guard_regions_to_references, hook_guard_regions,
-    if_guard_regions,
-};
+use guards::{apply_guard_regions, hook_guard_regions, if_guard_regions};
 use namespace::{
     collect_active_bindings, collect_namespace_info_reads, collect_namespace_uses,
     namespace_access_facts,
@@ -274,13 +271,12 @@ fn translate_index(
     root: &RRoot,
     index: &SemanticIndex,
 ) -> Result<ParsedRFile, String> {
-    let (expressions, function_calls, if_regions) = profile::scoped(Probe::ParseRegions, || {
-        Ok::<_, String>((
-            expressions(root)?,
-            function_calls(root, index)?,
-            if_regions(root, index),
-        ))
-    })?;
+    let regions_span = profile::span(Probe::ParseRegions);
+    let expressions = expressions(root)?;
+    let nodes = IndexedNodes::new(&expressions);
+    let function_calls = function_calls(&nodes, index)?;
+    let if_regions = if_regions(&nodes, index);
+    drop(regions_span);
     let declarations = profile::scoped(Probe::ParseDeclarations, || {
         collect_declarations(&source, &function_calls, context, index)
     });
@@ -301,6 +297,7 @@ fn translate_index(
         source: &source,
         values: &values,
         root,
+        nodes: &nodes,
         index,
         declarations: &declarations,
     };
@@ -312,15 +309,22 @@ fn translate_index(
 
     let guards_span = profile::span(Probe::ParseGuards);
     let mut guard_regions = if_guard_regions(context, index, &if_regions, &calls);
-    apply_guard_regions_to_references(&guard_regions, &mut references);
-    apply_guard_regions_to_package_refs(&guard_regions, &mut package_refs);
-    apply_guard_regions_to_calls(&guard_regions, &mut calls);
-
+    apply_guard_regions(&guard_regions, calls.guards_mut());
     let hook_regions = hook_guard_regions(context, &calls);
-    apply_guard_regions_to_references(&hook_regions, &mut references);
-    apply_guard_regions_to_package_refs(&hook_regions, &mut package_refs);
-    apply_guard_regions_to_calls(&hook_regions, &mut calls);
+    apply_guard_regions(&hook_regions, calls.guards_mut());
     guard_regions.extend(hook_regions);
+    apply_guard_regions(
+        &guard_regions,
+        references
+            .iter_mut()
+            .map(|item| (&item.span, &mut item.guards)),
+    );
+    apply_guard_regions(
+        &guard_regions,
+        package_refs
+            .iter_mut()
+            .map(|item| (&item.span, &mut item.guards)),
+    );
 
     let resource_refs = collect_resources(source, context, &calls);
     let active_bindings =
@@ -332,7 +336,12 @@ fn translate_index(
     let effects_span = profile::span(Probe::ParseEffects);
     let (mut effects, suppressed_reference_spans) = collect_superassignments(source, root, index);
     suppress_superassignment_references(&mut effects, &mut references, &suppressed_reference_spans);
-    apply_guard_regions_to_effects(&guard_regions, &mut effects);
+    apply_guard_regions(
+        &guard_regions,
+        effects
+            .iter_mut()
+            .map(|item| (&item.span, &mut item.guards)),
+    );
     drop(effects_span);
 
     let parameters = statement_expressions(&root.statements())
@@ -353,7 +362,7 @@ fn translate_index(
     issues.extend(shadowed_control_forms(
         &source,
         context,
-        root,
+        &nodes,
         index,
         &calls_by_use,
         &live_uses,
@@ -524,13 +533,14 @@ fn lexical_calls(
     live_calls
 }
 
-type CallsByUse<'a> = HashMap<(ScopeId, UseId), &'a RCall>;
+type CallsByUse<'a> = FxHashMap<(ScopeId, UseId), &'a RCall>;
 
 #[derive(Clone, Copy)]
 struct Translation<'a> {
     source: &'a SourceId,
     values: &'a ValueOrigins<'a>,
     root: &'a RRoot,
+    nodes: &'a IndexedNodes<'a>,
     index: &'a SemanticIndex,
     declarations: &'a Declarations,
 }
@@ -543,7 +553,7 @@ fn syntax_call_facts(
 ) {
     let Translation {
         source,
-        root,
+        nodes,
         values,
         index,
         declarations,
@@ -556,8 +566,8 @@ fn syntax_call_facts(
         let Some(use_id) = call.use_id else {
             continue;
         };
-        let node = call.node.to_node(root.syntax());
-        let span = ast_span(source, &node);
+        let node = nodes.of(call);
+        let span = ast_span(source, node);
         if declarations.is_inert(span.start) {
             continue;
         }
@@ -581,7 +591,7 @@ fn syntax_call_facts(
                 span: Span::new(*source, callee_range.start, callee_range.end),
             });
         }
-        let arguments = match &node {
+        let arguments = match node {
             AnyRExpression::RBinaryExpression(binary) => {
                 let (Ok(left), Ok(right)) = (binary.left(), binary.right()) else {
                     continue;
@@ -632,7 +642,7 @@ fn syntax_callee(index: &SemanticIndex, scope: ScopeId, use_id: UseId) -> (&str,
 fn shadowed_control_forms(
     source: &SourceId,
     context: &OakParseContext,
-    root: &RRoot,
+    nodes: &IndexedNodes<'_>,
     index: &SemanticIndex,
     calls_by_use: &CallsByUse<'_>,
     live_uses: &[LiveUse],
@@ -653,7 +663,7 @@ fn shadowed_control_forms(
             let (name, _) = syntax_callee(index, call.scope, use_id);
             let is_base = context.resolves_to_base(name)
                 && callee_kind(index, call.scope, use_id) == CalleeKind::DefinitelyExternal;
-            (!is_base).then(|| issue(name, ast_span(source, &call.node.to_node(root.syntax()))))
+            (!is_base).then(|| issue(name, ast_span(source, nodes.of(call))))
         });
     let returns = live_uses
         .iter()
