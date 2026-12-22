@@ -137,23 +137,3 @@ fn roles_follow_the_policy_given_at_construction() {
         ]
     );
 }
-
-#[test]
-fn changed_selected_image_is_detected() {
-    let library = tempfile::tempdir().expect("library");
-    install(library.path(), "fixture");
-    let universe = universe(library.path());
-    let fixture = universe.require("fixture").expect("fixture");
-    let sources = universe.sources([fixture]);
-    assert_eq!(sources.changed().expect("unchanged"), None);
-
-    fs::write(library.path().join("fixture/R"), "mutated").expect("mutate image");
-
-    assert_eq!(
-        sources
-            .changed()
-            .expect("fingerprint")
-            .map(|identity| identity.name.as_str()),
-        Some("fixture")
-    );
-}

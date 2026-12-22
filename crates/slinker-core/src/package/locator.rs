@@ -2,6 +2,7 @@ use crate::package::PackageName;
 use crate::package::{Digest, InstalledPackage, PackageIdentity, PackageLocation};
 use crate::profile::{self, Counter, Probe};
 use crate::{Description, Error, Result, TargetEnvironment};
+use rayon::prelude::*;
 use sha2::{Digest as _, Sha256};
 use std::collections::HashMap;
 use std::fs::{self, File};
@@ -38,8 +39,9 @@ impl FrozenPackages {
     }
 
     pub(crate) fn check(&self) -> Result<()> {
-        for (name, expected) in self.images.lock().expect("frozen package registry").iter() {
-            let actual = self.locator.locate(name)?;
+        let images = self.images.lock().expect("frozen package registry").clone();
+        images.into_par_iter().try_for_each(|(name, expected)| {
+            let actual = self.locator.locate(&name)?;
             let unchanged = match (expected, actual) {
                 (None, None) => true,
                 (Some(expected), Some(actual)) => {
@@ -47,13 +49,14 @@ impl FrozenPackages {
                 }
                 _ => false,
             };
-            if !unchanged {
-                return Err(Error::Analysis(format!(
+            if unchanged {
+                Ok(())
+            } else {
+                Err(Error::Analysis(format!(
                     "selected package image changed during the invocation: {name}"
-                )));
+                )))
             }
-        }
-        Ok(())
+        })
     }
 }
 
