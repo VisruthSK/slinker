@@ -3,7 +3,6 @@ use aether_syntax::RCall;
 use biome_rowan::AstNode;
 use biome_rowan::AstSeparatedList;
 use biome_rowan::WalkEvent;
-use oak_core::syntax_ext::RIdentifierExt;
 
 use crate::effects::inert_argument_effects;
 use crate::effects::BoundArguments;
@@ -12,6 +11,7 @@ use crate::effects::EffectHandler;
 use crate::effects::Formals;
 use crate::effects::ResolvedArgumentEffect;
 use crate::effects::ResolvedArgumentEffects;
+use crate::names::RIdentifierExt;
 
 /// Handler for `bquote()`. It quotes its `expr` argument like `quote()`, but a
 /// `.(X)` inside escapes back to evaluation, so `X` is a live sub-expression.

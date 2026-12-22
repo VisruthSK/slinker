@@ -180,7 +180,6 @@ Done when:
 
 Changes to Oak are patches in `vendor/oak/patches`, one per fix, each checked against R. `vendor/oak/update.py` applies them to the pinned Ark. Delete a patch when Ark fixes the same thing.
 
-- Decode escapes in backtick names. Oak reads those names in `oak_core`, which slinker does not patch, so they still block.
 - Delegate required-true branch facts to Oak. Keep namespace retention, package availability/activation, declarations, resource policy, and supported-profile decisions in slinker.
 - Keep the package-image/import snapshot as slinker's input to Oak; remove duplicated generic scope and resolution structures where upstream handles already preserve the required identity.
 

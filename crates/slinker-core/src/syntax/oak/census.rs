@@ -4,10 +4,11 @@ use crate::syntax::facts::StaticArg;
 use crate::syntax::source::TextRange;
 use air_r_syntax::{
     AnyRArgumentName, AnyRExpression, AnyRParameterName, AnyRValue, RBinaryExpression, RCall,
-    RIdentifier, RIfStatement, RLanguage, RRoot, RStatementList,
+    RIdentifier, RIfStatement, RLanguage, RNamespaceExpression, RRoot, RStatementList,
 };
 use biome_rowan::{AstNode, AstNodeList, AstSeparatedList};
-use oak_core::syntax_ext::{AnyRStatementExt, RIdentifierExt};
+use oak_core::syntax_ext::AnyRStatementExt;
+use oak_semantic::names::RIdentifierExt;
 use oak_semantic::semantic_index::{CallKind, ScopeId, SemanticIndex, UseId};
 
 #[derive(Debug, Clone)]
@@ -29,7 +30,20 @@ pub(super) fn expressions(root: &RRoot) -> Result<Vec<AnyRExpression>, String> {
         .filter_map(RIdentifier::cast)
         .any(|name| identifier_name(&name).is_none())
     {
-        return Err("escaped identifiers have no established Oak binding identity".into());
+        return Err("identifier has no established literal name".into());
+    }
+    let is_unreadable = |access: &RNamespaceExpression| {
+        [access.left(), access.right()]
+            .into_iter()
+            .any(|name| name.ok().and_then(|name| node_name(&name)).is_none())
+    };
+    if root
+        .syntax()
+        .descendants()
+        .filter_map(RNamespaceExpression::cast)
+        .any(|access| is_unreadable(&access))
+    {
+        return Err("namespace access has no established literal name".into());
     }
     Ok(expressions)
 }
@@ -132,8 +146,7 @@ pub(super) fn static_arg_of(expression: &AnyRExpression) -> Option<StaticArg> {
 }
 
 pub(super) fn identifier_name(identifier: &RIdentifier) -> Option<String> {
-    let name = identifier.name_text();
-    (!name.contains(['\\', '`'])).then_some(name)
+    identifier.symbol_name()
 }
 
 pub(super) fn node_name(node: &impl AstNode<Language = RLanguage>) -> Option<String> {

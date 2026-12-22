@@ -17,7 +17,6 @@ use biome_rowan::TextRange;
 use biome_rowan::TextSize;
 use biome_rowan::WalkEvent;
 use oak_core::syntax_ext::AnyRStatementExt;
-use oak_core::syntax_ext::RIdentifierExt;
 use rustc_hash::FxHashMap;
 use rustc_hash::FxHashSet;
 
@@ -35,6 +34,7 @@ use crate::effects::ResolvedArgumentEffects;
 use crate::effects::ScopeContext;
 use crate::effects::SourcePath;
 use crate::effects::SourceTarget;
+use crate::names::RIdentifierExt;
 use crate::resolver::ImportsResolver;
 use crate::resolver::SourceResolution;
 use crate::semantic_index::AmbiguityReason;

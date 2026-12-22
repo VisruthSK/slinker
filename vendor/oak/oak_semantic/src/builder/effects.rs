@@ -7,8 +7,6 @@ use aether_syntax::RNamespaceExpression;
 use aether_syntax::RSyntaxKind;
 use biome_rowan::AstNode;
 use biome_rowan::TextRange;
-use oak_core::syntax_ext::AnyRSelectorExt;
-use oak_core::syntax_ext::RIdentifierExt;
 
 use super::scan::ScanBindings;
 use super::SemanticIndexBuilder;
@@ -23,6 +21,8 @@ use crate::effects::DroppedAttach;
 use crate::effects::EffectSite;
 use crate::effects::Effects;
 use crate::effects::FunctionHandlers;
+use crate::names::AnyRSelectorExt;
+use crate::names::RIdentifierExt;
 use crate::resolver::ImportsResolver;
 use crate::semantic_index::AmbiguityReason;
 use crate::semantic_index::CalleeDependency;

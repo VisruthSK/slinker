@@ -22,9 +22,7 @@ use biome_rowan::SyntaxNodeCast;
 use biome_rowan::TextRange;
 use biome_rowan::TextSize;
 use biome_rowan::WalkEvent;
-use oak_core::syntax_ext::AnyRSelectorExt;
 use oak_core::syntax_ext::AnyRStatementExt;
-use oak_core::syntax_ext::RIdentifierExt;
 use smallvec::SmallVec;
 
 use super::assignment_name;
@@ -41,6 +39,8 @@ use crate::effects::AssignBinding;
 use crate::effects::ResolvedArgumentEffect;
 use crate::effects::ResolvedArgumentEffects;
 use crate::effects::TargetAccess;
+use crate::names::AnyRSelectorExt;
+use crate::names::RIdentifierExt;
 use crate::resolver::ImportsResolver;
 use crate::semantic_index::AttachRegion;
 use crate::semantic_index::CalleeDependency;
