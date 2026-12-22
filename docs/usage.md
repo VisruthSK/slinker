@@ -66,6 +66,7 @@ slinker analyze voucher --lib C:/project/renv/library --lib C:/Users/me/AppData/
 slinker analyze voucher --external cli
 slinker analyze voucher --link posterior,distributional
 slinker analyze voucher --json
+slinker analyze voucher --json --output voucher.json
 ```
 
 The human report lists package roles as a tree. Each package appears once, under the package whose analyzed code first reached it by the shortest recorded path, so the tree shows why a Linked or External package is in the program rather than what DESCRIPTION declares. Root, Linked, and External are coloured; a package with no recorded path from the root is listed after the tree. Colour follows the terminal: it is off when output is piped, and `NO_COLOR` and `CLICOLOR_FORCE` are honoured, as is the coloured `--help`.
@@ -99,6 +100,8 @@ slinker never installs, rebuilds, or downloads packages outside staging the sour
 `groups` lists blockers by rejection code; each blocker carries its package, binding, message, source `location` (source, line, column), and `reached_from`.
 
 The `analyze` document is the versioned, deterministic explanation DAG. It coalesces parallel evidence, condenses strongly connected components into a DAG, and includes root attribution, package boundaries and entry points, presentation metadata, and transparent closure paths. It is observational: it does not request additional bindings, discover packages, change retention, or alter blocker generation. Blocked analyses still produce it, because blockers are a primary use case.
+
+The document is one line of JSON. Names appear once, in `members` and `packages`, and everything else refers to `packages`, `members`, `roots`, `components`, and `edges` by zero-based position in those arrays. Positions are stable for the same analysis, not between different ones. `slinker analyze voucher --json --output voucher.json` writes the document to a file, replacing any existing one, and prints `{"status": "analyzed", "package", "output"}` on stdout instead.
 
 ## Provenance
 

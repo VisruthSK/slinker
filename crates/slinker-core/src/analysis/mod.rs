@@ -34,10 +34,10 @@ use std::sync::Arc;
 
 pub use diagnostic::{Diagnostic, Evidence, RejectCode};
 pub use explain::{
-    EXPLANATION_SCHEMA_VERSION, ExplanationComponent, ExplanationDag, ExplanationEdge,
-    ExplanationError, ExplanationEvidence, ExplanationMember, ExplanationPackage, ExplanationRoot,
-    ExplanationStats, PresentationClass, PresentationVisibility, ProjectedComponent,
-    ProjectedExplanationEdge,
+    ComponentPosition, EXPLANATION_SCHEMA_VERSION, EdgePosition, ExplanationComponent,
+    ExplanationDag, ExplanationEdge, ExplanationError, ExplanationEvidence, ExplanationMember,
+    ExplanationPackage, ExplanationRoot, ExplanationStats, MemberPosition, PackagePosition,
+    PresentationClass, PresentationVisibility, ProjectedExplanationEdge, RootPosition,
 };
 pub use export::{
     GraphBlockerExport, GraphEdgeReasonExport, GraphNodeKindExport, GraphSourceExport,

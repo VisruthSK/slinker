@@ -65,7 +65,8 @@ fn regions_are_the_syntax_nodes_not_scanned_text() {
     let index = build_index(&root, NoopImportsResolver);
     let slice = |range: TextRange| &text[range.start..range.end];
 
-    let branch = &if_regions(&root, &index)[0];
+    let expressions = expressions(&root).unwrap();
+    let branch = &if_regions(&IndexedNodes::new(&expressions), &index)[0];
     assert_eq!(slice(node_range(&branch.condition)), "a");
     assert_eq!(slice(branch.then_branch), "1");
     assert_eq!(branch.else_branch.map(slice), Some("2"));

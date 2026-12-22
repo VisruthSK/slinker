@@ -131,3 +131,21 @@ fn package_roles_form_a_retention_tree_without_escapes_when_piped() {
     }
     assert!(entries.iter().any(|line| line.starts_with("└── ")));
 }
+
+#[test]
+fn analyze_writes_the_same_document_to_a_file() {
+    let work = tempfile::tempdir().expect("work directory");
+    let output = work.path().join("stats4.json");
+    let path = output.to_str().expect("UTF-8 path");
+    let printed = slinker_with_cache(&["analyze", "stats4", "--json"], work.path());
+    let written = slinker_with_cache(
+        &["analyze", "stats4", "--json", "--output", path],
+        work.path(),
+    );
+    assert!(printed.status.success() && written.status.success());
+    assert!(printed.stdout == std::fs::read(&output).expect("document"));
+    let report: serde_json::Value = serde_json::from_slice(&written.stdout).expect("report");
+    assert_eq!(report["status"], "analyzed");
+    assert_eq!(report["package"], "stats4");
+    assert_eq!(report["output"], path);
+}

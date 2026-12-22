@@ -47,14 +47,6 @@ struct CachedDispatch {
     observation: DispatchObservation,
 }
 
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct CachedNormalization {
-    target: Digest,
-    source: String,
-    canonical: Option<String>,
-}
-
 #[derive(Clone, Debug, Default, Deserialize)]
 pub(crate) struct NativeSummaryManifest {
     schema: u32,
@@ -267,9 +259,9 @@ pub enum SyntaxValidation {
     Rejected(String),
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum CanonicalSyntax {
-    Stable(String),
+    Stable(Digest),
     Unstable,
 }
 
@@ -296,18 +288,9 @@ impl From<NormalizeOutcome> for Normalization {
 impl From<NormalizedSource> for CanonicalSyntax {
     fn from(normalized: NormalizedSource) -> Self {
         if normalized.stable {
-            Self::Stable(normalized.source)
+            Self::Stable(Digest::of(&normalized.source))
         } else {
             Self::Unstable
-        }
-    }
-}
-
-impl CanonicalSyntax {
-    fn stable_form(&self) -> Option<&str> {
-        match self {
-            Self::Stable(canonical) => Some(canonical),
-            Self::Unstable => None,
         }
     }
 }
@@ -741,13 +724,7 @@ impl PackageStore {
     }
 
     fn load_cached_normalization(&self, source: &str) -> Option<Normalization> {
-        let cached = self
-            .cache
-            .read::<CachedNormalization>(&self.normalization_key(source))
-            .filter(|entry| entry.target == self.target_fingerprint && entry.source == source)?;
-        Some(Ok(cached
-            .canonical
-            .map_or(CanonicalSyntax::Unstable, CanonicalSyntax::Stable)))
+        self.cache.read(&self.normalization_key(source)).map(Ok)
     }
 
     fn execute_normalizations(
@@ -766,14 +743,7 @@ impl PackageStore {
     }
 
     fn persist_normalization(&self, source: &str, result: &CanonicalSyntax) {
-        self.cache.publish(
-            &self.normalization_key(source),
-            &CachedNormalization {
-                target: self.target_fingerprint.clone(),
-                source: source.to_owned(),
-                canonical: result.stable_form().map(str::to_owned),
-            },
-        );
+        self.cache.publish(&self.normalization_key(source), result);
     }
 
     fn adopt_worker_normalizations(&self, normalizations: Vec<WorkerNormalization>) {

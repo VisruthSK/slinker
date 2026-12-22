@@ -139,7 +139,7 @@ fn damaged_database_is_a_disposable_cache_miss() {
 }
 
 #[test]
-fn changed_bytes_that_still_decode_are_not_trusted() {
+fn changed_bytes_that_still_decode_are_not_trusted_and_can_be_replaced() {
     let directory = tempfile::tempdir().unwrap();
     {
         cache(directory.path()).publish(&key("entry"), &Entry { value: 42 });
@@ -150,7 +150,13 @@ fn changed_bytes_that_still_decode_are_not_trusted() {
         .execute("UPDATE artifacts SET bytes=?1", [changed])
         .unwrap();
     drop(database);
-    assert_eq!(cache(directory.path()).read::<Entry>(&key("entry")), None);
+    let cache = cache(directory.path());
+    assert_eq!(cache.read::<Entry>(&key("entry")), None);
+    cache.publish(&key("entry"), &Entry { value: 42 });
+    assert_eq!(
+        cache.read::<Entry>(&key("entry")),
+        Some(Entry { value: 42 })
+    );
 }
 
 #[test]

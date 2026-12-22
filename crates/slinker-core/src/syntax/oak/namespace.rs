@@ -10,11 +10,11 @@ use crate::syntax::facts::{
     StaticEnvironment,
 };
 use crate::syntax::source::{SourceId, Span};
-use air_r_syntax::{AnyRExpression, RBinaryExpression, RCall, RNamespaceExpression};
+use air_r_syntax::{AnyRExpression, RBinaryExpression, RNamespaceExpression};
 use biome_rowan::{AstNode, AstSeparatedList};
 use oak_semantic::semantic_index::{CallKind, NamespaceAccessKind};
 use oak_semantic::value_origins::ValueOrigins;
-use std::collections::HashMap;
+use rustc_hash::FxHashMap;
 
 const NAMESPACE_INFO: &str = ".__NAMESPACE__.";
 
@@ -117,22 +117,24 @@ pub(super) fn namespace_access_facts(
         index,
         declarations,
         root,
+        nodes,
         values,
-        ..
     } = translation;
     let calls = index
         .calls()
         .iter()
         .filter(|call| call.use_id.is_none())
         .filter_map(|call| {
-            let node = call.node.clone().cast::<RCall>()?.to_node(root.syntax());
+            let AnyRExpression::RCall(node) = nodes.of(call) else {
+                return None;
+            };
             let callee = node_range(&node.function().ok()?);
             Some((
                 (callee.start, callee.end, call.kind == CallKind::Operation),
                 (call.scope, node),
             ))
         })
-        .collect::<HashMap<_, _>>();
+        .collect::<FxHashMap<_, _>>();
     let mut package_refs = Vec::new();
     for access in index.namespace_accesses() {
         let start = text_offset(access.offset());
@@ -158,8 +160,7 @@ pub(super) fn namespace_access_facts(
             span: Span::new(*source, start, access_end),
         });
 
-        if let Some((scope, raw)) = calls.get(&(start, access_end, is_replacement)) {
-            let scope = *scope;
+        if let Some(&(scope, raw)) = calls.get(&(start, access_end, is_replacement)) {
             let Some(arguments) = call_arguments(source, values, index, scope, raw) else {
                 continue;
             };

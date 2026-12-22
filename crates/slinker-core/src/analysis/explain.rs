@@ -10,44 +10,55 @@ use crate::analysis::export::{
 use crate::ir::PackageRole;
 use crate::package::PackageName;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
+use std::ops::Range;
 
 pub const EXPLANATION_SCHEMA_VERSION: u32 = 1;
+
+macro_rules! positions {
+    ($($name:ident)*) => {$(
+        #[derive(
+            Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+        )]
+        #[serde(transparent)]
+        pub struct $name(pub usize);
+    )*};
+}
+
+positions!(PackagePosition MemberPosition ComponentPosition EdgePosition RootPosition);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExplanationDag {
     pub schema_version: u32,
     pub root_package: PackageIdentityExport,
     pub target: TargetIdentityExport,
+    pub packages: Vec<ExplanationPackage>,
+    pub members: Vec<ExplanationMember>,
+    pub roots: Vec<ExplanationRoot>,
     pub components: Vec<ExplanationComponent>,
     pub edges: Vec<ExplanationEdge>,
     pub projected_edges: Vec<ProjectedExplanationEdge>,
-    pub roots: Vec<ExplanationRoot>,
-    pub packages: Vec<ExplanationPackage>,
     pub diagnostics: Vec<GraphBlockerExport>,
     pub stats: ExplanationStats,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ExplanationComponent {
-    pub id: String,
-    pub members: Vec<ExplanationMember>,
-    pub cyclic: bool,
-    pub class: PresentationClass,
-    pub visibility: PresentationVisibility,
-    pub package: Option<PackageIdentityExport>,
-    pub root_causes: Vec<String>,
-    #[serde(skip_serializing_if = "Vec::is_empty", default)]
-    pub internal_evidence: Vec<ExplanationEvidence>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct ExplanationMember {
     pub id: String,
     pub kind: GraphNodeKindExport,
-    pub package: PackageName,
+    pub package: PackagePosition,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExplanationComponent {
+    pub members: Vec<MemberPosition>,
+    pub cyclic: bool,
+    pub class: PresentationClass,
+    pub visibility: PresentationVisibility,
+    pub root_causes: Vec<RootPosition>,
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub internal_evidence: Vec<ExplanationEvidence>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -77,22 +88,18 @@ pub enum PresentationVisibility {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExplanationEdge {
-    pub id: String,
-    pub from: String,
-    pub to: String,
+    pub from: ComponentPosition,
+    pub to: ComponentPosition,
     pub reasons: Vec<GraphEdgeReasonExport>,
-    pub occurrences: usize,
     pub evidence: Vec<ExplanationEvidence>,
     pub crosses_package_boundary: bool,
-    pub source_packages: Vec<PackageName>,
-    pub target_packages: Vec<PackageName>,
     pub reachability_redundant: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct ExplanationEvidence {
-    pub from_member: String,
-    pub to_member: String,
+    pub from_member: MemberPosition,
+    pub to_member: MemberPosition,
     pub reason: GraphEdgeReasonExport,
     pub detail: String,
     pub source: Option<GraphSourceExport>,
@@ -100,23 +107,16 @@ pub struct ExplanationEvidence {
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct ProjectedExplanationEdge {
-    pub from: String,
-    pub to: String,
-    pub via: Vec<ProjectedComponent>,
-    pub edge_path: Vec<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct ProjectedComponent {
-    pub component: String,
-    pub class: PresentationClass,
-    pub members: Vec<String>,
+    pub from: ComponentPosition,
+    pub to: ComponentPosition,
+    pub via: Vec<ComponentPosition>,
+    pub edge_path: Vec<EdgePosition>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExplanationRoot {
-    pub id: String,
-    pub component: String,
+    pub member: MemberPosition,
+    pub component: ComponentPosition,
     pub reasons: Vec<GraphEdgeReasonExport>,
 }
 
@@ -128,18 +128,9 @@ pub struct ExplanationPackage {
     pub external: bool,
     pub retained_components: usize,
     pub retained_bindings: usize,
-    pub root_causes: Vec<String>,
-    pub entry_bindings: Vec<String>,
-    pub boundary_edges: Vec<String>,
-    pub boundary_occurrences: Vec<ExplanationBoundaryOccurrence>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct ExplanationBoundaryOccurrence {
-    pub edge_id: String,
-    pub from_member: String,
-    pub to_member: String,
-    pub reason: GraphEdgeReasonExport,
+    pub root_causes: BTreeSet<RootPosition>,
+    pub entry_bindings: BTreeSet<MemberPosition>,
+    pub boundary_edges: BTreeSet<EdgePosition>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -171,138 +162,48 @@ impl ExplanationDag {
         let root_package = root_identity(plan, root_name).map_err(ExplanationError)?;
         let graph = plan.provenance().graph();
         let node_ids = semantic_node_ids(graph).map_err(ExplanationError)?;
-        let adjacency = adjacency(graph);
-        let (component_of, component_members) = strongly_connected_components(&adjacency);
-        let component_ids = component_members
-            .iter()
-            .map(|members| component_id(members, &node_ids))
-            .collect::<Vec<_>>();
-        let identities = package_identities(plan)?;
-
+        let mut packages = explanation_packages(plan, graph, root_name)?;
+        let nodes = NodesById::new(&node_ids);
+        let members = explanation_members(graph, &node_ids, &nodes, &packages);
+        let adjacency = adjacency(graph, &nodes);
+        let component_members = strongly_connected_components(&adjacency);
+        let mut component_of = vec![ComponentPosition(0); members.len()];
+        for (component, positions) in component_members.iter().enumerate() {
+            for &member in positions {
+                component_of[member] = ComponentPosition(component);
+            }
+        }
         let mut components = component_members
-            .iter()
-            .enumerate()
-            .map(|(component, members)| {
-                let mut exported_members = members
-                    .iter()
-                    .map(|&member| ExplanationMember {
-                        id: node_ids[member].clone(),
-                        kind: node_kind(&graph.nodes[member].kind),
-                        package: graph.nodes[member].package.clone(),
-                    })
-                    .collect::<Vec<_>>();
-                exported_members.sort();
-                let packages = exported_members
-                    .iter()
-                    .map(|member| member.package.clone())
-                    .collect::<BTreeSet<_>>();
-                let package = match packages.iter().collect::<Vec<_>>().as_slice() {
-                    [name] => identities.get(*name).cloned(),
-                    _ => None,
-                };
-                let (class, visibility) = presentation(&exported_members);
-                let cyclic = members.len() > 1
-                    || graph
-                        .edges
-                        .iter()
-                        .any(|edge| edge.from.0 == members[0] && edge.to.0 == members[0]);
+            .into_iter()
+            .map(|positions| {
+                let (class, visibility) =
+                    presentation(positions.iter().map(|&member| members[member].kind));
                 ExplanationComponent {
-                    id: component_ids[component].clone(),
-                    members: exported_members,
-                    cyclic,
+                    cyclic: positions.len() > 1
+                        || adjacency[positions[0]].binary_search(&positions[0]).is_ok(),
+                    members: positions.into_iter().map(MemberPosition).collect(),
                     class,
                     visibility,
-                    package,
                     root_causes: Vec::new(),
                     internal_evidence: Vec::new(),
                 }
             })
             .collect::<Vec<_>>();
-
-        let mut grouped = BTreeMap::<(usize, usize), Vec<ExplanationEvidence>>::new();
-        for edge in &graph.edges {
-            let from_component = component_of[edge.from.0];
-            let to_component = component_of[edge.to.0];
-            let evidence = ExplanationEvidence {
-                from_member: node_ids[edge.from.0].clone(),
-                to_member: node_ids[edge.to.0].clone(),
-                reason: edge_reason(
-                    edge,
-                    &graph.nodes[edge.from.0].kind,
-                    &graph.nodes[edge.to.0].kind,
-                ),
-                detail: edge.reason.clone(),
-                source: stable_source(plan.sources(), edge.span.as_ref()),
-            };
-            if from_component == to_component {
-                components[from_component].internal_evidence.push(evidence);
-            } else {
-                grouped
-                    .entry((from_component, to_component))
-                    .or_default()
-                    .push(evidence);
-            }
-        }
-        for component in &mut components {
-            component.internal_evidence.sort();
-        }
-
-        let mut edges = grouped
-            .into_iter()
-            .map(|((from, to), mut evidence)| {
-                evidence.sort();
-                let reasons = evidence
-                    .iter()
-                    .map(|item| item.reason)
-                    .collect::<BTreeSet<_>>()
-                    .into_iter()
-                    .collect();
-                let source_packages = component_packages(&components[from]);
-                let target_packages = component_packages(&components[to]);
-                let crosses_package_boundary = source_packages
-                    .iter()
-                    .any(|package| !target_packages.contains(package));
-                ExplanationEdge {
-                    id: edge_id(&component_ids[from], &component_ids[to]),
-                    from: component_ids[from].clone(),
-                    to: component_ids[to].clone(),
-                    reasons,
-                    occurrences: evidence.len(),
-                    evidence,
-                    crosses_package_boundary,
-                    source_packages,
-                    target_packages,
-                    reachability_redundant: false,
-                }
-            })
-            .collect::<Vec<_>>();
-        edges.sort_by(|left, right| left.id.cmp(&right.id));
-
-        let component_index = component_ids
-            .iter()
-            .enumerate()
-            .map(|(index, id)| (id.as_str(), index))
-            .collect::<BTreeMap<_, _>>();
-        let component_adjacency = component_adjacency(components.len(), &edges, &component_index);
-        mark_redundant_edges(&mut edges, &component_adjacency, &component_index);
-        let projected_edges =
-            project_transparent_paths(&components, &edges, &component_adjacency, &component_ids);
-        let roots = explanation_roots(
+        let mut edges = explanation_edges(
+            plan,
             graph,
-            plan.provenance().roots(),
+            &nodes,
+            &members,
             &component_of,
-            &component_ids,
-            &node_ids,
-        )?;
-        attribute_roots(
             &mut components,
-            &component_adjacency,
-            &roots,
-            &component_index,
         );
-        let packages = package_summaries(plan, root_name, &components, &edges, &identities);
+        let paths = ComponentPaths::new(components.len(), &edges);
+        mark_redundant_edges(&mut edges, &paths);
+        let projected_edges = project_transparent_paths(&components, &paths);
+        let roots = explanation_roots(graph, plan.provenance().roots(), &nodes, &component_of)?;
+        attribute_roots(&mut components, &paths, &roots);
+        summarize_packages(&mut packages, &members, &components, &edges);
 
-        components.sort_by(|left, right| left.id.cmp(&right.id));
         let stats = ExplanationStats {
             raw_nodes: graph.nodes.len(),
             raw_edges: graph.edges.len(),
@@ -317,21 +218,118 @@ impl ExplanationDag {
             schema_version: EXPLANATION_SCHEMA_VERSION,
             root_package,
             target: target_identity(target),
+            packages,
+            members,
+            roots,
             components,
             edges,
             projected_edges,
-            roots,
-            packages,
             diagnostics: blockers(plan, &node_ids),
             stats,
         })
     }
 }
 
-fn adjacency(graph: &Graph) -> Vec<Vec<usize>> {
+struct NodesById {
+    in_order: Vec<usize>,
+    position_of: Vec<MemberPosition>,
+}
+
+impl NodesById {
+    fn new(node_ids: &[String]) -> Self {
+        let mut in_order = (0..node_ids.len()).collect::<Vec<_>>();
+        in_order.sort_unstable_by(|&left, &right| node_ids[left].cmp(&node_ids[right]));
+        let mut position_of = vec![MemberPosition(0); in_order.len()];
+        for (position, &node) in in_order.iter().enumerate() {
+            position_of[node] = MemberPosition(position);
+        }
+        Self {
+            in_order,
+            position_of,
+        }
+    }
+
+    fn position(&self, node: NodeId) -> MemberPosition {
+        self.position_of[node.0]
+    }
+}
+
+struct ComponentPaths {
+    targets: Vec<usize>,
+    first_edge: Vec<usize>,
+}
+
+impl ComponentPaths {
+    fn new(components: usize, edges: &[ExplanationEdge]) -> Self {
+        Self {
+            targets: edges.iter().map(|edge| edge.to.0).collect(),
+            first_edge: (0..=components)
+                .map(|component| edges.partition_point(|edge| edge.from.0 < component))
+                .collect(),
+        }
+    }
+
+    fn edges_from(&self, component: usize) -> Range<usize> {
+        self.first_edge[component]..self.first_edge[component + 1]
+    }
+
+    fn targets_of(&self, component: usize) -> &[usize] {
+        &self.targets[self.edges_from(component)]
+    }
+}
+
+struct VisitedNodes {
+    last_walk: Vec<usize>,
+    walk: usize,
+}
+
+impl VisitedNodes {
+    fn new(count: usize) -> Self {
+        Self {
+            last_walk: vec![0; count],
+            walk: 0,
+        }
+    }
+
+    fn start_walk(&mut self) {
+        self.walk += 1;
+    }
+
+    fn visit(&mut self, node: usize) -> bool {
+        std::mem::replace(&mut self.last_walk[node], self.walk) != self.walk
+    }
+
+    fn contains(&self, node: usize) -> bool {
+        self.last_walk[node] == self.walk
+    }
+}
+
+fn explanation_members(
+    graph: &Graph,
+    node_ids: &[String],
+    nodes: &NodesById,
+    packages: &[ExplanationPackage],
+) -> Vec<ExplanationMember> {
+    let package_positions = packages
+        .iter()
+        .enumerate()
+        .map(|(position, package)| (&package.name, PackagePosition(position)))
+        .collect::<BTreeMap<_, _>>();
+    nodes
+        .in_order
+        .iter()
+        .map(|&node| ExplanationMember {
+            id: node_ids[node].clone(),
+            kind: node_kind(&graph.nodes[node].kind),
+            package: package_positions[&graph.nodes[node].package],
+        })
+        .collect()
+}
+
+fn adjacency(graph: &Graph, nodes: &NodesById) -> Vec<Vec<usize>> {
     let mut adjacency = vec![Vec::new(); graph.nodes.len()];
     for edge in &graph.edges {
-        adjacency[edge.from.0].push(edge.to.0);
+        adjacency[nodes.position(edge.from).0].push(nodes.position(edge.to).0);
     }
     for targets in &mut adjacency {
         targets.sort_unstable();
@@ -340,7 +338,7 @@ fn adjacency(graph: &Graph) -> Vec<Vec<usize>> {
     adjacency
 }
 
-fn strongly_connected_components(adjacency: &[Vec<usize>]) -> (Vec<usize>, Vec<Vec<usize>>) {
+fn strongly_connected_components(adjacency: &[Vec<usize>]) -> Vec<Vec<usize>> {
     fn visit(node: usize, adjacency: &[Vec<usize>], seen: &mut [bool], order: &mut Vec<usize>) {
         if seen[node] {
             return;
@@ -391,35 +389,15 @@ fn strongly_connected_components(adjacency: &[Vec<usize>]) -> (Vec<usize>, Vec<V
         members.sort_unstable();
         components.push(members);
     }
-    (component_of, components)
+    components.sort_unstable();
+    components
 }
 
-fn component_id(members: &[usize], node_ids: &[String]) -> String {
-    let mut ids = members
-        .iter()
-        .map(|&member| node_ids[member].as_str())
-        .collect::<Vec<_>>();
-    ids.sort_unstable();
-    let mut digest = Sha256::new();
-    for id in ids {
-        digest.update(id.len().to_le_bytes());
-        digest.update(id.as_bytes());
-    }
-    format!("component:{}", crate::package::Digest::finish(digest))
-}
-
-fn edge_id(from: &str, to: &str) -> String {
-    let mut digest = Sha256::new();
-    digest.update(from.as_bytes());
-    digest.update([0]);
-    digest.update(to.as_bytes());
-    format!("edge:{}", crate::package::Digest::finish(digest))
-}
-
-fn presentation(members: &[ExplanationMember]) -> (PresentationClass, PresentationVisibility) {
-    members
-        .iter()
-        .map(|member| kind_presentation(member.kind))
+fn presentation(
+    kinds: impl Iterator<Item = GraphNodeKindExport>,
+) -> (PresentationClass, PresentationVisibility) {
+    kinds
+        .map(kind_presentation)
         .min_by_key(|(_, visibility)| *visibility)
         .unwrap_or((
             PresentationClass::Diagnostic,
@@ -443,6 +421,193 @@ fn kind_presentation(kind: GraphNodeKindExport) -> (PresentationClass, Presentat
         GraphNodeKindExport::Closure => (PresentationClass::Closure, Transparent),
         GraphNodeKindExport::PrivateBinding => (PresentationClass::PrivateObject, Transparent),
     }
+}
+
+fn explanation_edges(
+    plan: &LinkIr,
+    graph: &Graph,
+    nodes: &NodesById,
+    members: &[ExplanationMember],
+    component_of: &[ComponentPosition],
+    components: &mut [ExplanationComponent],
+) -> Vec<ExplanationEdge> {
+    let mut between = BTreeMap::<_, Vec<_>>::new();
+    for edge in &graph.edges {
+        let from_member = nodes.position(edge.from);
+        let to_member = nodes.position(edge.to);
+        let evidence = ExplanationEvidence {
+            from_member,
+            to_member,
+            reason: edge_reason(
+                edge,
+                &graph.nodes[edge.from.0].kind,
+                &graph.nodes[edge.to.0].kind,
+            ),
+            detail: edge.reason.clone(),
+            source: stable_source(plan.sources(), edge.span.as_ref()),
+        };
+        let from = component_of[from_member.0];
+        let to = component_of[to_member.0];
+        if from == to {
+            components[from.0].internal_evidence.push(evidence);
+        } else {
+            between.entry((from, to)).or_default().push(evidence);
+        }
+    }
+    for component in &mut *components {
+        component.internal_evidence.sort();
+    }
+    between
+        .into_iter()
+        .map(|((from, to), mut evidence)| {
+            evidence.sort();
+            let target_packages = component_packages(&components[to.0], members);
+            ExplanationEdge {
+                from,
+                to,
+                reasons: evidence
+                    .iter()
+                    .map(|item| item.reason)
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
+                    .collect(),
+                evidence,
+                crosses_package_boundary: !component_packages(&components[from.0], members)
+                    .is_subset(&target_packages),
+                reachability_redundant: false,
+            }
+        })
+        .collect()
+}
+
+fn component_packages(
+    component: &ExplanationComponent,
+    members: &[ExplanationMember],
+) -> BTreeSet<PackagePosition> {
+    component
+        .members
+        .iter()
+        .map(|member| members[member.0].package)
+        .collect()
+}
+
+fn explanation_roots(
+    graph: &Graph,
+    root_nodes: &[NodeId],
+    nodes: &NodesById,
+    component_of: &[ComponentPosition],
+) -> Result<Vec<ExplanationRoot>, ExplanationError> {
+    let mut roots = Vec::new();
+    for &root in root_nodes {
+        let node = graph
+            .nodes
+            .get(root.0)
+            .ok_or_else(|| ExplanationError(format!("missing root node {}", root.0)))?;
+        let reason = root_reason(&node.kind)
+            .ok_or_else(|| ExplanationError(format!("unsupported root {:?}", node.kind)))?;
+        let member = nodes.position(root);
+        roots.push(ExplanationRoot {
+            member,
+            component: component_of[member.0],
+            reasons: vec![reason],
+        });
+    }
+    roots.sort_by_key(|root| root.member);
+    roots.dedup_by_key(|root| root.member);
+    Ok(roots)
+}
+
+fn attribute_roots(
+    components: &mut [ExplanationComponent],
+    paths: &ComponentPaths,
+    roots: &[ExplanationRoot],
+) {
+    let mut visited = VisitedNodes::new(components.len());
+    let mut pending = Vec::new();
+    for (position, root) in roots.iter().enumerate() {
+        visited.start_walk();
+        pending.push(root.component.0);
+        while let Some(component) = pending.pop() {
+            if visited.visit(component) {
+                components[component]
+                    .root_causes
+                    .push(RootPosition(position));
+                pending.extend_from_slice(paths.targets_of(component));
+            }
+        }
+    }
+}
+
+fn mark_redundant_edges(edges: &mut [ExplanationEdge], paths: &ComponentPaths) {
+    let components = paths.first_edge.len() - 1;
+    let mut reached_through_another = VisitedNodes::new(components);
+    let mut pending = Vec::new();
+    for from in 0..components {
+        let outgoing = paths.edges_from(from);
+        if outgoing.len() < 2 {
+            continue;
+        }
+        reached_through_another.start_walk();
+        for &next in paths.targets_of(from) {
+            pending.extend_from_slice(paths.targets_of(next));
+        }
+        while let Some(component) = pending.pop() {
+            if reached_through_another.visit(component) {
+                pending.extend_from_slice(paths.targets_of(component));
+            }
+        }
+        for edge in &mut edges[outgoing] {
+            edge.reachability_redundant = reached_through_another.contains(edge.to.0);
+        }
+    }
+}
+
+fn project_transparent_paths(
+    components: &[ExplanationComponent],
+    paths: &ComponentPaths,
+) -> Vec<ProjectedExplanationEdge> {
+    let is_transparent =
+        |component: usize| components[component].visibility == PresentationVisibility::Transparent;
+    let mut projected = Vec::new();
+    let mut visited = VisitedNodes::new(components.len());
+    for source in 0..components.len() {
+        if is_transparent(source) {
+            continue;
+        }
+        visited.start_walk();
+        let mut queue = VecDeque::new();
+        for edge in paths.edges_from(source) {
+            let next = paths.targets[edge];
+            if is_transparent(next) && visited.visit(next) {
+                queue.push_back((
+                    next,
+                    vec![ComponentPosition(next)],
+                    vec![EdgePosition(edge)],
+                ));
+            }
+        }
+        while let Some((current, via, edge_path)) = queue.pop_front() {
+            for edge in paths.edges_from(current) {
+                let next = paths.targets[edge];
+                let mut next_edges = edge_path.clone();
+                next_edges.push(EdgePosition(edge));
+                if !is_transparent(next) {
+                    projected.push(ProjectedExplanationEdge {
+                        from: ComponentPosition(source),
+                        to: ComponentPosition(next),
+                        via: via.clone(),
+                        edge_path: next_edges,
+                    });
+                } else if visited.visit(next) {
+                    let mut next_via = via.clone();
+                    next_via.push(ComponentPosition(next));
+                    queue.push_back((next, next_via, next_edges));
+                }
+            }
+        }
+    }
+    projected.sort();
+    projected
 }
 
 fn package_identities(
@@ -469,291 +634,81 @@ fn package_identities(
     Ok(identities)
 }
 
-fn component_packages(component: &ExplanationComponent) -> Vec<PackageName> {
-    component
-        .members
-        .iter()
-        .map(|member| member.package.clone())
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect()
-}
-
-fn component_adjacency(
-    count: usize,
-    edges: &[ExplanationEdge],
-    by_id: &BTreeMap<&str, usize>,
-) -> Vec<Vec<usize>> {
-    let mut adjacency = vec![Vec::new(); count];
-    for edge in edges {
-        adjacency[by_id[edge.from.as_str()]].push(by_id[edge.to.as_str()]);
-    }
-    for targets in &mut adjacency {
-        targets.sort_unstable();
-        targets.dedup();
-    }
-    adjacency
-}
-
-fn explanation_roots(
-    graph: &Graph,
-    root_nodes: &[NodeId],
-    component_of: &[usize],
-    component_ids: &[String],
-    node_ids: &[String],
-) -> Result<Vec<ExplanationRoot>, ExplanationError> {
-    let mut roots = Vec::new();
-    for root in root_nodes {
-        let node = graph
-            .nodes
-            .get(root.0)
-            .ok_or_else(|| ExplanationError(format!("missing root node {}", root.0)))?;
-        let reason = root_reason(&node.kind)
-            .ok_or_else(|| ExplanationError(format!("unsupported root {}", node_ids[root.0])))?;
-        roots.push(ExplanationRoot {
-            id: node_ids[root.0].clone(),
-            component: component_ids[component_of[root.0]].clone(),
-            reasons: vec![reason],
-        });
-    }
-    roots.sort_by(|left, right| left.id.cmp(&right.id));
-    roots.dedup_by(|left, right| left.id == right.id);
-    Ok(roots)
-}
-
-fn attribute_roots(
-    components: &mut [ExplanationComponent],
-    adjacency: &[Vec<usize>],
-    roots: &[ExplanationRoot],
-    by_id: &BTreeMap<&str, usize>,
-) {
-    for root in roots {
-        let start = by_id[root.component.as_str()];
-        let mut seen = vec![false; components.len()];
-        let mut queue = VecDeque::from([start]);
-        while let Some(component) = queue.pop_front() {
-            if seen[component] {
-                continue;
-            }
-            seen[component] = true;
-            components[component].root_causes.push(root.id.clone());
-            queue.extend(adjacency[component].iter().copied());
-        }
-    }
-    for component in components {
-        component.root_causes.sort();
-        component.root_causes.dedup();
-    }
-}
-
-fn mark_redundant_edges(
-    edges: &mut [ExplanationEdge],
-    adjacency: &[Vec<usize>],
-    by_id: &BTreeMap<&str, usize>,
-) {
-    for edge in edges {
-        let from = by_id[edge.from.as_str()];
-        let to = by_id[edge.to.as_str()];
-        edge.reachability_redundant = adjacency[from]
-            .iter()
-            .copied()
-            .filter(|next| *next != to)
-            .any(|next| reaches(next, to, adjacency));
-    }
-}
-
-fn project_transparent_paths(
-    components: &[ExplanationComponent],
-    edges: &[ExplanationEdge],
-    adjacency: &[Vec<usize>],
-    ids: &[String],
-) -> Vec<ProjectedExplanationEdge> {
-    let edge_ids = edges
-        .iter()
-        .map(|edge| ((edge.from.as_str(), edge.to.as_str()), edge.id.as_str()))
-        .collect::<BTreeMap<_, _>>();
-    let mut projected = Vec::new();
-    for source in 0..components.len() {
-        if components[source].visibility == PresentationVisibility::Transparent {
-            continue;
-        }
-        let mut neighbors = adjacency[source].clone();
-        neighbors.sort_by(|left, right| ids[*left].cmp(&ids[*right]));
-        let mut queue = VecDeque::new();
-        let mut seen = vec![false; components.len()];
-        for next in neighbors {
-            if components[next].visibility != PresentationVisibility::Transparent {
-                continue;
-            }
-            seen[next] = true;
-            queue.push_back((
-                next,
-                vec![next],
-                vec![edge_ids[&(ids[source].as_str(), ids[next].as_str())].to_owned()],
-            ));
-        }
-        while let Some((current, via, edge_path)) = queue.pop_front() {
-            let mut targets = adjacency[current].clone();
-            targets.sort_by(|left, right| ids[*left].cmp(&ids[*right]));
-            for next in targets {
-                let mut next_edges = edge_path.clone();
-                next_edges.push(edge_ids[&(ids[current].as_str(), ids[next].as_str())].to_owned());
-                if components[next].visibility == PresentationVisibility::Transparent {
-                    if !seen[next] {
-                        seen[next] = true;
-                        let mut next_via = via.clone();
-                        next_via.push(next);
-                        queue.push_back((next, next_via, next_edges));
-                    }
-                    continue;
-                }
-                projected.push(ProjectedExplanationEdge {
-                    from: ids[source].clone(),
-                    to: ids[next].clone(),
-                    via: via
-                        .iter()
-                        .map(|&component| ProjectedComponent {
-                            component: ids[component].clone(),
-                            class: components[component].class,
-                            members: components[component]
-                                .members
-                                .iter()
-                                .map(|member| member.id.clone())
-                                .collect(),
-                        })
-                        .collect(),
-                    edge_path: next_edges,
-                });
-            }
-        }
-    }
-    projected.sort();
-    projected.dedup();
-    projected
-}
-
-fn reaches(start: usize, target: usize, adjacency: &[Vec<usize>]) -> bool {
-    let mut seen = vec![false; adjacency.len()];
-    let mut queue = VecDeque::from([start]);
-    while let Some(node) = queue.pop_front() {
-        if node == target {
-            return true;
-        }
-        if seen[node] {
-            continue;
-        }
-        seen[node] = true;
-        queue.extend(adjacency[node].iter().copied());
-    }
-    false
-}
-
-fn package_summaries(
+fn explanation_packages(
     plan: &LinkIr,
+    graph: &Graph,
     root_name: &str,
-    components: &[ExplanationComponent],
-    edges: &[ExplanationEdge],
-    identities: &BTreeMap<PackageName, PackageIdentityExport>,
-) -> Vec<ExplanationPackage> {
-    let members = components
-        .iter()
-        .flat_map(|component| component.members.iter())
-        .map(|member| (member.id.as_str(), member))
-        .collect::<BTreeMap<_, _>>();
-    let target_names = plan
+) -> Result<Vec<ExplanationPackage>, ExplanationError> {
+    let identities = package_identities(plan)?;
+    let external = plan
         .program()
         .packages()
         .filter(|(_, package)| package.role() == PackageRole::External)
-        .map(|(_, package)| package.identity().name.as_str())
+        .map(|(_, package)| &package.identity().name)
         .collect::<BTreeSet<_>>();
-    let names = components
+    let names = graph
+        .nodes
         .iter()
-        .flat_map(component_packages)
+        .map(|node| &node.package)
         .collect::<BTreeSet<_>>();
     let mut packages = names
         .into_iter()
         .map(|name| {
-            let component_indexes = components
-                .iter()
-                .enumerate()
-                .filter(|(_, component)| {
-                    component
-                        .members
-                        .iter()
-                        .any(|member| member.package == name)
-                })
-                .map(|(index, _)| index)
-                .collect::<BTreeSet<_>>();
-            let mut boundary_edges = Vec::new();
-            let mut entry_bindings = BTreeSet::new();
-            let mut boundary_occurrences = Vec::new();
-            for edge in edges {
-                for evidence in &edge.evidence {
-                    let (Some(from), Some(to)) = (
-                        members.get(evidence.from_member.as_str()),
-                        members.get(evidence.to_member.as_str()),
-                    ) else {
-                        continue;
-                    };
-                    if from.package == name || to.package != name {
-                        continue;
-                    }
-                    boundary_edges.push(edge.id.clone());
-                    if matches!(
-                        to.kind,
-                        GraphNodeKindExport::RBinding | GraphNodeKindExport::TargetBinding
-                    ) {
-                        entry_bindings.insert(to.id.clone());
-                    }
-                    boundary_occurrences.push(ExplanationBoundaryOccurrence {
-                        edge_id: edge.id.clone(),
-                        from_member: evidence.from_member.clone(),
-                        to_member: evidence.to_member.clone(),
-                        reason: evidence.reason,
-                    });
-                }
-            }
-            boundary_edges.sort();
-            boundary_edges.dedup();
-            boundary_occurrences.sort();
-            boundary_occurrences.dedup();
-            let root_causes = component_indexes
-                .iter()
-                .flat_map(|&index| components[index].root_causes.iter().cloned())
-                .collect::<BTreeSet<_>>()
-                .into_iter()
-                .collect();
+            let identity = identities.get(name);
             ExplanationPackage {
-                version: identities
-                    .get(&name)
-                    .map(|identity| identity.version.clone()),
-                image_fingerprint: identities
-                    .get(&name)
-                    .map(|identity| identity.image_fingerprint.clone()),
-                external: target_names.contains(name.as_str()),
-                retained_components: component_indexes.len(),
-                retained_bindings: component_indexes
-                    .iter()
-                    .flat_map(|&index| &components[index].members)
-                    .filter(|member| {
-                        matches!(
-                            member.kind,
-                            GraphNodeKindExport::RBinding | GraphNodeKindExport::TargetBinding
-                        )
-                    })
-                    .count(),
-                root_causes,
-                entry_bindings: entry_bindings.into_iter().collect(),
-                boundary_edges,
-                boundary_occurrences,
-                name,
+                name: name.clone(),
+                version: identity.map(|identity| identity.version.clone()),
+                image_fingerprint: identity.map(|identity| identity.image_fingerprint.clone()),
+                external: external.contains(name),
+                retained_components: 0,
+                retained_bindings: 0,
+                root_causes: BTreeSet::new(),
+                entry_bindings: BTreeSet::new(),
+                boundary_edges: BTreeSet::new(),
             }
         })
         .collect::<Vec<_>>();
-    packages.sort_by(|left, right| {
-        (left.name != root_name)
-            .cmp(&(right.name != root_name))
-            .then_with(|| left.name.cmp(&right.name))
-    });
-    packages
+    packages.sort_by_key(|package| package.name != root_name);
+    Ok(packages)
+}
+
+fn summarize_packages(
+    packages: &mut [ExplanationPackage],
+    members: &[ExplanationMember],
+    components: &[ExplanationComponent],
+    edges: &[ExplanationEdge],
+) {
+    let is_binding = |member: MemberPosition| {
+        matches!(
+            members[member.0].kind,
+            GraphNodeKindExport::RBinding | GraphNodeKindExport::TargetBinding
+        )
+    };
+    for component in components {
+        for package in component_packages(component, members) {
+            let summary = &mut packages[package.0];
+            summary.retained_components += 1;
+            summary.root_causes.extend(&component.root_causes);
+        }
+        for &member in component
+            .members
+            .iter()
+            .filter(|&&member| is_binding(member))
+        {
+            packages[members[member.0].package.0].retained_bindings += 1;
+        }
+    }
+    for (position, edge) in edges.iter().enumerate() {
+        for evidence in &edge.evidence {
+            let entered = members[evidence.to_member.0].package;
+            if members[evidence.from_member.0].package == entered {
+                continue;
+            }
+            let summary = &mut packages[entered.0];
+            summary.boundary_edges.insert(EdgePosition(position));
+            if is_binding(evidence.to_member) {
+                summary.entry_bindings.insert(evidence.to_member);
+            }
+        }
+    }
 }

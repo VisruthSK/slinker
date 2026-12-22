@@ -15,7 +15,7 @@ use slinker_core::package::{
 };
 use slinker_core::package::{EnvironmentLabel, MemberPath, ObjectIssueKind, UnsupportedObject};
 use slinker_core::{Description, Error, Result, Target, TargetEnvironment};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -226,7 +226,7 @@ impl PackageProvider for FakeProvider {
     }
 
     fn canonical_syntax(&self, source: &str) -> Result<CanonicalSyntax> {
-        Ok(CanonicalSyntax::Stable(source.to_owned()))
+        Ok(CanonicalSyntax::Stable(Digest::of(source)))
     }
 }
 
@@ -4500,16 +4500,18 @@ fn graph_export_is_deterministic_semantic_and_count_consistent() {
             .iter()
             .flat_map(|edge| &edge.evidence)
             .any(|evidence| {
-                evidence.from_member == "root::f"
-                    && evidence.to_member == "foo::bar"
+                first.members[evidence.from_member.0].id == "root::f"
+                    && first.members[evidence.to_member.0].id == "foo::bar"
                     && evidence.reason == GraphEdgeReasonExport::QualifiedReference
             })
     );
     assert!(first.roots.iter().any(|root| {
-        root.id == "root::f" && root.reasons == vec![GraphEdgeReasonExport::ExportRoot]
+        first.members[root.member.0].id == "root::f"
+            && root.reasons == vec![GraphEdgeReasonExport::ExportRoot]
     }));
     assert!(first.roots.iter().any(|root| {
-        root.id == "package:root" && root.reasons == vec![GraphEdgeReasonExport::PackageRoot]
+        first.members[root.member.0].id == "package:root"
+            && root.reasons == vec![GraphEdgeReasonExport::PackageRoot]
     }));
 }
 
@@ -4560,9 +4562,10 @@ fn explanation_dag_is_deterministic_coalesced_and_round_trips() {
     );
     assert_eq!(first.stats.raw_edges, 4);
     assert!(first.edges.iter().any(|edge| {
-        edge.occurrences == 2
+        edge.evidence.len() == 2
             && edge.evidence.iter().all(|evidence| {
-                evidence.from_member == "root::f" && evidence.to_member == "foo::bar"
+                first.members[evidence.from_member.0].id == "root::f"
+                    && first.members[evidence.to_member.0].id == "foo::bar"
             })
     }));
     let foo = first
@@ -4570,7 +4573,13 @@ fn explanation_dag_is_deterministic_coalesced_and_round_trips() {
         .iter()
         .find(|package| package.name == "foo")
         .expect("foo summary");
-    assert_eq!(foo.entry_bindings, ["foo::bar"]);
+    assert_eq!(
+        foo.entry_bindings
+            .iter()
+            .map(|member| first.members[member.0].id.as_str())
+            .collect::<Vec<_>>(),
+        ["foo::bar"]
+    );
     assert!(!foo.boundary_edges.is_empty());
 }
 
@@ -4592,27 +4601,23 @@ fn explanation_dag_condenses_cycles_and_remains_acyclic() {
             component
                 .members
                 .iter()
-                .any(|member| member.id == "root::a")
+                .any(|member| explanation.members[member.0].id == "root::a")
                 && component
                     .members
                     .iter()
-                    .any(|member| member.id == "root::b")
+                    .any(|member| explanation.members[member.0].id == "root::b")
         })
         .expect("a/b component");
 
     assert!(cycle.cyclic);
     assert_eq!(cycle.members.len(), 2);
     assert!(explanation.edges.iter().all(|edge| edge.from != edge.to));
-    let ids = explanation
-        .components
-        .iter()
-        .map(|component| component.id.as_str())
-        .collect::<HashSet<_>>();
+    let count = explanation.components.len();
     assert!(
         explanation
             .edges
             .iter()
-            .all(|edge| ids.contains(edge.from.as_str()) && ids.contains(edge.to.as_str()))
+            .all(|edge| edge.from.0 < count && edge.to.0 < count)
     );
 }
 
@@ -4646,18 +4651,34 @@ fn explanation_dag_attributes_roots_and_redundant_edges() {
         explanation
             .components
             .iter()
-            .find(|component| component.members.iter().any(|item| item.id == member))
+            .position(|component| {
+                component
+                    .members
+                    .iter()
+                    .any(|item| explanation.members[item.0].id == member)
+            })
             .expect("member component")
     };
     let f = component("dep::f");
     let c = component("dep::c");
 
-    assert_eq!(c.root_causes, ["root::f", "root::g"]);
+    assert_eq!(
+        explanation.components[c]
+            .root_causes
+            .iter()
+            .map(
+                |root| explanation.members[explanation.roots[root.0].member.0]
+                    .id
+                    .as_str()
+            )
+            .collect::<Vec<_>>(),
+        ["root::f", "root::g"]
+    );
     assert!(
         explanation
             .edges
             .iter()
-            .any(|edge| { edge.from == f.id && edge.to == c.id && edge.reachability_redundant })
+            .any(|edge| { edge.from.0 == f && edge.to.0 == c && edge.reachability_redundant })
     );
 }
 

@@ -2,59 +2,20 @@ use super::census::{IfRegion, node_range};
 use super::context::OakParseContext;
 use super::proofs::is_base_call;
 use super::static_first_string;
-use crate::syntax::facts::{Calls, NameRef, PackageGuard, PackageRef, StaticArg, SyntaxEffect};
-use crate::syntax::source::TextRange;
+use crate::syntax::facts::{Calls, PackageGuard, StaticArg};
+use crate::syntax::source::{Span, TextRange};
 use biome_rowan::AstNode;
 use oak_semantic::conditions::implied_by;
 use oak_semantic::semantic_index::SemanticIndex;
 
-pub(super) fn apply_guard_regions_to_references(
+pub(super) fn apply_guard_regions<'a>(
     regions: &[(TextRange, PackageGuard)],
-    references: &mut [NameRef],
+    guarded: impl Iterator<Item = (&'a Span, &'a mut Vec<PackageGuard>)>,
 ) {
-    for (range, guard) in regions {
-        for reference in references.iter_mut() {
-            if range.contains_range(reference.span.range()) {
-                push_guard(&mut reference.guards, guard.clone());
-            }
-        }
-    }
-}
-
-pub(super) fn apply_guard_regions_to_package_refs(
-    regions: &[(TextRange, PackageGuard)],
-    references: &mut [PackageRef],
-) {
-    for (range, guard) in regions {
-        for reference in references.iter_mut() {
-            if range.contains_range(reference.span.range()) {
-                push_guard(&mut reference.guards, guard.clone());
-            }
-        }
-    }
-}
-
-pub(super) fn apply_guard_regions_to_calls(
-    regions: &[(TextRange, PackageGuard)],
-    calls: &mut Calls,
-) {
-    for (range, guard) in regions {
-        for (span, guards) in calls.guards_mut() {
+    for (span, guards) in guarded {
+        for (range, guard) in regions {
             if range.contains_range(span.range()) {
                 push_guard(guards, guard.clone());
-            }
-        }
-    }
-}
-
-pub(super) fn apply_guard_regions_to_effects(
-    regions: &[(TextRange, PackageGuard)],
-    effects: &mut [SyntaxEffect],
-) {
-    for (range, guard) in regions {
-        for effect in effects.iter_mut() {
-            if range.contains_range(effect.span.range()) {
-                push_guard(&mut effect.guards, guard.clone());
             }
         }
     }
