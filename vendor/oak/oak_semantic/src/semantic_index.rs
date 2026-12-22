@@ -841,10 +841,7 @@ impl Ranged for Scope {
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct SymbolTable {
     symbols: IndexVec<SymbolId, Symbol>,
-
-    // Note that ty uses `hashbrown::HashTable` to provide lookup by name
-    // without storing the name twice
-    by_name: FxHashMap<String, SymbolId>,
+    by_name: FxHashMap<Arc<str>, SymbolId>,
 }
 
 impl SymbolTable {
@@ -888,11 +885,12 @@ impl SymbolTableBuilder {
             self.table.symbols[id].flags.insert(flags);
             return id;
         }
+        let name = Arc::<str>::from(name);
         let id = self.table.symbols.push(Symbol {
-            name: name.to_owned(),
+            name: Arc::clone(&name),
             flags,
         });
-        self.table.by_name.insert(name.to_owned(), id);
+        self.table.by_name.insert(name, id);
         id
     }
 
@@ -927,7 +925,7 @@ impl std::ops::Deref for SymbolTableBuilder {
 // definitions and infer a type from them.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Symbol {
-    pub(crate) name: String,
+    pub(crate) name: Arc<str>,
     pub(crate) flags: SymbolFlags,
 }
 

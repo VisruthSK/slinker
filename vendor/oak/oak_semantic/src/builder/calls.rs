@@ -6,7 +6,6 @@ use aether_syntax::AnyRExpression;
 use aether_syntax::AnyRValue;
 use aether_syntax::RBinaryExpression;
 use aether_syntax::RCall;
-use aether_syntax::RSyntaxNode;
 use aether_syntax::RSyntaxToken;
 use biome_rowan::AstNode;
 use biome_rowan::AstPtr;
@@ -30,20 +29,20 @@ impl<R: ImportsResolver> SemanticIndexBuilder<R> {
             self.record_function_call(expr, call);
             return;
         }
-        let Some((name, kind, range)) = (match expr {
-            AnyRExpression::RIfStatement(_) => control("if", expr),
-            AnyRExpression::RForStatement(_) => control("for", expr),
-            AnyRExpression::RWhileStatement(_) => control("while", expr),
-            AnyRExpression::RRepeatStatement(_) => control("repeat", expr),
-            AnyRExpression::RBracedStatements(_) => control("{", expr),
-            AnyRExpression::RParenthesizedExpression(_) => control("(", expr),
-            AnyRExpression::RBinaryExpression(binary) => operation(binary.operator().ok()),
-            AnyRExpression::RUnaryExpression(unary) => operation(unary.operator().ok()),
-            _ => accessor(expr).map(|(name, range)| (name, CallKind::Operation, range)),
-        }) else {
+        let Some(function) = function_token(expr) else {
             return;
         };
-        self.push_named_call(&name, kind, range, expr);
+        let kind = match expr {
+            AnyRExpression::RIfStatement(_) |
+            AnyRExpression::RForStatement(_) |
+            AnyRExpression::RWhileStatement(_) |
+            AnyRExpression::RRepeatStatement(_) |
+            AnyRExpression::RBracedStatements(_) |
+            AnyRExpression::RParenthesizedExpression(_) => CallKind::Control,
+            _ => CallKind::Operation,
+        };
+        let use_id = self.use_callee(function.text_trimmed(), function.text_trimmed_range());
+        self.push_call(kind, Some(use_id), expr);
     }
 
     fn record_function_call(&mut self, expr: &AnyRExpression, call: &RCall) {
@@ -72,60 +71,54 @@ impl<R: ImportsResolver> SemanticIndexBuilder<R> {
         };
         let mut target = target.ok();
         while let Some(current) = target.take() {
-            let (function, object) = match &current {
-                AnyRExpression::RSubset(subset) => (accessor(&current), subset.function().ok()),
-                AnyRExpression::RSubset2(subset) => (accessor(&current), subset.function().ok()),
-                AnyRExpression::RExtractExpression(extract) => {
-                    (accessor(&current), extract.left().ok())
-                },
-                AnyRExpression::RCall(call) => {
-                    let object = call
-                        .arguments()
-                        .ok()
-                        .and_then(|arguments| arguments.items().iter().find_map(|item| item.ok()))
-                        .and_then(|argument| argument.value());
-                    let function = match call.function() {
-                        Ok(AnyRExpression::RIdentifier(callee)) => {
-                            Some((callee.name_text(), callee.syntax().text_trimmed_range()))
-                        },
-                        Ok(AnyRExpression::AnyRValue(AnyRValue::RStringValue(callee))) => {
-                            string_value(&callee)
-                                .map(|name| (name, callee.syntax().text_trimmed_range()))
-                        },
-                        Ok(AnyRExpression::RNamespaceExpression(callee)) => {
-                            self.record_namespace_access(&callee, "<-");
-                            self.push_call(CallKind::Operation, None, &current);
-                            target = object;
-                            continue;
-                        },
-                        _ => None,
-                    };
-                    (function, object)
-                },
+            let object = match &current {
+                AnyRExpression::RSubset(subset) => subset.function().ok(),
+                AnyRExpression::RSubset2(subset) => subset.function().ok(),
+                AnyRExpression::RExtractExpression(extract) => extract.left().ok(),
+                AnyRExpression::RCall(call) => call
+                    .arguments()
+                    .ok()
+                    .and_then(|arguments| arguments.items().iter().find_map(|item| item.ok()))
+                    .and_then(|argument| argument.value()),
                 _ => return,
             };
-            let Some((name, range)) = function else {
-                return;
+            let use_id = match &current {
+                AnyRExpression::RCall(call) => match call.function() {
+                    Ok(AnyRExpression::RIdentifier(callee)) => Some(self.use_replacement(
+                        &callee.name_text(),
+                        callee.syntax().text_trimmed_range(),
+                    )),
+                    Ok(AnyRExpression::AnyRValue(AnyRValue::RStringValue(callee))) => {
+                        let Some(name) = string_value(&callee) else {
+                            return;
+                        };
+                        Some(self.use_replacement(&name, callee.syntax().text_trimmed_range()))
+                    },
+                    Ok(AnyRExpression::RNamespaceExpression(callee)) => {
+                        self.record_namespace_access(&callee, "<-");
+                        None
+                    },
+                    _ => return,
+                },
+                _ => {
+                    let Some(function) = function_token(&current) else {
+                        return;
+                    };
+                    Some(
+                        self.use_replacement(
+                            function.text_trimmed(),
+                            function.text_trimmed_range(),
+                        ),
+                    )
+                },
             };
-            self.push_named_call(
-                &format!("{name}<-"),
-                CallKind::Operation,
-                range,
-                &current,
-            );
+            self.push_call(CallKind::Operation, use_id, &current);
             target = object;
         }
     }
 
-    fn push_named_call(
-        &mut self,
-        name: &str,
-        kind: CallKind,
-        range: TextRange,
-        expr: &AnyRExpression,
-    ) {
-        let use_id = self.use_callee(name, range);
-        self.push_call(kind, Some(use_id), expr);
+    fn use_replacement(&mut self, name: &str, range: TextRange) -> UseId {
+        self.use_callee(&format!("{name}<-"), range)
     }
 
     fn use_callee(&mut self, name: &str, range: TextRange) -> UseId {
@@ -144,39 +137,21 @@ impl<R: ImportsResolver> SemanticIndexBuilder<R> {
     }
 }
 
-fn control(name: &str, expr: &AnyRExpression) -> Option<(String, CallKind, TextRange)> {
-    let range = first_token(expr.syntax())?;
-    Some((name.to_string(), CallKind::Control, range))
-}
-
-fn operation(operator: Option<RSyntaxToken>) -> Option<(String, CallKind, TextRange)> {
-    let operator = operator?;
-    let name = operator.text_trimmed().to_string();
-    Some((name, CallKind::Operation, operator.text_trimmed_range()))
-}
-
-/// The function that reads part of an object, and where it is written.
-fn accessor(expr: &AnyRExpression) -> Option<(String, TextRange)> {
+/// The token that names the function R calls for this syntax, such as the `[` of
+/// `x[i]`.
+fn function_token(expr: &AnyRExpression) -> Option<RSyntaxToken> {
     match expr {
-        AnyRExpression::RSubset(subset) => Some((
-            "[".to_string(),
-            first_token(subset.arguments().ok()?.syntax())?,
-        )),
-        AnyRExpression::RSubset2(subset) => Some((
-            "[[".to_string(),
-            first_token(subset.arguments().ok()?.syntax())?,
-        )),
-        AnyRExpression::RExtractExpression(extract) => {
-            let operator = extract.operator().ok()?;
-            Some((
-                operator.text_trimmed().to_string(),
-                operator.text_trimmed_range(),
-            ))
-        },
+        AnyRExpression::RIfStatement(_) |
+        AnyRExpression::RForStatement(_) |
+        AnyRExpression::RWhileStatement(_) |
+        AnyRExpression::RRepeatStatement(_) |
+        AnyRExpression::RBracedStatements(_) |
+        AnyRExpression::RParenthesizedExpression(_) => expr.syntax().first_token(),
+        AnyRExpression::RBinaryExpression(binary) => binary.operator().ok(),
+        AnyRExpression::RUnaryExpression(unary) => unary.operator().ok(),
+        AnyRExpression::RExtractExpression(extract) => extract.operator().ok(),
+        AnyRExpression::RSubset(subset) => subset.arguments().ok()?.l_brack_token().ok(),
+        AnyRExpression::RSubset2(subset) => subset.arguments().ok()?.l_brack2_token().ok(),
         _ => None,
     }
-}
-
-fn first_token(node: &RSyntaxNode) -> Option<TextRange> {
-    Some(node.first_token()?.text_trimmed_range())
 }

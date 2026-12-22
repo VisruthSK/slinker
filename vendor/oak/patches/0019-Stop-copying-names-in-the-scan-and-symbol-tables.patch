@@ -1,0 +1,373 @@
+Subject: [PATCH] Stop copying names in the scan and symbol tables
+
+---
+ crates/oak_semantic/src/builder/calls.rs  | 157 +++++++++-------------
+ crates/oak_semantic/src/builder/scan.rs   |  39 +++---
+ crates/oak_semantic/src/semantic_index.rs |  12 +-
+ 3 files changed, 95 insertions(+), 113 deletions(-)
+
+diff --git a/crates/oak_semantic/src/builder/calls.rs b/crates/oak_semantic/src/builder/calls.rs
+index 0b1b8db9..5937cd2e 100644
+--- a/crates/oak_semantic/src/builder/calls.rs
++++ b/crates/oak_semantic/src/builder/calls.rs
+@@ -6,7 +6,6 @@ use aether_syntax::AnyRExpression;
+ use aether_syntax::AnyRValue;
+ use aether_syntax::RBinaryExpression;
+ use aether_syntax::RCall;
+-use aether_syntax::RSyntaxNode;
+ use aether_syntax::RSyntaxToken;
+ use biome_rowan::AstNode;
+ use biome_rowan::AstPtr;
+@@ -30,20 +29,20 @@ impl<R: ImportsResolver> SemanticIndexBuilder<R> {
+             self.record_function_call(expr, call);
+             return;
+         }
+-        let Some((name, kind, range)) = (match expr {
+-            AnyRExpression::RIfStatement(_) => control("if", expr),
+-            AnyRExpression::RForStatement(_) => control("for", expr),
+-            AnyRExpression::RWhileStatement(_) => control("while", expr),
+-            AnyRExpression::RRepeatStatement(_) => control("repeat", expr),
+-            AnyRExpression::RBracedStatements(_) => control("{", expr),
+-            AnyRExpression::RParenthesizedExpression(_) => control("(", expr),
+-            AnyRExpression::RBinaryExpression(binary) => operation(binary.operator().ok()),
+-            AnyRExpression::RUnaryExpression(unary) => operation(unary.operator().ok()),
+-            _ => accessor(expr).map(|(name, range)| (name, CallKind::Operation, range)),
+-        }) else {
++        let Some(function) = function_token(expr) else {
+             return;
+         };
+-        self.push_named_call(&name, kind, range, expr);
++        let kind = match expr {
++            AnyRExpression::RIfStatement(_) |
++            AnyRExpression::RForStatement(_) |
++            AnyRExpression::RWhileStatement(_) |
++            AnyRExpression::RRepeatStatement(_) |
++            AnyRExpression::RBracedStatements(_) |
++            AnyRExpression::RParenthesizedExpression(_) => CallKind::Control,
++            _ => CallKind::Operation,
++        };
++        let use_id = self.use_callee(function.text_trimmed(), function.text_trimmed_range());
++        self.push_call(kind, Some(use_id), expr);
+     }
+ 
+     fn record_function_call(&mut self, expr: &AnyRExpression, call: &RCall) {
+@@ -72,60 +71,54 @@ impl<R: ImportsResolver> SemanticIndexBuilder<R> {
+         };
+         let mut target = target.ok();
+         while let Some(current) = target.take() {
+-            let (function, object) = match &current {
+-                AnyRExpression::RSubset(subset) => (accessor(&current), subset.function().ok()),
+-                AnyRExpression::RSubset2(subset) => (accessor(&current), subset.function().ok()),
+-                AnyRExpression::RExtractExpression(extract) => {
+-                    (accessor(&current), extract.left().ok())
++            let object = match &current {
++                AnyRExpression::RSubset(subset) => subset.function().ok(),
++                AnyRExpression::RSubset2(subset) => subset.function().ok(),
++                AnyRExpression::RExtractExpression(extract) => extract.left().ok(),
++                AnyRExpression::RCall(call) => call
++                    .arguments()
++                    .ok()
++                    .and_then(|arguments| arguments.items().iter().find_map(|item| item.ok()))
++                    .and_then(|argument| argument.value()),
++                _ => return,
++            };
++            let use_id = match &current {
++                AnyRExpression::RCall(call) => match call.function() {
++                    Ok(AnyRExpression::RIdentifier(callee)) => Some(self.use_replacement(
++                        &callee.name_text(),
++                        callee.syntax().text_trimmed_range(),
++                    )),
++                    Ok(AnyRExpression::AnyRValue(AnyRValue::RStringValue(callee))) => {
++                        let Some(name) = string_value(&callee) else {
++                            return;
++                        };
++                        Some(self.use_replacement(&name, callee.syntax().text_trimmed_range()))
++                    },
++                    Ok(AnyRExpression::RNamespaceExpression(callee)) => {
++                        self.record_namespace_access(&callee, "<-");
++                        None
++                    },
++                    _ => return,
+                 },
+-                AnyRExpression::RCall(call) => {
+-                    let object = call
+-                        .arguments()
+-                        .ok()
+-                        .and_then(|arguments| arguments.items().iter().find_map(|item| item.ok()))
+-                        .and_then(|argument| argument.value());
+-                    let function = match call.function() {
+-                        Ok(AnyRExpression::RIdentifier(callee)) => {
+-                            Some((callee.name_text(), callee.syntax().text_trimmed_range()))
+-                        },
+-                        Ok(AnyRExpression::AnyRValue(AnyRValue::RStringValue(callee))) => {
+-                            string_value(&callee)
+-                                .map(|name| (name, callee.syntax().text_trimmed_range()))
+-                        },
+-                        Ok(AnyRExpression::RNamespaceExpression(callee)) => {
+-                            self.record_namespace_access(&callee, "<-");
+-                            self.push_call(CallKind::Operation, None, &current);
+-                            target = object;
+-                            continue;
+-                        },
+-                        _ => None,
++                _ => {
++                    let Some(function) = function_token(&current) else {
++                        return;
+                     };
+-                    (function, object)
++                    Some(
++                        self.use_replacement(
++                            function.text_trimmed(),
++                            function.text_trimmed_range(),
++                        ),
++                    )
+                 },
+-                _ => return,
+-            };
+-            let Some((name, range)) = function else {
+-                return;
+             };
+-            self.push_named_call(
+-                &format!("{name}<-"),
+-                CallKind::Operation,
+-                range,
+-                &current,
+-            );
++            self.push_call(CallKind::Operation, use_id, &current);
+             target = object;
+         }
+     }
+ 
+-    fn push_named_call(
+-        &mut self,
+-        name: &str,
+-        kind: CallKind,
+-        range: TextRange,
+-        expr: &AnyRExpression,
+-    ) {
+-        let use_id = self.use_callee(name, range);
+-        self.push_call(kind, Some(use_id), expr);
++    fn use_replacement(&mut self, name: &str, range: TextRange) -> UseId {
++        self.use_callee(&format!("{name}<-"), range)
+     }
+ 
+     fn use_callee(&mut self, name: &str, range: TextRange) -> UseId {
+@@ -144,39 +137,21 @@ impl<R: ImportsResolver> SemanticIndexBuilder<R> {
+     }
+ }
+ 
+-fn control(name: &str, expr: &AnyRExpression) -> Option<(String, CallKind, TextRange)> {
+-    let range = first_token(expr.syntax())?;
+-    Some((name.to_string(), CallKind::Control, range))
+-}
+-
+-fn operation(operator: Option<RSyntaxToken>) -> Option<(String, CallKind, TextRange)> {
+-    let operator = operator?;
+-    let name = operator.text_trimmed().to_string();
+-    Some((name, CallKind::Operation, operator.text_trimmed_range()))
+-}
+-
+-/// The function that reads part of an object, and where it is written.
+-fn accessor(expr: &AnyRExpression) -> Option<(String, TextRange)> {
++/// The token that names the function R calls for this syntax, such as the `[` of
++/// `x[i]`.
++fn function_token(expr: &AnyRExpression) -> Option<RSyntaxToken> {
+     match expr {
+-        AnyRExpression::RSubset(subset) => Some((
+-            "[".to_string(),
+-            first_token(subset.arguments().ok()?.syntax())?,
+-        )),
+-        AnyRExpression::RSubset2(subset) => Some((
+-            "[[".to_string(),
+-            first_token(subset.arguments().ok()?.syntax())?,
+-        )),
+-        AnyRExpression::RExtractExpression(extract) => {
+-            let operator = extract.operator().ok()?;
+-            Some((
+-                operator.text_trimmed().to_string(),
+-                operator.text_trimmed_range(),
+-            ))
+-        },
++        AnyRExpression::RIfStatement(_) |
++        AnyRExpression::RForStatement(_) |
++        AnyRExpression::RWhileStatement(_) |
++        AnyRExpression::RRepeatStatement(_) |
++        AnyRExpression::RBracedStatements(_) |
++        AnyRExpression::RParenthesizedExpression(_) => expr.syntax().first_token(),
++        AnyRExpression::RBinaryExpression(binary) => binary.operator().ok(),
++        AnyRExpression::RUnaryExpression(unary) => unary.operator().ok(),
++        AnyRExpression::RExtractExpression(extract) => extract.operator().ok(),
++        AnyRExpression::RSubset(subset) => subset.arguments().ok()?.l_brack_token().ok(),
++        AnyRExpression::RSubset2(subset) => subset.arguments().ok()?.l_brack2_token().ok(),
+         _ => None,
+     }
+ }
+-
+-fn first_token(node: &RSyntaxNode) -> Option<TextRange> {
+-    Some(node.first_token()?.text_trimmed_range())
+-}
+diff --git a/crates/oak_semantic/src/builder/scan.rs b/crates/oak_semantic/src/builder/scan.rs
+index 5a0c38a1..d077d4d8 100644
+--- a/crates/oak_semantic/src/builder/scan.rs
++++ b/crates/oak_semantic/src/builder/scan.rs
+@@ -2,6 +2,8 @@
+ //! ahead of the walk. See the module docs on [`super`] for the scan/walk
+ //! split.
+ 
++use std::rc::Rc;
++
+ use aether_syntax::AnyRExpression;
+ use aether_syntax::AnyRParameterName;
+ use aether_syntax::RBinaryExpression;
+@@ -91,7 +93,7 @@ impl<R: ImportsResolver> SemanticIndexBuilder<R> {
+ 
+         for (_id, symbol) in self.walk.symbol_tables[self.current_scope].iter() {
+             if symbol.flags().contains(SymbolFlags::IS_BOUND) {
+-                self.scan.bound_so_far.bind(symbol.name().to_string());
++                self.scan.bound_so_far.bind(symbol.name());
+             }
+         }
+     }
+@@ -961,7 +963,7 @@ impl<R: ImportsResolver> SemanticIndexBuilder<R> {
+     /// the arena `current_scope`, which always owns its bindings at scan time
+     /// (the same invariant `scan_scope()` relies on).
+     fn record_binding(&mut self, name: String, range: TextRange) {
+-        self.scan.bound_so_far.bind(name.clone());
++        self.scan.bound_so_far.bind(&name);
+ 
+         for frame in self.scan.open_scopes.iter_mut().rev() {
+             if frame.kind.owns_bindings() {
+@@ -1115,9 +1117,11 @@ impl FlowAttaches {
+ /// here?" so the scan can tell whether a callee is shadowed and decide whether a
+ /// call is NSE. A conditional shadow drops out here, so it falls through to the
+ /// effect and the walk records the ambiguity.
++///
++/// Paths share the set until one of them binds a name.
+ #[derive(Clone, Default)]
+ pub(super) struct FlowState {
+-    bound: FxHashSet<String>,
++    bound: Rc<FxHashSet<Rc<str>>>,
+ }
+ 
+ impl FlowState {
+@@ -1139,17 +1143,22 @@ impl FlowState {
+     /// Intersect another path's state at a branch or loop join: keep only names
+     /// bound on both paths, so a binding made on just one path drops out.
+     fn merge(&mut self, other: FlowState) {
+-        self.bound.retain(|name| other.bound.contains(name));
++        if self.bound.iter().all(|name| other.bound.contains(name)) {
++            return;
++        }
++        Rc::make_mut(&mut self.bound).retain(|name| other.bound.contains(name));
+     }
+ 
+     /// Record `name` as bound from here on this path.
+-    fn bind(&mut self, name: String) {
+-        self.bound.insert(name);
++    fn bind(&mut self, name: &str) {
++        if !self.is_bound(name) {
++            Rc::make_mut(&mut self.bound).insert(name.into());
++        }
+     }
+ 
+     /// Drop all bindings, to start a fresh scan unit (see `begin_scan()`).
+     fn clear(&mut self) {
+-        self.bound.clear();
++        self.bound = Rc::default();
+     }
+ }
+ 
+@@ -1243,7 +1252,7 @@ mod tests {
+     #[test]
+     fn test_bind_is_bound() {
+         let mut state = FlowState::default();
+-        state.bind("x".to_string());
++        state.bind("x");
+         assert!(state.is_bound("x"));
+     }
+ 
+@@ -1253,7 +1262,7 @@ mod tests {
+         // `x` isn't on every path and drops at the join.
+         let mut else_path = FlowState::default();
+         let mut if_path = FlowState::default();
+-        if_path.bind("x".to_string());
++        if_path.bind("x");
+         else_path.merge(if_path);
+         assert!(!else_path.is_bound("x"));
+     }
+@@ -1262,9 +1271,9 @@ mod tests {
+     fn test_merge_both_branches_binding_persists() {
+         // `if (c) x <- 1 else x <- 2`: both paths bind `x`, so it persists.
+         let mut else_path = FlowState::default();
+-        else_path.bind("x".to_string());
++        else_path.bind("x");
+         let mut if_path = FlowState::default();
+-        if_path.bind("x".to_string());
++        if_path.bind("x");
+         else_path.merge(if_path);
+         assert!(else_path.is_bound("x"));
+     }
+@@ -1273,9 +1282,9 @@ mod tests {
+     fn test_merge_keeps_pre_branch_binding() {
+         // `x <- 1; if (c) y <- 1`: `x` is bound before, `y` only in the branch.
+         let mut pre = FlowState::default();
+-        pre.bind("x".to_string());
++        pre.bind("x");
+         let mut if_path = pre.clone();
+-        if_path.bind("y".to_string());
++        if_path.bind("y");
+         let mut else_path = pre;
+         else_path.merge(if_path);
+         assert!(else_path.is_bound("x"));
+@@ -1287,9 +1296,9 @@ mod tests {
+         // `for (i in xs) z <- 1`: `i` is bound before the body, `z` only inside,
+         // so `z` drops when the body merges with the pre-loop state.
+         let mut pre_body = FlowState::default();
+-        pre_body.bind("i".to_string());
++        pre_body.bind("i");
+         let mut post_body = pre_body.clone();
+-        post_body.bind("z".to_string());
++        post_body.bind("z");
+         post_body.merge(pre_body);
+         assert!(post_body.is_bound("i"));
+         assert!(!post_body.is_bound("z"));
+diff --git a/crates/oak_semantic/src/semantic_index.rs b/crates/oak_semantic/src/semantic_index.rs
+index a3785636..ba8602e0 100644
+--- a/crates/oak_semantic/src/semantic_index.rs
++++ b/crates/oak_semantic/src/semantic_index.rs
+@@ -841,10 +841,7 @@ impl Ranged for Scope {
+ #[derive(Debug, Default, PartialEq, Eq)]
+ pub struct SymbolTable {
+     symbols: IndexVec<SymbolId, Symbol>,
+-
+-    // Note that ty uses `hashbrown::HashTable` to provide lookup by name
+-    // without storing the name twice
+-    by_name: FxHashMap<String, SymbolId>,
++    by_name: FxHashMap<Arc<str>, SymbolId>,
+ }
+ 
+ impl SymbolTable {
+@@ -888,11 +885,12 @@ impl SymbolTableBuilder {
+             self.table.symbols[id].flags.insert(flags);
+             return id;
+         }
++        let name = Arc::<str>::from(name);
+         let id = self.table.symbols.push(Symbol {
+-            name: name.to_owned(),
++            name: Arc::clone(&name),
+             flags,
+         });
+-        self.table.by_name.insert(name.to_owned(), id);
++        self.table.by_name.insert(name, id);
+         id
+     }
+ 
+@@ -927,7 +925,7 @@ impl std::ops::Deref for SymbolTableBuilder {
+ // definitions and infer a type from them.
+ #[derive(Debug, PartialEq, Eq)]
+ pub struct Symbol {
+-    pub(crate) name: String,
++    pub(crate) name: Arc<str>,
+     pub(crate) flags: SymbolFlags,
+ }
+ 
