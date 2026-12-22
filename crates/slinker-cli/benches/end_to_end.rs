@@ -216,7 +216,11 @@ fn analyze_edit(r_home: &Path, package: &str) {
 fn analysis_result(document: &[u8]) -> [serde_json::Value; 5] {
     let mut document =
         serde_json::from_slice::<serde_json::Value>(document).expect("analysis document");
-    ["members", "components", "edges", "roots", "diagnostics"].map(|part| document[part].take())
+    ["members", "components", "edges", "roots", "diagnostics"].map(|part| {
+        let value = document[part].take();
+        assert!(value.is_array(), "analysis document has no {part}");
+        value
+    })
 }
 
 fn copy_directory(from: &Path, to: &Path) {
