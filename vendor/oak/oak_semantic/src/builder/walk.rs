@@ -156,6 +156,7 @@ impl<R: ImportsResolver> SemanticIndexBuilder<R> {
                     Ok(AnyRExpression::RIdentifier(_)) | Err(_) => {},
                     Ok(func) => self.walk_expression(&func),
                 }
+                self.record_data_mask(call);
 
                 if let Some(effects) = self.argument_effects(call) {
                     self.walk_nse_call(call, effects)
@@ -595,6 +596,19 @@ impl<R: ImportsResolver> SemanticIndexBuilder<R> {
         {
             self.walk_assign_call(call);
         }
+    }
+
+    fn record_data_mask(&mut self, call: &RCall) {
+        let mask = self
+            .scan
+            .call_resolutions
+            .get(&call.syntax().text_trimmed_range())
+            .and_then(|resolution| resolution.data_mask);
+        let Some(mask) = mask else { return };
+        let masked = mask.masked(call);
+        self.walk
+            .data_masks
+            .extend(masked.iter().map(|value| value.syntax().text_trimmed_range()));
     }
 
     fn walk_attach_call(&mut self, call: &aether_syntax::RCall, package: String) {

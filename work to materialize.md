@@ -98,9 +98,8 @@ acceptance cases here.
 
 ## Next up
 
-1. Track I: finish semantic ownership in Air/Oak. Replace the remaining local language-analysis mechanisms, not just the source scanner. The component inventory and API gaps are in `fixes.md` under "Air/Oak ownership inventory".
-2. Track K: support S4 class objects and closed generics, with voucher (fs Linked) as the milestone.
-3. Track H: measure worker phases and semantic coordination after the correctness oracles are fixed. Public explanation simplification is an independent optional schema change.
+1. Track K: support S4 class objects and closed generics, with voucher (fs Linked) as the milestone.
+2. Track H: measure worker phases and semantic coordination after the correctness oracles are fixed. Public explanation simplification is an independent optional schema change.
 
 ---
 
@@ -173,22 +172,6 @@ Done when:
 - cold, warm, and one-file-edit measurements use the same semantic workload;
 - the soundness and installation-independence corpus passes unchanged;
 - any coordination replacement removes its superseded scheduler/locking mechanism, and reports measured tradeoffs without restoring query/allocation interpretation.
-
----
-
-## Track I: Air/Oak semantic ownership
-
-Changes to Oak are patches in `vendor/oak/patches`, one per fix, each checked against R. `vendor/oak/update.py` applies them to the pinned Ark. Delete a patch when Ark fixes the same thing.
-
-- Keep namespace retention, package availability/activation, declarations, resource policy, and supported-profile decisions in slinker.
-- Keep the package-image/import snapshot as slinker's input to Oak; remove duplicated generic scope and resolution structures where upstream handles already preserve the required identity.
-
-Done when:
-- slinker consumes generic language facts instead of maintaining a second binding/control/call analysis;
-- each deleted mechanism has an identified upstream owner and an independent behavior oracle;
-- the thin adapter retains no duplicate syntax tree or generic flow engine;
-- source and tarball behavior, blockers, and dependency installation independence remain covered, with every intended analysis-output change explained;
-- report net production deletions separately from code movement, tests, and upstream additions. Do not claim a thousands-line reduction before it is measured.
 
 ---
 

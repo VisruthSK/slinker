@@ -210,6 +210,7 @@ struct WalkState {
     loop_jumps: Vec<(ScopeId, Vec<FlowSnapshot>)>,
     super_targets: FxHashMap<TextRange, SuperTarget>,
     calls: Vec<Call>,
+    data_masks: Vec<TextRange>,
     /// How many `evalq()`-like arguments enclose the current expression.
     captured_depth: usize,
 }
@@ -274,6 +275,7 @@ impl<R: ImportsResolver> SemanticIndexBuilder<R> {
                 loop_jumps: Vec::new(),
                 super_targets: FxHashMap::default(),
                 calls: Vec::new(),
+            data_masks: Vec::new(),
                 captured_depth: 0,
             },
         }
@@ -426,6 +428,7 @@ impl<R: ImportsResolver> SemanticIndexBuilder<R> {
         );
         index.super_targets = self.walk.super_targets;
         index.calls = self.walk.calls;
+        index.data_masks = self.walk.data_masks;
         index
     }
 }

@@ -1,0 +1,293 @@
+Subject: [PATCH] Report arguments evaluated in a data mask
+
+---
+ crates/oak_semantic/src/builder.rs            |  3 ++
+ crates/oak_semantic/src/builder/effects.rs    |  1 +
+ crates/oak_semantic/src/builder/scan.rs       | 15 +++++-
+ crates/oak_semantic/src/builder/walk.rs       | 14 ++++++
+ crates/oak_semantic/src/effects.rs            | 25 ++++++++++
+ .../oak_semantic/src/effects/contrib/base.rs  | 49 ++++++++++++++++---
+ crates/oak_semantic/src/semantic_index.rs     |  9 ++++
+ 7 files changed, 106 insertions(+), 10 deletions(-)
+
+diff --git a/crates/oak_semantic/src/builder.rs b/crates/oak_semantic/src/builder.rs
+index 235dbb5d..8278263e 100644
+--- a/crates/oak_semantic/src/builder.rs
++++ b/crates/oak_semantic/src/builder.rs
+@@ -210,6 +210,7 @@ struct WalkState {
+     loop_jumps: Vec<(ScopeId, Vec<FlowSnapshot>)>,
+     super_targets: FxHashMap<TextRange, SuperTarget>,
+     calls: Vec<Call>,
++    data_masks: Vec<TextRange>,
+     /// How many `evalq()`-like arguments enclose the current expression.
+     captured_depth: usize,
+ }
+@@ -274,6 +275,7 @@ impl<R: ImportsResolver> SemanticIndexBuilder<R> {
+                 loop_jumps: Vec::new(),
+                 super_targets: FxHashMap::default(),
+                 calls: Vec::new(),
++            data_masks: Vec::new(),
+                 captured_depth: 0,
+             },
+         }
+@@ -426,6 +428,7 @@ impl<R: ImportsResolver> SemanticIndexBuilder<R> {
+         );
+         index.super_targets = self.walk.super_targets;
+         index.calls = self.walk.calls;
++        index.data_masks = self.walk.data_masks;
+         index
+     }
+ }
+diff --git a/crates/oak_semantic/src/builder/effects.rs b/crates/oak_semantic/src/builder/effects.rs
+index 0c8da303..0febd8bc 100644
+--- a/crates/oak_semantic/src/builder/effects.rs
++++ b/crates/oak_semantic/src/builder/effects.rs
+@@ -63,6 +63,7 @@ impl<R: ImportsResolver> SemanticIndexBuilder<R> {
+             source,
+             assign,
+             ends_path: handlers.ends_path,
++            data_mask: handlers.data_mask,
+         })
+     }
+ 
+diff --git a/crates/oak_semantic/src/builder/scan.rs b/crates/oak_semantic/src/builder/scan.rs
+index abdd6964..5a0c38a1 100644
+--- a/crates/oak_semantic/src/builder/scan.rs
++++ b/crates/oak_semantic/src/builder/scan.rs
+@@ -29,6 +29,7 @@ use super::is_super_assignment;
+ use super::SemanticIndexBuilder;
+ use crate::effects::AssignBinding;
+ use crate::effects::CalleeResolution;
++use crate::effects::DataMask;
+ use crate::effects::ResolvedArgumentEffect;
+ use crate::effects::ResolvedArgumentEffects;
+ use crate::effects::ScopeContext;
+@@ -401,15 +402,16 @@ impl<R: ImportsResolver> SemanticIndexBuilder<R> {
+     /// record its decisions for the walk to reuse. The callee is resolved once
+     /// through [`resolve_effects`].
+     fn scan_call(&mut self, call: &RCall) {
+-        let (arg_effects, attach, source, assign, ends_path) = match self.resolve_effects(call) {
++        let (arg_effects, attach, source, assign, ends_path, data_mask) = match self.resolve_effects(call) {
+             Some(effects) => (
+                 effects.arguments,
+                 effects.attach,
+                 effects.source,
+                 effects.assign,
+                 effects.ends_path,
++                effects.data_mask,
+             ),
+-            None => (None, None, None, None, false),
++            None => (None, None, None, None, false, None),
+         };
+ 
+         // Eager argument bodies must not see the enclosing call's attach,
+@@ -425,6 +427,14 @@ impl<R: ImportsResolver> SemanticIndexBuilder<R> {
+                 .ends_path = true;
+         }
+ 
++        if data_mask.is_some() {
++            self.scan
++                .call_resolutions
++                .entry(call.syntax().text_trimmed_range())
++                .or_default()
++                .data_mask = data_mask;
++        }
++
+         if let Some(package) = attach {
+             let call_range = call.syntax().text_trimmed_range();
+             if !self.resolver.package_exists(&package) {
+@@ -981,6 +991,7 @@ pub(super) struct CallResolution {
+     pub(super) source: Vec<SourcedFile>,
+     pub(super) assign: Vec<AssignBinding>,
+     pub(super) ends_path: bool,
++    pub(super) data_mask: Option<DataMask>,
+ }
+ 
+ /// A single file a `source()` call brings in: its statically-extracted path and
+diff --git a/crates/oak_semantic/src/builder/walk.rs b/crates/oak_semantic/src/builder/walk.rs
+index 188e9e5c..4b2b74f6 100644
+--- a/crates/oak_semantic/src/builder/walk.rs
++++ b/crates/oak_semantic/src/builder/walk.rs
+@@ -156,6 +156,7 @@ impl<R: ImportsResolver> SemanticIndexBuilder<R> {
+                     Ok(AnyRExpression::RIdentifier(_)) | Err(_) => {},
+                     Ok(func) => self.walk_expression(&func),
+                 }
++                self.record_data_mask(call);
+ 
+                 if let Some(effects) = self.argument_effects(call) {
+                     self.walk_nse_call(call, effects)
+@@ -597,6 +598,19 @@ impl<R: ImportsResolver> SemanticIndexBuilder<R> {
+         }
+     }
+ 
++    fn record_data_mask(&mut self, call: &RCall) {
++        let mask = self
++            .scan
++            .call_resolutions
++            .get(&call.syntax().text_trimmed_range())
++            .and_then(|resolution| resolution.data_mask);
++        let Some(mask) = mask else { return };
++        let masked = mask.masked(call);
++        self.walk
++            .data_masks
++            .extend(masked.iter().map(|value| value.syntax().text_trimmed_range()));
++    }
++
+     fn walk_attach_call(&mut self, call: &aether_syntax::RCall, package: String) {
+         // At runtime, `library()` always modifies the global search path
+         // regardless of where it's called. Statically, we scope the call to
+diff --git a/crates/oak_semantic/src/effects.rs b/crates/oak_semantic/src/effects.rs
+index b1bb9289..1d80f2b1 100644
+--- a/crates/oak_semantic/src/effects.rs
++++ b/crates/oak_semantic/src/effects.rs
+@@ -73,6 +73,7 @@ pub struct Effects {
+     pub assign: Option<Vec<AssignBinding>>,
+     /// The call never returns to its caller
+     pub ends_path: bool,
++    pub data_mask: Option<DataMask>,
+ }
+ 
+ /// One name an assign call binds, with the syntax handles its consumers need.
+@@ -132,6 +133,29 @@ pub struct EffectsHandlers {
+     /// Whether a call never returns to its caller. This is not an effect that
+     /// needs an ambiguity diagnostic, because ignoring it is always safe.
+     pub ends_path: bool,
++    /// Whether the call evaluates arguments among the columns of a data argument.
++    pub data_mask: Option<DataMask>,
++}
++
++/// A function such as `with()` that looks names up in `data` first. Every other
++/// argument is masked: which names the data holds is only known at run time.
++#[derive(Debug, Clone, Copy)]
++pub struct DataMask {
++    pub formals: Formals,
++    pub data: &'static str,
++}
++
++impl DataMask {
++    pub(crate) fn masked(&self, call: &RCall) -> Vec<AnyRExpression> {
++        let Some(bound) = BoundArguments::new(call, self.formals) else {
++            return Vec::new();
++        };
++        bound
++            .arguments()
++            .filter(|(formal, _)| *formal != Some(self.data))
++            .filter_map(|(_, value)| value.cloned())
++            .collect()
++    }
+ }
+ 
+ impl EffectsHandlers {
+@@ -141,6 +165,7 @@ impl EffectsHandlers {
+         source: None,
+         assign: None,
+         ends_path: false,
++        data_mask: None,
+     };
+ 
+     pub fn is_empty(&self) -> bool {
+diff --git a/crates/oak_semantic/src/effects/contrib/base.rs b/crates/oak_semantic/src/effects/contrib/base.rs
+index 6aae8fae..f2569fa5 100644
+--- a/crates/oak_semantic/src/effects/contrib/base.rs
++++ b/crates/oak_semantic/src/effects/contrib/base.rs
+@@ -8,6 +8,12 @@ use c::CHandler;
+ use library::LibraryHandler;
+ use substitute::SubstituteHandler;
+ 
++use crate::effects::Argument;
++use crate::effects::ArgumentEffect;
++use crate::effects::ArgumentsAnnotation;
++use crate::effects::DataMask;
++use crate::effects::EffectHandler;
++use crate::effects::ResolvedArgumentEffects;
+ use crate::effects::contrib::assign;
+ use crate::effects::contrib::nse;
+ use crate::effects::contrib::quoted;
+@@ -27,14 +33,12 @@ pub(crate) static ENTRIES: &[Entry] = &[
+     // exits, so its effect is lazy in the current scope.
+     nse!("on.exit", ("expr", Current, Lazy)),
+     nse!("local", ("expr", Nested, Eager)),
+-    nse!("with", ["data", "expr"], ("expr", Nested, Eager)),
+-    nse!("with.default", ["data", "expr"], ("expr", Nested, Eager)),
+-    nse!("within", ["data", "expr"], ("expr", Nested, Eager)),
+-    nse!(
+-        "within.data.frame",
+-        ["data", "expr"],
+-        ("expr", Nested, Eager)
+-    ),
++    masking_entry("with", Some(&EVALUATED_WITH_DATA), &["data", "expr"], "data"),
++    masking_entry("with.default", Some(&EVALUATED_WITH_DATA), &["data", "expr"], "data"),
++    masking_entry("within", Some(&EVALUATED_WITH_DATA), &["data", "expr"], "data"),
++    masking_entry("within.data.frame", Some(&EVALUATED_WITH_DATA), &["data", "expr"], "data"),
++    masking_entry("subset", None, &["x"], "x"),
++    masking_entry("transform", None, &["_data"], "_data"),
+     // base quote
+     quoted!("quote", "expr"),
+     // `bquote` quotes `expr` too, but its `.()` holes escape to evaluation, so
+@@ -107,3 +111,32 @@ const fn ending_entry(function: &'static str) -> Entry {
+         }),
+     }
+ }
++
++static EVALUATED_WITH_DATA: ArgumentsAnnotation = ArgumentsAnnotation {
++    formals: &["data", "expr"],
++    arguments: &[Argument {
++        name: "expr",
++        effect: ArgumentEffect::EvalQ {
++            env: Nested,
++            timing: Eager,
++        },
++    }],
++};
++
++/// Build the [`Entry`] for a base function that looks names up in its `data`
++/// argument first.
++const fn masking_entry(
++    function: &'static str,
++    arguments: Option<&'static dyn EffectHandler<Output = ResolvedArgumentEffects>>,
++    formals: &'static [&'static str],
++    data: &'static str,
++) -> Entry {
++    Entry {
++        function,
++        handlers: FunctionHandlers::with_effects(EffectsHandlers {
++            arguments,
++            data_mask: Some(DataMask { formals, data }),
++            ..EffectsHandlers::EMPTY
++        }),
++    }
++}
+diff --git a/crates/oak_semantic/src/semantic_index.rs b/crates/oak_semantic/src/semantic_index.rs
+index 6c9c180a..a3785636 100644
+--- a/crates/oak_semantic/src/semantic_index.rs
++++ b/crates/oak_semantic/src/semantic_index.rs
+@@ -109,6 +109,8 @@ pub struct SemanticIndex {
+ 
+     // Every function call, in the order the walk reached them.
+     pub(crate) calls: Vec<Call>,
++    // Arguments evaluated among the columns of a data argument.
++    pub(crate) data_masks: Vec<TextRange>,
+ 
+     // The file scope's exit flow state: for each top-level symbol, the
+     // definitions still in effect once the file has run top to bottom. This is
+@@ -268,6 +270,7 @@ impl SemanticIndex {
+             diagnostics,
+             super_targets: FxHashMap::default(),
+             calls: Vec::new(),
++            data_masks: Vec::new(),
+             final_bindings,
+             bindings_at_sources: Arc::new(timeline),
+             source_ranks,
+@@ -443,6 +446,12 @@ impl SemanticIndex {
+         &self.calls
+     }
+ 
++    /// Whether a name read at `offset` may come from a data argument, as in
++    /// `with(data, name)`, instead of the scopes around it.
++    pub fn is_data_masked(&self, offset: TextSize) -> bool {
++        self.data_masks.iter().any(|mask| mask.contains(offset))
++    }
++
+     /// The enclosing binding selected by the `<<-` whose assigned name is at
+     /// `range`. `None` when no lexical ancestor other than the file binds it.
+     pub fn super_target(&self, range: TextRange) -> Option<&SuperTarget> {

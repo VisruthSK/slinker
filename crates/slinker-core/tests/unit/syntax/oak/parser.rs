@@ -876,6 +876,35 @@ fn an_escaped_name_binds_the_name_it_denotes() {
 }
 
 #[test]
+fn a_masked_argument_may_read_a_name_from_the_data() {
+    for (body, masked) in [
+        ("with(d, a)", true),
+        ("with(expr = a, data = d)", true),
+        ("within(d, a)", true),
+        ("subset(d, a)", true),
+        ("subset(subset = a, x = d)", true),
+        ("transform(d, b = a)", true),
+        ("{ with <- function(x, y) y; with(d, a) }", false),
+    ] {
+        let parsed = parse_source(&format!("f <- function() {body}"));
+        let kind = |name: &str| {
+            parsed.expressions[0]
+                .references
+                .iter()
+                .find(|reference| reference.name == name)
+                .map(|reference| reference.kind)
+        };
+        let expected = if masked {
+            NameRefKind::MaybeLocal
+        } else {
+            NameRefKind::External
+        };
+        assert_eq!(kind("a"), Some(expected), "{body}");
+        assert_eq!(kind("d"), Some(NameRefKind::External), "{body}");
+    }
+}
+
+#[test]
 fn an_assignment_target_calls_only_what_r_calls() {
     for (body, expected) in [
         ("fa(x) <- 1", &["fa<-"][..]),
