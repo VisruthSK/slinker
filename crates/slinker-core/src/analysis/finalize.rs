@@ -14,10 +14,10 @@ use crate::ir::ResourceIr;
 use crate::ir::{
     BindingId, BindingName, ClosureHome, CodeId, ExportTable, ExternalPackageContract,
     FinalizedNamespace, GenericHome, ImportRecordIr, ImportSlotIr, InvalidDataset,
-    InvalidPayloadDependency, InvalidRelocation, MaterializedRole, MaterializedSlot,
-    MaterializedSlotSource, NamespaceId, ObjectStep, PackageRole as LinkedPackageRole,
-    PayloadDependency, ProgramBuilder, ProgramIr, ROOT_ON_LOAD_BINDING, ROOT_RUNTIME_BINDING,
-    RelocationTarget, RemovedImportIr, RootArtifactIr, TargetContract,
+    InvalidPayloadDependency, InvalidRelocation, MaterializedRole, MaterializedSlot, NamespaceId,
+    ObjectStep, PackageRole as LinkedPackageRole, PayloadDependency, ProgramBuilder, ProgramIr,
+    ROOT_ON_LOAD_BINDING, ROOT_RUNTIME_BINDING, RelocationTarget, RemovedImportIr, RootArtifactIr,
+    TargetContract,
 };
 use crate::metadata::{
     Relation, RelationField, intersect_requirements, relations, required_runtime_relations,
@@ -265,16 +265,10 @@ impl<P: PackageProvider> AnalyzerState<P> {
             });
         }
         let root_namespace = namespaces.ids[&self.packages.name(root)].namespace;
-        let root_on_load = namespaces
-            .on_load
-            .get(&root_namespace)
-            .and_then(|&binding| {
-                let closure = builder.binding_closure(binding);
-                if closure.is_none() {
-                    issues.push(FinalizationIssue::RootOnLoadNotRelocatable);
-                }
-                closure
-            });
+        let root_on_load = namespaces.on_load.get(&root_namespace).copied();
+        if root_on_load.is_some_and(|binding| builder.binding_code(binding).is_none()) {
+            issues.push(FinalizationIssue::RootOnLoadNotRelocatable);
+        }
         profile::scoped(Probe::FinalizeRelocations, || {
             self.plan_relocations(&mut builder, &namespaces.ids, &mut issues)
         })?;
@@ -396,36 +390,27 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     }
                 }
             }
-            let slots = names.iter().map(|name| {
-                let source = match image.binding(name) {
-                    None => MaterializedSlotSource::Unbound,
-                    Some(binding) => {
-                        match (&binding.object.closure, {
-                            let key = (package, SourceKey::Binding(name.clone()));
-                            let parses = self.parses.lock();
-                            parses
-                                .shape(&key)
-                                .cloned()
-                                .map(|shape| (shape, parses.assigned_value_start(&key)))
-                        }) {
-                            (Some(closure), Some((normalized_shape, assigned_value_start)))
+            let slots = names.into_iter().map(|name| {
+                let slot = image
+                    .binding(&name)
+                    .map_or(MaterializedSlot::Unbound, |binding| {
+                        let key = (package, SourceKey::Binding(name.clone()));
+                        let parses = self.parses.lock();
+                        match (&binding.object.closure, parses.shape(&key)) {
+                            (Some(closure), Some(shape))
                                 if closure.environment == namespace_label
                                     && !binding.object.has_attributes =>
                             {
-                                MaterializedSlotSource::Closure {
-                                    source: Arc::clone(&closure.source),
-                                    normalized_shape,
-                                    assigned_value_start,
-                                }
+                                MaterializedSlot::Source(CodeIr::new(
+                                    Arc::clone(&closure.source),
+                                    shape.clone(),
+                                    parses.assigned_value_start(&key),
+                                ))
                             }
-                            _ => MaterializedSlotSource::Payload,
+                            _ => MaterializedSlot::Payload,
                         }
-                    }
-                };
-                MaterializedSlot {
-                    name: name.clone(),
-                    source,
-                }
+                    });
+                (name, slot)
             });
             let namespace = builder.finish_materialized_namespace(package, materialized, slots);
             if image.index.lifecycle.on_load {
