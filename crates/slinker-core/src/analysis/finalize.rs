@@ -623,7 +623,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 .sources()
                 .origin(&relocation.source().source)
                 .clone();
-            let required = relocation.reaches_removed_installation()
+            let required = relocation.replaces_observation()
                 || relocation.named_namespace().is_some_and(|package| {
                     self.packages.role(package) == LinkedPackageRole::Linked
                 });
