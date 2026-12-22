@@ -20,6 +20,7 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
+  CARGO_PROFILE_TEST_DEBUG: line-tables-only
 
 jobs:
   fmt:
@@ -51,6 +52,8 @@ jobs:
           components: clippy
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - run: cargo clippy --locked --all-targets --all-features -- -D warnings
 
@@ -68,6 +71,8 @@ jobs:
           toolchain: "1.94"
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - run: cargo check --locked --all-targets --all-features
 
@@ -83,6 +88,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - run: cargo doc --locked --all-features --no-deps
         env:
@@ -115,20 +122,61 @@ jobs:
 
       - uses: r-lib/actions/setup-r-dependencies@v2
         with:
-          packages: any::rlang, any::testthat
+          packages: |
+            any::rlang
+            any::testthat
+            any::rebus.numbers
+            any::rslurm
+            any::represtools
+            any::qrcode
+            any::pkgcond
+            any::doubt
+            any::config
+            any::here
+            any::voucher
+            any::conflicted
+            any::covr
+            any::fs
+            any::httr
+            any::jpeg
+            any::knitr
+            any::markdown
+            any::palmerpenguins
+            any::plyr
+            any::png
+            any::readr
+            any::rmarkdown
+            any::rsvg
+            any::uuid
+            any::withr
 
       - uses: dtolnay/rust-toolchain@stable
 
       - uses: Swatinem/rust-cache@v2
         with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           key: r-${{ matrix.r }}
 
-      - uses: actions/cache@v6
+      - uses: taiki-e/install-action@v2
         with:
-          path: target/tmp/cran
-          key: cran-${{ runner.os }}-r-${{ matrix.r }}-${{ hashFiles('crates/slinker-cli/tests/cran_packages.rs', 'crates/slinker-cli/tests/common/mod.rs') }}
+          tool: nextest
 
-      - run: cargo test --locked --all-targets --all-features --no-fail-fast
+      - run: cargo nextest run --locked --workspace --tests --all-features --no-fail-fast
+
+  release:
+    name: Release build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - run: cargo build --locked --release --all-features
 
@@ -154,9 +202,10 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           key: bench
 
-      - run: cargo bench --locked --bench micro
+      - run: cargo bench --locked --bench micro --bench cache
 
       - name: End-to-end timings
         shell: bash

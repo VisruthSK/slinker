@@ -32,39 +32,57 @@ fn rendered(r_home: &Path, package: &str, threads: usize, schedule: Schedule) ->
     serde_json::to_string(&graph).expect("serialize explanation graph")
 }
 
-fn run() {
+fn check(package: &str, threads: usize) {
     let r_home = common::discover_r_home();
-    for package in PACKAGES {
-        let reference = rendered(&r_home, package, THREAD_COUNTS[0], SCHEDULES[0]);
-        for threads in THREAD_COUNTS {
-            for schedule in SCHEDULES {
-                assert!(
-                    reference == rendered(&r_home, package, threads, schedule),
-                    "{package} analysis at quiescence differs with --threads {threads} under {schedule:?}"
-                );
-            }
-        }
-        println!(
-            "{package}: identical for {} thread counts x {} schedules",
-            THREAD_COUNTS.len(),
-            SCHEDULES.len()
+    let reference = rendered(&r_home, package, THREAD_COUNTS[0], SCHEDULES[0]);
+    for schedule in SCHEDULES {
+        assert!(
+            reference == rendered(&r_home, package, threads, schedule),
+            "{package} analysis at quiescence differs with --threads {threads} under {schedule:?}"
         );
     }
+    println!(
+        "{package}: identical with {threads} threads for {} schedules",
+        SCHEDULES.len()
+    );
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let arguments = std::env::args_os().collect::<Vec<_>>();
-    if arguments
-        .get(1)
-        .is_some_and(|argument| argument == "__r-worker")
-    {
-        let protocol = arguments.get(2).ok_or("missing worker protocol path")?;
+    let arguments = std::env::args_os().skip(1).collect::<Vec<_>>();
+    let given = |name: &str| arguments.iter().any(|argument| argument == name);
+    if given("__r-worker") {
+        let protocol = arguments.get(1).ok_or("missing worker protocol path")?;
         return Ok(slinker_r_worker::run(Path::new(protocol))?);
     }
-    std::thread::Builder::new()
-        .stack_size(ANALYSIS_STACK_BYTES)
-        .spawn(run)?
-        .join()
-        .map_err(|_| "schedule determinism check failed")?;
+    let checks = PACKAGES
+        .iter()
+        .flat_map(|package| THREAD_COUNTS.map(|threads| (*package, threads)))
+        .map(|(package, threads)| {
+            (
+                format!("{package}_with_{threads}_threads"),
+                package,
+                threads,
+            )
+        })
+        .collect::<Vec<_>>();
+    if given("--list") {
+        if !given("--ignored") {
+            for (name, ..) in &checks {
+                println!("{name}: test");
+            }
+        }
+        return Ok(());
+    }
+    let exact = given("--exact");
+    for (name, package, threads) in checks {
+        if exact && !given(&name) {
+            continue;
+        }
+        std::thread::Builder::new()
+            .stack_size(ANALYSIS_STACK_BYTES)
+            .spawn(move || check(package, threads))?
+            .join()
+            .map_err(|_| "schedule determinism check failed")?;
+    }
     Ok(())
 }

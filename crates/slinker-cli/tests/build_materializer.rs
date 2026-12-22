@@ -1,6 +1,6 @@
 mod common;
 
-use common::{assert_success, discover_r_home, install_package, run_r};
+use common::{assert_success, discover_r_home, install_package, install_packages, run_r};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -88,8 +88,7 @@ fn build_links_pure_r_dependency_absent_from_runtime_library() {
 
     let original = fixture.path().join("original");
     fs::create_dir(&original).expect("original library");
-    install_package(&r_home, &dependency_source, &original);
-    install_package(&r_home, &root_source, &original);
+    install_packages(&r_home, &[&dependency_source, &root_source], &original);
     let behavior = "library(linkroot); value <- afun('x'); if (!identical(value, 'B:x:TRUE')) stop(sprintf('unexpected value: %s', value)); stopifnot(identical(qualified('q'), 'B:q:TRUE'), isTRUE(owncheck()))";
     run_r(&r_home, &original, behavior);
 
@@ -98,8 +97,7 @@ fn build_links_pure_r_dependency_absent_from_runtime_library() {
     install_package(&r_home, &output, &validation);
     let installed = fixture.path().join("installed");
     fs::create_dir(&installed).expect("library with the real Linked package");
-    install_package(&r_home, &dependency_source, &installed);
-    install_package(&r_home, &output, &installed);
+    install_packages(&r_home, &[&dependency_source, &output], &installed);
     let private = "stopifnot(!isNamespaceLoaded('tinylinked'), !any(grepl(':', loadedNamespaces(), fixed = TRUE))); withCallingHandlers(invisible(sessionInfo()), warning = function(w) stop(w)); linked <- environment(get('bfun', envir = parent.env(asNamespace('linkroot')))); stopifnot(isNamespace(linked), identical(unname(getNamespaceName(linked)), 'tinylinked'), identical(environmentName(linked), 'tinylinked'))";
     for library in [&validation, &installed] {
         run_r(&r_home, library, &format!("{behavior}; {private}"));
@@ -168,8 +166,7 @@ fn unregistered_lexical_methods_dispatch_from_linked_code_as_in_the_original() {
     let behavior = "library(lexroot); stopifnot(identical(go(), list(format = 'lexical-format', plus = 'lexical-plus', median = 'lexical-median', lexical_print = 'lexical-print', registered_print = 'registered')))";
     let original = fixture.path().join("original");
     fs::create_dir(&original).expect("original library");
-    install_package(&r_home, &dependency_source, &original);
-    install_package(&r_home, &root_source, &original);
+    install_packages(&r_home, &[&dependency_source, &root_source], &original);
     run_r(&r_home, &original, behavior);
 
     let validation = fixture.path().join("validation");
@@ -177,8 +174,7 @@ fn unregistered_lexical_methods_dispatch_from_linked_code_as_in_the_original() {
     install_package(&r_home, &output, &validation);
     let installed = fixture.path().join("installed");
     fs::create_dir(&installed).expect("library with the real Linked package");
-    install_package(&r_home, &dependency_source, &installed);
-    install_package(&r_home, &output, &installed);
+    install_packages(&r_home, &[&dependency_source, &output], &installed);
     let demand_driven = "imports <- parent.env(asNamespace('lexroot')); linked <- environment(get('show_format', envir = imports)); stopifnot(is.function(get('format.lexical', envir = linked)), is.function(get('print.lexical', envir = linked)), is.function(get('summary.lexical', envir = linked))); message <- tryCatch(get('show_summary_name', envir = linked), error = conditionMessage); stopifnot(grepl('`lexlinked::show_summary_name` was removed by slinker', message, fixed = TRUE))";
     for library in [&validation, &installed] {
         run_r(&r_home, library, &format!("{behavior}; {demand_driven}"));
@@ -466,8 +462,7 @@ fn linked_datasets_behave_as_in_the_original_and_only_reached_ones_are_carried()
     );
     let original = fixture.path().join("original");
     fs::create_dir(&original).expect("original library");
-    install_package(&r_home, &dependency, &original);
-    install_package(&r_home, &root, &original);
+    install_packages(&r_home, &[&dependency, &root], &original);
     run_r(&r_home, &original, behavior);
 
     let validation = fixture.path().join("validation");
@@ -475,8 +470,7 @@ fn linked_datasets_behave_as_in_the_original_and_only_reached_ones_are_carried()
     install_package(&r_home, &output, &validation);
     let installed = fixture.path().join("installed");
     fs::create_dir(&installed).expect("library with the real Linked package");
-    install_package(&r_home, &dependency, &installed);
-    install_package(&r_home, &output, &installed);
+    install_packages(&r_home, &[&dependency, &output], &installed);
 
     let artifact = concat!(
         "directory <- system.file('slinker', 'datalib', 'dsdata', 'data', package = 'dsroot'); ",
@@ -677,8 +671,7 @@ fn linked_code_keeps_internal_access_to_an_external_package() {
 
     let validation = fixture.path().join("validation");
     fs::create_dir(&validation).expect("validation library");
-    install_package(&r_home, &external_source, &validation);
-    install_package(&r_home, &output, &validation);
+    install_packages(&r_home, &[&external_source, &output], &validation);
     run_r(
         &r_home,
         &validation,
@@ -738,8 +731,7 @@ fn build_preserves_transitive_external_contract() {
 
     let validation = fixture.path().join("validation");
     fs::create_dir(&validation).expect("validation library");
-    install_package(&r_home, &external_source, &validation);
-    install_package(&r_home, &output, &validation);
+    install_packages(&r_home, &[&external_source, &output], &validation);
     run_r(
         &r_home,
         &validation,
@@ -748,9 +740,11 @@ fn build_preserves_transitive_external_contract() {
 
     let installed = fixture.path().join("installed");
     fs::create_dir(&installed).expect("library with the real Linked package");
-    install_package(&r_home, &external_source, &installed);
-    install_package(&r_home, &linked_source, &installed);
-    install_package(&r_home, &output, &installed);
+    install_packages(
+        &r_home,
+        &[&external_source, &linked_source, &output],
+        &installed,
+    );
     let coexists = r#"
         linked <- function() environment(get("bfun", envir = parent.env(asNamespace("externalroot"))))
         stopifnot(identical(run("x"), "B:E:x"), identical(tinybridge::bfun("y"), "B:E:y"))
@@ -818,8 +812,7 @@ fn explicit_external_promotes_declared_suggests_contract() {
 
     let validation = fixture.path().join("validation");
     fs::create_dir(&validation).expect("validation library");
-    install_package(&r_home, &external_source, &validation);
-    install_package(&r_home, &output, &validation);
+    install_packages(&r_home, &[&external_source, &output], &validation);
     run_r(
         &r_home,
         &validation,
@@ -902,8 +895,7 @@ fn private_environments_and_registrations_survive_linking() {
     install_package(&r_home, &output, &validation);
     let installed = fixture.path().join("installed");
     fs::create_dir(&installed).expect("library with the real Linked package");
-    install_package(&r_home, &dependency_source, &installed);
-    install_package(&r_home, &output, &installed);
+    install_packages(&r_home, &[&dependency_source, &output], &installed);
     let check = r#"
         library(stateroot)
         stopifnot(identical(run(), c("2", "7", "formatted tinystate")))
@@ -1018,8 +1010,7 @@ fn payload_closures_reach_their_private_namespace() {
     let behavior = "library(payroot); stopifnot(isTRUE(check()))";
     let original = fixture.path().join("original");
     fs::create_dir(&original).expect("original library");
-    install_package(&r_home, &dependency_source, &original);
-    install_package(&r_home, &root_source, &original);
+    install_packages(&r_home, &[&dependency_source, &root_source], &original);
     run_r(&r_home, &original, behavior);
 
     let absent = fixture.path().join("absent");
@@ -1027,8 +1018,7 @@ fn payload_closures_reach_their_private_namespace() {
     install_package(&r_home, &output, &absent);
     let installed = fixture.path().join("installed");
     fs::create_dir(&installed).expect("library with the real Linked package");
-    install_package(&r_home, &dependency_source, &installed);
-    install_package(&r_home, &output, &installed);
+    install_packages(&r_home, &[&dependency_source, &output], &installed);
     run_r(&r_home, &absent, behavior);
     run_r(&r_home, &installed, behavior);
     run_r(
@@ -1075,8 +1065,7 @@ fn unresolved_names_continue_to_the_global_environment_as_in_the_original() {
     let behavior = "library(freeroot); stopifnot(identical(check(), 'no hook')); user_hook <- function() 'global hook'; stopifnot(identical(check(), 'global hook'))";
     let original = fixture.path().join("original");
     fs::create_dir(&original).expect("original library");
-    install_package(&r_home, &dependency_source, &original);
-    install_package(&r_home, &root_source, &original);
+    install_packages(&r_home, &[&dependency_source, &root_source], &original);
     run_r(&r_home, &original, behavior);
 
     let absent = fixture.path().join("absent");
@@ -1084,8 +1073,7 @@ fn unresolved_names_continue_to_the_global_environment_as_in_the_original() {
     install_package(&r_home, &output, &absent);
     let installed = fixture.path().join("installed");
     fs::create_dir(&installed).expect("library with the real Linked package");
-    install_package(&r_home, &dependency_source, &installed);
-    install_package(&r_home, &output, &installed);
+    install_packages(&r_home, &[&dependency_source, &output], &installed);
     run_r(&r_home, &absent, behavior);
     run_r(&r_home, &installed, behavior);
     run_r(
@@ -1132,8 +1120,7 @@ fn linked_namespace_information_reproduces_exports_and_spec() {
     let behavior = "library(inforoot); stopifnot(identical(check(), c('described', 'unused_export', 'infopkg', '1.0.0')))";
     let original = fixture.path().join("original");
     fs::create_dir(&original).expect("original library");
-    install_package(&r_home, &dependency_source, &original);
-    install_package(&r_home, &root_source, &original);
+    install_packages(&r_home, &[&dependency_source, &root_source], &original);
     run_r(&r_home, &original, behavior);
 
     let absent = fixture.path().join("absent");
@@ -1141,8 +1128,7 @@ fn linked_namespace_information_reproduces_exports_and_spec() {
     install_package(&r_home, &output, &absent);
     let installed = fixture.path().join("installed");
     fs::create_dir(&installed).expect("library with the real Linked package");
-    install_package(&r_home, &dependency_source, &installed);
-    install_package(&r_home, &output, &installed);
+    install_packages(&r_home, &[&dependency_source, &output], &installed);
     run_r(&r_home, &absent, behavior);
     run_r(&r_home, &installed, behavior);
     run_r(
@@ -1220,8 +1206,7 @@ probe <- function() c(
     let behavior = "library(bundleroot); result <- check(); if (!all(result)) print(result); stopifnot(all(result))";
     let original = fixture.path().join("original");
     fs::create_dir(&original).expect("original library");
-    install_package(&r_home, &dependency_source, &original);
-    install_package(&r_home, &root_source, &original);
+    install_packages(&r_home, &[&dependency_source, &root_source], &original);
     run_r(&r_home, &original, behavior);
 
     let absent = fixture.path().join("absent");
@@ -1229,8 +1214,7 @@ probe <- function() c(
     install_package(&r_home, &output, &absent);
     let installed = fixture.path().join("installed");
     fs::create_dir(&installed).expect("library with the real Linked package");
-    install_package(&r_home, &dependency_source, &installed);
-    install_package(&r_home, &output, &installed);
+    install_packages(&r_home, &[&dependency_source, &output], &installed);
     run_r(&r_home, &absent, behavior);
     run_r(&r_home, &installed, behavior);
     run_r(
@@ -1262,8 +1246,11 @@ fn payload_namespace_reference_without_a_proven_consumer_blocks_during_analysis(
     );
     let build_library = fixture.path().join("build-library");
     fs::create_dir(&build_library).expect("build library");
-    install_package(&r_home, &hidden_source, &build_library);
-    install_package(&r_home, &dependency_source, &build_library);
+    install_packages(
+        &r_home,
+        &[&hidden_source, &dependency_source],
+        &build_library,
+    );
     let root_source = fixture.path().join("hiddenroot");
     write_package(
         &root_source,
@@ -1274,9 +1261,11 @@ fn payload_namespace_reference_without_a_proven_consumer_blocks_during_analysis(
     );
     let original = fixture.path().join("original");
     fs::create_dir(&original).expect("original library");
-    install_package(&r_home, &hidden_source, &original);
-    install_package(&r_home, &dependency_source, &original);
-    install_package(&r_home, &root_source, &original);
+    install_packages(
+        &r_home,
+        &[&hidden_source, &dependency_source, &root_source],
+        &original,
+    );
     run_r(
         &r_home,
         &original,
@@ -1342,8 +1331,7 @@ fn name_addressed_queries_answer_for_the_linked_copy() {
     let behavior = "library(queryroot); result <- get('probe', envir = asNamespace('queryroot'))(); if (!all(result)) print(result); stopifnot(isTRUE(check()))";
     let original = fixture.path().join("original");
     fs::create_dir(&original).expect("original library");
-    install_package(&r_home, &linked_source, &original);
-    install_package(&r_home, &root_source, &original);
+    install_packages(&r_home, &[&linked_source, &root_source], &original);
     run_r(&r_home, &original, behavior);
 
     let absent = fixture.path().join("absent");
@@ -1351,8 +1339,7 @@ fn name_addressed_queries_answer_for_the_linked_copy() {
     install_package(&r_home, &output, &absent);
     let installed = fixture.path().join("installed");
     fs::create_dir(&installed).expect("library with a newer real Linked package");
-    install_package(&r_home, &newer_source, &installed);
-    install_package(&r_home, &output, &installed);
+    install_packages(&r_home, &[&newer_source, &output], &installed);
     run_r(&r_home, &absent, behavior);
     run_r(&r_home, &installed, behavior);
     run_r(
@@ -1390,8 +1377,7 @@ fn linked_native_library_whose_init_fails_in_the_worker_blocks() {
     .expect("consumer C source");
     let build_library = fixture.path().join("build-library");
     fs::create_dir(&build_library).expect("build library");
-    install_package(&r_home, &provider_source, &build_library);
-    install_package(&r_home, &linked_source, &build_library);
+    install_packages(&r_home, &[&provider_source, &linked_source], &build_library);
     run_r(
         &r_home,
         &build_library,
@@ -1563,14 +1549,12 @@ fn linked_native_lookups_by_name_reach_their_own_dll_copy() {
     let behavior = "library(nativeroot); stopifnot(identical(ticks(), 1:3), isTRUE(same_copy()), identical(loaded_libraries(), structure('tinyc', names = '')))";
     let original = fixture.path().join("original");
     fs::create_dir(&original).expect("original library");
-    install_package(&r_home, &linked_source, &original);
-    install_package(&r_home, &root_source, &original);
+    install_packages(&r_home, &[&linked_source, &root_source], &original);
     run_r(&r_home, &original, behavior);
 
     let installed = fixture.path().join("installed");
     fs::create_dir(&installed).expect("library with the real Linked package");
-    install_package(&r_home, &linked_source, &installed);
-    install_package(&r_home, &output, &installed);
+    install_packages(&r_home, &[&linked_source, &output], &installed);
     run_r(&r_home, &installed, behavior);
     let tick_real = "for (i in 1:5) tinyc::by_name()";
     run_r(
@@ -1626,8 +1610,7 @@ fn s3_registrations_on_linked_generics_reach_the_private_namespace() {
         "library(s3root); stopifnot(identical(unname(check()), c('eager', 'delayed', 'envir')))";
     let original = fixture.path().join("original");
     fs::create_dir(&original).expect("original library");
-    install_package(&r_home, &linked_source, &original);
-    install_package(&r_home, &root_source, &original);
+    install_packages(&r_home, &[&linked_source, &root_source], &original);
     run_r(&r_home, &original, behavior);
 
     let absent = fixture.path().join("absent");
@@ -1635,8 +1618,7 @@ fn s3_registrations_on_linked_generics_reach_the_private_namespace() {
     install_package(&r_home, &output, &absent);
     let installed = fixture.path().join("installed");
     fs::create_dir(&installed).expect("library with the real Linked package");
-    install_package(&r_home, &linked_source, &installed);
-    install_package(&r_home, &output, &installed);
+    install_packages(&r_home, &[&linked_source, &output], &installed);
     run_r(&r_home, &absent, behavior);
     run_r(&r_home, &installed, behavior);
     run_r(
@@ -1692,8 +1674,7 @@ fn root_registrations_resolve_linked_bindings_only_after_activation() {
     let behavior = "withCallingHandlers(library(preroot), warning = function(w) stop(w)); formatted <- vapply(c('foo', 'plain', 'late'), function(cls) format(structure(1, class = cls)), ''); stopifnot(identical(unname(formatted), c('linked', 'plain', 'late:linked')), identical(tryCatch(describe(structure(1, class = 'bar')), error = conditionMessage), \"no applicable method for 'describe' applied to an object of class \\\"bar\\\"\"), exists('describe.bar', envir = asNamespace('preroot')[['.__S3MethodsTable__.']], inherits = FALSE))";
     let original = fixture.path().join("original");
     fs::create_dir(&original).expect("original library");
-    install_package(&r_home, &linked_source, &original);
-    install_package(&r_home, &root_source, &original);
+    install_packages(&r_home, &[&linked_source, &root_source], &original);
     run_r(&r_home, &original, behavior);
 
     let private = format!("{behavior}; stopifnot(!isNamespaceLoaded('tinyfmt'))");
@@ -1702,8 +1683,7 @@ fn root_registrations_resolve_linked_bindings_only_after_activation() {
     install_package(&r_home, &output, &absent);
     let installed = fixture.path().join("installed");
     fs::create_dir(&installed).expect("library with the real Linked package");
-    install_package(&r_home, &linked_source, &installed);
-    install_package(&r_home, &output, &installed);
+    install_packages(&r_home, &[&linked_source, &output], &installed);
     run_r(&r_home, &absent, &private);
     run_r(&r_home, &installed, &private);
     run_r(
@@ -1735,8 +1715,7 @@ fn imports_environments_keep_every_original_import_name() {
     );
     let build_library = fixture.path().join("build-library");
     fs::create_dir(&build_library).expect("build library");
-    install_package(&r_home, &source_package, &build_library);
-    install_package(&r_home, &middle_package, &build_library);
+    install_packages(&r_home, &[&source_package, &middle_package], &build_library);
 
     let root_source = fixture.path().join("improot");
     write_package(
@@ -1760,9 +1739,11 @@ fn imports_environments_keep_every_original_import_name() {
     let behavior = "library(improot); stopifnot(identical(check(), c('used', 'impsrc', 'mid'))); ns <- environment(get('run', envir = asNamespace('improot'))); imports <- parent.env(ns); root_imports <- parent.env(asNamespace('improot')); stopifnot(identical(sort(ls(imports, all.names = TRUE)), sort(c('file_ext', 'gen', 'gen2', 'reexp', 'unused', 'used'))), identical(sort(ls(root_imports, all.names = TRUE)), c('reexp', 'run')), identical(sort(getNamespaceExports(ns)), c('reexp', 'run')), identical(get('used', envir = imports)(), 'used'))";
     let original = fixture.path().join("original");
     fs::create_dir(&original).expect("original library");
-    install_package(&r_home, &source_package, &original);
-    install_package(&r_home, &middle_package, &original);
-    install_package(&r_home, &root_source, &original);
+    install_packages(
+        &r_home,
+        &[&source_package, &middle_package, &root_source],
+        &original,
+    );
     run_r(
         &r_home,
         &original,
@@ -1779,9 +1760,11 @@ fn imports_environments_keep_every_original_import_name() {
     install_package(&r_home, &output, &absent);
     let installed = fixture.path().join("installed");
     fs::create_dir(&installed).expect("library with the real Linked packages");
-    install_package(&r_home, &source_package, &installed);
-    install_package(&r_home, &middle_package, &installed);
-    install_package(&r_home, &output, &installed);
+    install_packages(
+        &r_home,
+        &[&source_package, &middle_package, &output],
+        &installed,
+    );
     run_r(&r_home, &absent, &generated);
     run_r(&r_home, &installed, &generated);
     run_r(
@@ -1842,22 +1825,25 @@ fn delayed_registrations_on_suggested_generics_reach_the_real_package() {
     ];
     let original = fixture.path().join("original");
     fs::create_dir(&original).expect("original library");
-    install_package(&r_home, &optional_source, &original);
-    install_package(&r_home, &linked_source, &original);
-    install_package(&r_home, &root_source, &original);
+    install_packages(
+        &r_home,
+        &[&optional_source, &linked_source, &root_source],
+        &original,
+    );
     for behavior in &behaviors {
         run_r(&r_home, &original, behavior);
     }
 
     let absent = fixture.path().join("absent");
     fs::create_dir(&absent).expect("library without the real Linked package");
-    install_package(&r_home, &optional_source, &absent);
-    install_package(&r_home, &output, &absent);
+    install_packages(&r_home, &[&optional_source, &output], &absent);
     let installed = fixture.path().join("installed");
     fs::create_dir(&installed).expect("library with the real Linked package");
-    install_package(&r_home, &optional_source, &installed);
-    install_package(&r_home, &linked_source, &installed);
-    install_package(&r_home, &output, &installed);
+    install_packages(
+        &r_home,
+        &[&optional_source, &linked_source, &output],
+        &installed,
+    );
     for behavior in &behaviors {
         run_r(&r_home, &absent, behavior);
         run_r(&r_home, &installed, behavior);
@@ -1922,8 +1908,7 @@ fn rlang_package_queries_answer_for_the_linked_copy() {
     };
     let original = fixture.path().join("original");
     fs::create_dir(&original).expect("original library");
-    install_package(&r_home, &linked_source, &original);
-    install_package(&r_home, &root_source, &original);
+    install_packages(&r_home, &[&linked_source, &root_source], &original);
     run_r(&r_home, libraries(&original), behavior);
 
     let absent = fixture.path().join("absent");
@@ -1931,8 +1916,7 @@ fn rlang_package_queries_answer_for_the_linked_copy() {
     install_package(&r_home, &output, &absent);
     let installed = fixture.path().join("installed");
     fs::create_dir(&installed).expect("library with the real Linked package");
-    install_package(&r_home, &linked_source, &installed);
-    install_package(&r_home, &output, &installed);
+    install_packages(&r_home, &[&linked_source, &output], &installed);
     run_r(&r_home, libraries(&absent), behavior);
     run_r(&r_home, libraries(&installed), behavior);
     run_r(
@@ -1958,8 +1942,7 @@ fn absent_linked_resource_stays_absent_when_the_real_installation_changes() {
     );
     let original = fixture.path().join("original");
     fs::create_dir(&original).expect("original library");
-    install_package(&r_home, &dependency, &original);
-    install_package(&r_home, &root, &original);
+    install_packages(&r_home, &[&dependency, &root], &original);
     let behavior = "library(resourceprobe); stopifnot(identical(probe(), ''))";
     run_r(&r_home, &original, behavior);
 
@@ -1985,8 +1968,7 @@ fn absent_linked_resource_stays_absent_when_the_real_installation_changes() {
         "different installation\n",
     )
     .expect("resource in a later installation");
-    install_package(&r_home, &dependency, &installed);
-    install_package(&r_home, &output, &installed);
+    install_packages(&r_home, &[&dependency, &output], &installed);
     run_r(&r_home, &absent, behavior);
     let real_resource =
         "stopifnot(nzchar(system.file('appears-later.txt', package = 'resourceleaf')))";
@@ -2020,8 +2002,7 @@ fn repeated_null_queries_preserve_the_namespace_fallback() {
     );
     let original = fixture.path().join("original");
     fs::create_dir(&original).expect("original library");
-    install_package(&r_home, &dependency, &original);
-    install_package(&r_home, &root, &original);
+    install_packages(&r_home, &[&dependency, &root], &original);
     let behavior = "library(predicateprobe); stopifnot(identical(probe(), 42L))";
     run_r(&r_home, &original, behavior);
     let output = fixture.path().join("output");
@@ -2039,8 +2020,7 @@ fn repeated_null_queries_preserve_the_namespace_fallback() {
     fs::create_dir(&absent).expect("absent library");
     fs::create_dir(&installed).expect("installed library");
     install_package(&r_home, &output, &absent);
-    install_package(&r_home, &dependency, &installed);
-    install_package(&r_home, &output, &installed);
+    install_packages(&r_home, &[&dependency, &output], &installed);
     run_r(&r_home, &absent, behavior);
     run_r(&r_home, &installed, behavior);
     run_r(
@@ -2072,8 +2052,7 @@ fn linked_operator_binding_preserves_r_lookup() {
     );
     let original = fixture.path().join("original");
     fs::create_dir(&original).expect("original library");
-    install_package(&r_home, &dependency, &original);
-    install_package(&r_home, &root, &original);
+    install_packages(&r_home, &[&dependency, &root], &original);
     let behavior = "library(operatorprobe); stopifnot(identical(probe(), 42L))";
     run_r(&r_home, &original, behavior);
     let output = fixture.path().join("output");
@@ -2091,8 +2070,7 @@ fn linked_operator_binding_preserves_r_lookup() {
     fs::create_dir(&absent).expect("absent library");
     fs::create_dir(&installed).expect("installed library");
     install_package(&r_home, &output, &absent);
-    install_package(&r_home, &dependency, &installed);
-    install_package(&r_home, &output, &installed);
+    install_packages(&r_home, &[&dependency, &output], &installed);
     run_r(&r_home, &absent, behavior);
     run_r(&r_home, &installed, behavior);
     run_r(
@@ -2137,8 +2115,11 @@ fn linked_namespace_information_reports_the_original_imports_and_s3_methods() {
     );
     let build_library = fixture.path().join("build-library");
     fs::create_dir(&build_library).expect("build library");
-    install_package(&r_home, &generic_source, &build_library);
-    install_package(&r_home, &dependency_source, &build_library);
+    install_packages(
+        &r_home,
+        &[&generic_source, &dependency_source],
+        &build_library,
+    );
     let root_source = fixture.path().join("inforoot");
     write_package(
         &root_source,
@@ -2164,9 +2145,11 @@ fn linked_namespace_information_reports_the_original_imports_and_s3_methods() {
         .replace(std::path::MAIN_SEPARATOR, "/");
     let original = fixture.path().join("original");
     fs::create_dir(&original).expect("original library");
-    install_package(&r_home, &generic_source, &original);
-    install_package(&r_home, &dependency_source, &original);
-    install_package(&r_home, &root_source, &original);
+    install_packages(
+        &r_home,
+        &[&generic_source, &dependency_source, &root_source],
+        &original,
+    );
     run_r(
         &r_home,
         &original,
@@ -2181,9 +2164,11 @@ fn linked_namespace_information_reports_the_original_imports_and_s3_methods() {
     install_package(&r_home, &output, &absent);
     let installed = fixture.path().join("installed");
     fs::create_dir(&installed).expect("library with the real Linked packages");
-    install_package(&r_home, &generic_source, &installed);
-    install_package(&r_home, &dependency_source, &installed);
-    install_package(&r_home, &output, &installed);
+    install_packages(
+        &r_home,
+        &[&generic_source, &dependency_source, &output],
+        &installed,
+    );
     run_r(&r_home, &absent, &behavior);
     run_r(&r_home, &installed, &behavior);
     run_r(
@@ -2315,8 +2300,7 @@ fn syntax_forms_dispatch_to_unregistered_lexical_methods_as_in_the_original() {
     let behavior = "library(synroot); stopifnot(identical(go(), c('sub', 'sub2', 'dollar', 'negate', 'assign_sub', 'assign_dollar', 'assign_names')))";
     let original = fixture.path().join("original");
     fs::create_dir(&original).expect("original library");
-    install_package(&r_home, &dependency_source, &original);
-    install_package(&r_home, &root_source, &original);
+    install_packages(&r_home, &[&dependency_source, &root_source], &original);
     run_r(&r_home, &original, behavior);
     let validation = fixture.path().join("validation");
     fs::create_dir(&validation).expect("validation library");
