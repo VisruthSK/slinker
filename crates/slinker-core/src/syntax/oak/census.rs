@@ -10,7 +10,7 @@ use biome_rowan::{AstNode, AstNodeList, AstPtr, AstSeparatedList};
 use oak_core::syntax_ext::AnyRStatementExt;
 use oak_semantic::names::RIdentifierExt;
 use oak_semantic::semantic_index::{Call, CallKind, ScopeId, SemanticIndex, UseId};
-use rustc_hash::{FxBuildHasher, FxHashMap};
+use rustc_hash::FxHashMap;
 
 #[derive(Debug, Clone)]
 pub(super) struct IfRegion {
@@ -25,11 +25,7 @@ pub(super) fn expressions(root: &RRoot) -> Result<Vec<AnyRExpression>, String> {
         .filter_map(AnyRExpression::cast)
         .map(|expression| {
             let is_readable = match &expression {
-                AnyRExpression::RIdentifier(name) => {
-                    name.name_token()
-                        .is_ok_and(|token| !token.text_trimmed().starts_with('`'))
-                        || identifier_name(name).is_some()
-                }
+                AnyRExpression::RIdentifier(name) => is_readable_name(name),
                 AnyRExpression::RNamespaceExpression(access) => [access.left(), access.right()]
                     .into_iter()
                     .all(|name| name.is_ok_and(|name| node_name(&name).is_some())),
@@ -46,8 +42,14 @@ pub(super) struct IndexedNodes<'a>(FxHashMap<AstPtr<AnyRExpression>, &'a AnyRExp
 
 impl<'a> IndexedNodes<'a> {
     pub(super) fn new(expressions: &'a [AnyRExpression]) -> Self {
-        let mut nodes = FxHashMap::with_capacity_and_hasher(expressions.len(), FxBuildHasher);
+        let mut nodes = FxHashMap::default();
         for expression in expressions {
+            if matches!(
+                expression,
+                AnyRExpression::RIdentifier(_) | AnyRExpression::AnyRValue(_)
+            ) {
+                continue;
+            }
             nodes.entry(AstPtr::new(expression)).or_insert(expression);
         }
         Self(nodes)
@@ -78,7 +80,11 @@ pub(super) fn function_calls(
             let argument = argument.map_err(|error| error.to_string())?;
             if let Some(clause) = argument.name_clause() {
                 let name = clause.name().map_err(|error| error.to_string())?;
-                if argument_name(&name).is_none() {
+                let is_readable = match &name {
+                    AnyRArgumentName::RIdentifier(identifier) => is_readable_name(identifier),
+                    name => argument_name(name).is_some(),
+                };
+                if !is_readable {
                     return Err("argument name has no established literal value".into());
                 }
             }
@@ -137,6 +143,13 @@ pub(super) fn static_arg_of(expression: &AnyRExpression) -> Option<StaticArg> {
         )),
         _ => None,
     }
+}
+
+fn is_readable_name(identifier: &RIdentifier) -> bool {
+    identifier
+        .name_token()
+        .is_ok_and(|token| !token.text_trimmed().starts_with('`'))
+        || identifier_name(identifier).is_some()
 }
 
 pub(super) fn identifier_name(identifier: &RIdentifier) -> Option<String> {
