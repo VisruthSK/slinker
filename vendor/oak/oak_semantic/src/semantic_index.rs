@@ -100,6 +100,9 @@ pub struct SemanticIndex {
     // The enclosing binding each `<<-` selects, keyed by the assigned name.
     pub(crate) super_targets: FxHashMap<TextRange, SuperTarget>,
 
+    // Calls made by syntax other than `f(x)`, in evaluation order.
+    pub(crate) syntax_calls: Vec<SyntaxCall>,
+
     // The file scope's exit flow state: for each top-level symbol, the
     // definitions still in effect once the file has run top to bottom. This is
     // the file's exports (see `exports()`). Only the file scope's exit state is
@@ -257,6 +260,7 @@ impl SemanticIndex {
             namespace_accesses,
             diagnostics,
             super_targets: FxHashMap::default(),
+            syntax_calls: Vec::new(),
             final_bindings,
             bindings_at_sources: Arc::new(timeline),
             source_ranks,
@@ -424,6 +428,12 @@ impl SemanticIndex {
     /// into user-facing diagnostics.
     pub fn diagnostics(&self) -> &[SemanticDiagnostic] {
         &self.diagnostics
+    }
+
+    /// Calls made by operators, subsetting, extraction, replacement and control
+    /// forms. Each is also a use of the function's name.
+    pub fn syntax_calls(&self) -> &[SyntaxCall] {
+        &self.syntax_calls
     }
 
     /// The enclosing binding selected by the `<<-` whose assigned name is at
@@ -659,6 +669,25 @@ impl SemanticIndex {
                 })
             })
     }
+}
+
+/// A call made by syntax other than `f(x)`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SyntaxCall {
+    pub kind: SyntaxCallKind,
+    pub scope: ScopeId,
+    /// The use of the function's name in `scope`.
+    pub use_id: UseId,
+    /// The whole expression, or the target of a replacement.
+    pub node: AstPtr<AnyRExpression>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SyntaxCallKind {
+    /// `if`, `for`, `while`, `repeat`, `{` and `(`.
+    Control,
+    /// Operators, subsetting, extraction and their replacement forms.
+    Operation,
 }
 
 /// The enclosing scope a `<<-` writes to.
