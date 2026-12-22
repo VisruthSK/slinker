@@ -947,7 +947,7 @@ impl PackageProvider for PackageStore {
         name: &super::DatasetName,
     ) -> Result<Vec<super::ObjectIssue>> {
         self.lanes
-            .lane(self.affine_lane(&package.identity))
+            .acquire(self.affine_lane(&package.identity))
             .client()?
             .inspect_dataset(package, name)
     }
@@ -964,7 +964,7 @@ impl PackageProvider for PackageStore {
                 Some(index) => Ok(index),
                 None => {
                     let lane = self.affine_lane(&package.identity);
-                    let worker = self.lanes.lane(lane).client()?.package_index(package)?;
+                    let worker = self.lanes.acquire(lane).client()?.package_index(package)?;
                     let index = self.package_index(worker.clone(), package)?;
                     self.publish_cached_package(
                         &self.index_cache_name(&package.identity),
@@ -1028,7 +1028,7 @@ impl PackageProvider for PackageStore {
             let lane = package.map_or(0, |package| self.affine_lane(&package.identity));
             let observation = self
                 .lanes
-                .lane(lane)
+                .acquire(lane)
                 .client()?
                 .dispatch_generics(package, binding)?;
             self.cache.publish(
@@ -1043,7 +1043,7 @@ impl PackageProvider for PackageStore {
     }
 
     fn validate_syntax(&self, source: &str) -> Result<SyntaxValidation> {
-        self.lanes.lane(0).client()?.validate_syntax(source)
+        self.lanes.acquire(0).client()?.validate_syntax(source)
     }
 
     fn canonical_syntax(&self, source: &str) -> Result<CanonicalSyntax> {
