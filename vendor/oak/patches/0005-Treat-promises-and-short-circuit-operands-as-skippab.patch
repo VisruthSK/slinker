@@ -1,0 +1,117 @@
+Subject: [PATCH] Treat promises and short-circuit operands as skippable
+
+---
+ crates/oak_semantic/src/builder.rs      | 20 ++++++++++++++++++
+ crates/oak_semantic/src/builder/walk.rs | 27 +++++++++++++++++++++----
+ 2 files changed, 43 insertions(+), 4 deletions(-)
+
+diff --git a/crates/oak_semantic/src/builder.rs b/crates/oak_semantic/src/builder.rs
+index 0f4068c1..c9f1c4da 100644
+--- a/crates/oak_semantic/src/builder.rs
++++ b/crates/oak_semantic/src/builder.rs
+@@ -33,6 +33,8 @@ use aether_syntax::AnyRExpression;
+ use aether_syntax::AnyRForVariable;
+ use aether_syntax::AnyRValue;
+ use aether_syntax::RBinaryExpression;
++use aether_syntax::RCall;
++use aether_syntax::RForStatement;
+ use aether_syntax::RRoot;
+ use aether_syntax::RSyntaxKind;
+ use biome_rowan::AstNode;
+@@ -467,6 +469,24 @@ fn for_variable_name(variable: &AnyRForVariable) -> Option<String> {
+     }
+ }
+ 
++fn is_lazy_operator(bin: &RBinaryExpression) -> bool {
++    bin.operator()
++        .is_ok_and(|operator| matches!(operator.text_trimmed(), "&&" | "||"))
++}
++
++/// Whether evaluating `expr` could bind a name in the current scope. Only a
++/// call, an assignment or a `for` can, so other expressions need no flow join.
++fn may_bind(expr: &AnyRExpression) -> bool {
++    if matches!(expr, AnyRExpression::RFunctionDefinition(_)) {
++        return false;
++    }
++    expr.syntax().descendants().any(|node| {
++        RCall::can_cast(node.kind()) ||
++            RBinaryExpression::can_cast(node.kind()) ||
++            RForStatement::can_cast(node.kind())
++    })
++}
++
+ fn is_super_assignment(bin: &RBinaryExpression) -> bool {
+     let Ok(op) = bin.operator() else {
+         return false;
+diff --git a/crates/oak_semantic/src/builder/walk.rs b/crates/oak_semantic/src/builder/walk.rs
+index b192a246..af6976ec 100644
+--- a/crates/oak_semantic/src/builder/walk.rs
++++ b/crates/oak_semantic/src/builder/walk.rs
+@@ -30,8 +30,10 @@ use smallvec::SmallVec;
+ use super::assignment_name;
+ use super::for_variable_name;
+ use super::is_assignment;
++use super::is_lazy_operator;
+ use super::is_right_assignment;
+ use super::is_super_assignment;
++use super::may_bind;
+ use super::scan::BodyScan;
+ use super::scan::SourcedFile;
+ use super::SemanticIndexBuilder;
+@@ -125,7 +127,11 @@ impl<R: ImportsResolver> SemanticIndexBuilder<R> {
+                         }
+                     }
+                     if let Ok(rhs) = bin.right() {
+-                        self.walk_expression(&rhs);
++                        if is_lazy_operator(bin) {
++                            self.walk_skippable(&rhs);
++                        } else {
++                            self.walk_expression(&rhs);
++                        }
+                     }
+                     // A `%...%` operator the scan recognized as an assign effect
+                     // emits its binding here, after the operand uses.
+@@ -384,7 +390,7 @@ impl<R: ImportsResolver> SemanticIndexBuilder<R> {
+         }
+         for param in params.items().iter().flatten() {
+             if let Some(value) = param.default().and_then(|default| default.value().ok()) {
+-                self.walk_expression(&value);
++                self.walk_skippable(&value);
+             }
+         }
+     }
+@@ -484,11 +490,24 @@ impl<R: ImportsResolver> SemanticIndexBuilder<R> {
+         for item in args.iter() {
+             let Ok(arg) = item else { continue };
+             if let Some(value) = arg.value() {
+-                self.walk_expression(&value);
++                self.walk_skippable(&value);
+             }
+         }
+     }
+ 
++    /// Walk an expression that R may never evaluate, or may leave early through
++    /// a caught error: a promise, or the right operand of `&&` and `||`. Its
++    /// bindings are conditional afterwards.
++    fn walk_skippable(&mut self, value: &AnyRExpression) {
++        if !may_bind(value) {
++            self.walk_expression(value);
++            return;
++        }
++        let skipped = self.walk.use_def_maps[self.current_scope].snapshot();
++        self.walk_expression(value);
++        self.walk.use_def_maps[self.current_scope].merge(skipped);
++    }
++
+     fn walk_namespace_access(&mut self, expr: &RNamespaceExpression) {
+         let Ok(operator) = expr.operator() else {
+             return;
+@@ -733,7 +752,7 @@ impl<R: ImportsResolver> SemanticIndexBuilder<R> {
+             let Some(value) = arg.value() else { continue };
+ 
+             let Some(effect) = &effects[i] else {
+-                self.walk_expression(&value);
++                self.walk_skippable(&value);
+                 continue;
+             };
+             match effect {

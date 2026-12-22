@@ -4,29 +4,20 @@ use crate::syntax::facts::StaticArg;
 use crate::syntax::source::TextRange;
 use air_r_syntax::{
     AnyRArgumentName, AnyRExpression, AnyRParameterName, AnyRValue, RBinaryExpression, RCall,
-    RFunctionDefinition, RIdentifier, RIfStatement, RLanguage, RNamespaceExpression, RRoot,
-    RStatementList, RStringValue, RSyntaxKind,
+    RIdentifier, RIfStatement, RLanguage, RNamespaceExpression, RRoot, RStatementList,
+    RStringValue, RSyntaxKind,
 };
 use biome_rowan::{AstNode, AstNodeList, AstSeparatedList};
 use oak_core::syntax_ext::{AnyRStatementExt, RIdentifierExt};
 use oak_semantic::semantic_index::DefinitionKind;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 
 pub(super) struct Census {
     pub(super) calls: Vec<RCall>,
     pub(super) expressions: Vec<AnyRExpression>,
     pub(super) namespaces: HashMap<usize, RNamespaceExpression>,
     by_callee: HashMap<(usize, usize), usize>,
-    pub(super) functions: Vec<FunctionRegion>,
     pub(super) ifs: Vec<IfRegion>,
-}
-
-#[derive(Debug, Clone)]
-pub(super) struct FunctionRegion {
-    pub(super) function_start: usize,
-    pub(super) formals: TextRange,
-    pub(super) body: TextRange,
-    pub(super) parameters: BTreeSet<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -43,7 +34,6 @@ impl Census {
             expressions: Vec::new(),
             namespaces: HashMap::new(),
             by_callee: HashMap::new(),
-            functions: Vec::new(),
             ifs: Vec::new(),
         };
         for node in root.syntax().descendants() {
@@ -70,11 +60,6 @@ impl Census {
                     if let Some(call) = RCall::cast(node) {
                         census.add_call(call)?;
                     }
-                }
-                RSyntaxKind::R_FUNCTION_DEFINITION => {
-                    census.functions.extend(
-                        RFunctionDefinition::cast(node).and_then(|node| function_region(&node)),
-                    );
                 }
                 RSyntaxKind::R_IF_STATEMENT => {
                     census.ifs.extend(
@@ -242,26 +227,6 @@ pub(super) fn node_name(node: &impl AstNode<Language = RLanguage>) -> Option<Str
     }
 }
 
-fn function_region(function: &RFunctionDefinition) -> Option<FunctionRegion> {
-    let parameters = function.parameters().ok()?;
-    let open = node_range_of_token(&parameters.l_paren_token().ok()?);
-    let close = node_range_of_token(&parameters.r_paren_token().ok()?);
-    let body = function.body().ok()?;
-    let names = parameters
-        .items()
-        .iter()
-        .filter_map(std::result::Result::ok)
-        .filter_map(|parameter| parameter.name().ok())
-        .filter_map(|name| parameter_name(&name))
-        .collect::<BTreeSet<_>>();
-    Some(FunctionRegion {
-        function_start: node_range(function).start,
-        formals: TextRange::new(open.end, close.start),
-        body: node_range(&body),
-        parameters: names,
-    })
-}
-
 pub(super) fn parameter_name(name: &AnyRParameterName) -> Option<String> {
     match name {
         AnyRParameterName::RIdentifier(identifier) => identifier_name(identifier),
@@ -290,11 +255,6 @@ fn if_region(statement: &RIfStatement) -> Option<IfRegion> {
         then_branch,
         else_branch,
     })
-}
-
-fn node_range_of_token(token: &air_r_syntax::RSyntaxToken) -> TextRange {
-    let range = token.text_trimmed_range();
-    TextRange::new(text_offset(range.start()), text_offset(range.end()))
 }
 
 #[cfg(test)]

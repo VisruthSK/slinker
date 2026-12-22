@@ -1,0 +1,88 @@
+Subject: [PATCH] Let break and next leave a loop body early
+
+---
+ crates/oak_semantic/src/builder.rs      |  4 ++++
+ crates/oak_semantic/src/builder/walk.rs | 32 ++++++++++++++++++-------
+ 2 files changed, 28 insertions(+), 8 deletions(-)
+
+diff --git a/crates/oak_semantic/src/builder.rs b/crates/oak_semantic/src/builder.rs
+index 8c22f538..0f4068c1 100644
+--- a/crates/oak_semantic/src/builder.rs
++++ b/crates/oak_semantic/src/builder.rs
+@@ -70,6 +70,7 @@ use crate::semantic_index::SymbolId;
+ use crate::semantic_index::SymbolTableBuilder;
+ use crate::semantic_index::Use;
+ use crate::semantic_index::UseId;
++use crate::use_def_map::FlowSnapshot;
+ use crate::use_def_map::UseDefMapBuilder;
+ 
+ mod effects;
+@@ -199,6 +200,8 @@ struct WalkState {
+     semantic_calls: Vec<SemanticCall>,
+     namespace_accesses: Vec<NamespaceAccess>,
+     bindings_at_sources: BindingTimelineBuilder,
++    /// Flow states at each `break` and `next` of the enclosing loops.
++    loop_jumps: Vec<(ScopeId, Vec<FlowSnapshot>)>,
+ }
+ 
+ impl<R: ImportsResolver> SemanticIndexBuilder<R> {
+@@ -258,6 +261,7 @@ impl<R: ImportsResolver> SemanticIndexBuilder<R> {
+                 semantic_calls: Vec::new(),
+                 namespace_accesses: Vec::new(),
+                 bindings_at_sources: BindingTimelineBuilder::default(),
++                loop_jumps: Vec::new(),
+             },
+         }
+     }
+diff --git a/crates/oak_semantic/src/builder/walk.rs b/crates/oak_semantic/src/builder/walk.rs
+index 3c5e7a26..b192a246 100644
+--- a/crates/oak_semantic/src/builder/walk.rs
++++ b/crates/oak_semantic/src/builder/walk.rs
+@@ -230,6 +230,14 @@ impl<R: ImportsResolver> SemanticIndexBuilder<R> {
+                 self.walk_loop_body(stmt.body().ok(), false);
+             },
+ 
++            AnyRExpression::RBreakExpression(_) | AnyRExpression::RNextExpression(_) => {
++                if let Some((scope, jumps)) = self.walk.loop_jumps.last_mut() {
++                    if *scope == self.current_scope {
++                        jumps.push(self.walk.use_def_maps[self.current_scope].snapshot());
++                    }
++                }
++            },
++
+             AnyRExpression::RBogusExpression(_) => {},
+ 
+             // Generic fallback: walk over descendant nodes and collect their
+@@ -286,16 +294,24 @@ impl<R: ImportsResolver> SemanticIndexBuilder<R> {
+     // replaces it.
+     fn walk_loop_body(&mut self, body: Option<AnyRExpression>, may_skip_body: bool) {
+         let pre_loop = self.walk.use_def_maps[self.current_scope].snapshot();
++        self.walk.loop_jumps.push((self.current_scope, Vec::new()));
++        let first_use = self.walk.uses[self.current_scope].next_id();
+ 
+-        if let Some(body) = body {
+-            let first_use = self.walk.uses[self.current_scope].next_id();
+-            self.walk_expression(&body);
+-            self.walk.use_def_maps[self.current_scope].finish_loop_defs(
+-                &pre_loop,
+-                first_use,
+-                &self.walk.uses[self.current_scope],
+-            );
++        if let Some(body) = &body {
++            self.walk_expression(body);
++        }
++        // `break` and `next` leave the body early, so the bindings live at each
++        // jump also reach the next iteration and the code after the loop.
++        if let Some((_, jumps)) = self.walk.loop_jumps.pop() {
++            for jump in jumps {
++                self.walk.use_def_maps[self.current_scope].merge(jump);
++            }
+         }
++        self.walk.use_def_maps[self.current_scope].finish_loop_defs(
++            &pre_loop,
++            first_use,
++            &self.walk.uses[self.current_scope],
++        );
+ 
+         if may_skip_body {
+             self.walk.use_def_maps[self.current_scope].merge(pre_loop);

@@ -62,17 +62,6 @@ fn regions_are_the_syntax_nodes_not_scanned_text() {
     let census = Census::of(&parsed.tree()).unwrap();
     let slice = |range: TextRange| &text[range.start..range.end];
 
-    assert_eq!(census.functions.len(), 2);
-    assert_eq!(
-        census.functions[0].parameters,
-        BTreeSet::from(["a".to_owned(), "b".to_owned()])
-    );
-    assert_eq!(slice(census.functions[0].formals), "a, b = 2");
-    assert_eq!(
-        census.functions[1].parameters,
-        BTreeSet::from(["z".to_owned()])
-    );
-
     let branch = &census.ifs[0];
     assert_eq!(slice(node_range(&branch.condition)), "a");
     assert_eq!(slice(branch.then_branch), "1");

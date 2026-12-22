@@ -1,0 +1,29 @@
+[package]
+name = "oak_semantic"
+version = "0.1.0"
+description = "Per-file semantic index for R: scopes, symbols, bindings, and uses.\nAlso includes the Library cache.\n"
+authors = ["Posit Software, PBC"]
+edition = "2021"
+license = "MIT"
+rust-version = "1.95"
+
+[features]
+salsa = ["dep:salsa"]
+serde = ["dep:serde"]
+testing = []
+
+[dependencies]
+aether_syntax = { git = "https://github.com/posit-dev/air", package = "air_r_syntax", rev = "1fb34aa2eecc7ac187c2b661a9044c99e9551aaa" }
+anyhow = { version = "1.0.102" }
+biome_rowan = { git = "https://github.com/biomejs/biome", rev = "8c43bc0b620e0db4ec841ae20756acedcead9599" }
+biome_text_size = { git = "https://github.com/biomejs/biome", rev = "8c43bc0b620e0db4ec841ae20756acedcead9599" }
+itertools = { version = "0.15.0" }
+log = { version = "0.4.29" }
+oak_core = { git = "https://github.com/posit-dev/ark", rev = "f9c03a51e6eee989b4d28a29fc8a6172ed2b9cac" }
+oak_index_vec = { git = "https://github.com/posit-dev/ark", rev = "f9c03a51e6eee989b4d28a29fc8a6172ed2b9cac" }
+rustc-hash = { version = "2.1.2" }
+salsa = { version = "0.28.0", features = ["compact_str"], optional = true }
+serde = { version = "1.0.228", features = ["derive"], optional = true }
+smallvec = { version = "1.15.1" }
+stdext = { git = "https://github.com/posit-dev/ark", rev = "f9c03a51e6eee989b4d28a29fc8a6172ed2b9cac" }
+url = { version = "2.5.8" }

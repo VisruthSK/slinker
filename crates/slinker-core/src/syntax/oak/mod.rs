@@ -11,14 +11,14 @@ use air_r_syntax::{AnyRExpression, RCall, RRoot};
 use biome_rowan::{AstNode, AstSeparatedList};
 use oak_semantic::build_index;
 use oak_semantic::semantic_index::{
-    DefinitionKind, ScopeId, SemanticDiagnostic, SemanticIndex, UseId,
+    DefinitionKind, ScopeId, ScopeKind, SemanticDiagnostic, SemanticIndex, UseId,
 };
 use std::collections::{BTreeSet, HashMap};
 
 mod census;
 use census::{
-    Census, FunctionRegion, IfRegion, assignment_of, node_name, node_range, parameter_name,
-    statement_expressions, static_arg_of,
+    Census, IfRegion, assignment_of, node_name, node_range, parameter_name, statement_expressions,
+    static_arg_of,
 };
 mod context;
 mod declarations;
@@ -44,10 +44,7 @@ use namespace::{
     collect_active_bindings, collect_namespace_aliases, collect_namespace_info_reads,
     collect_namespace_uses, namespace_access_facts,
 };
-use proofs::{
-    assignment_may_be_skipped, for_binding_is_unproved, formal_default_use_is_bound, is_base_call,
-    recursive_closure_binding_is_initialized, superassignment_target_is_established,
-};
+use proofs::is_base_call;
 
 #[derive(Debug, Default, Clone, Copy)]
 pub struct OakParser;
@@ -354,12 +351,9 @@ fn translate_index(
     let declarations = profile::scoped(Probe::ParseDeclarations, || {
         collect_declarations(&source, &census, context, index, &scopes)
     });
-    let mut live_uses = collect_live_uses(root, index, context, &declarations)?;
+    let live_uses = collect_live_uses(index, context, &declarations);
 
-    let (function_regions, if_regions) = (&census.functions, &census.ifs);
-    profile::scoped(Probe::ParseRegions, || {
-        refine_callee_kinds(root, index, function_regions, &mut live_uses);
-    });
+    let if_regions = &census.ifs;
 
     let mut references = profile::scoped(Probe::ParseReferences, || {
         name_references(&source, context, root, index, &census, &live_uses)
@@ -416,8 +410,7 @@ fn translate_index(
     drop(guards_span);
 
     let effects_span = profile::span(Probe::ParseEffects);
-    let (mut effects, suppressed_reference_spans) =
-        collect_superassignments(source, root, index, context);
+    let (mut effects, suppressed_reference_spans) = collect_superassignments(source, root, index);
     suppress_superassignment_references(&mut effects, &mut references, &suppressed_reference_spans);
     apply_guard_regions_to_effects(&guard_regions, &mut effects);
     drop(effects_span);
@@ -493,11 +486,10 @@ fn exact<T>(mut values: Vec<T>) -> Vec<T> {
 }
 
 fn collect_live_uses(
-    root: &RRoot,
     index: &SemanticIndex,
     context: &OakParseContext,
     declarations: &Declarations,
-) -> Result<Vec<LiveUse>, String> {
+) -> Vec<LiveUse> {
     let mut live_uses = Vec::new();
 
     for scope in index.scope_ids() {
@@ -512,15 +504,9 @@ fn collect_live_uses(
                 continue;
             }
             let range = use_site.range();
-            if for_binding_is_unproved(root, index, context, scope, use_id) {
-                return Err(format!(
-                    "Oak cannot establish the for-loop binding of `{name}` across this evaluation context"
-                ));
-            }
             let start = text_offset(range.start());
             let end = text_offset(range.end());
-            let bound = index.use_is_bound(scope, use_id)
-                && !assignment_may_be_skipped(root, index, context, scope, use_id);
+            let bound = index.use_is_bound(scope, use_id);
             let has_reaching_definitions =
                 index.reaching_definitions(scope, use_id).next().is_some();
             let callee_kind = if bound {
@@ -542,7 +528,7 @@ fn collect_live_uses(
             });
         }
     }
-    Ok(live_uses)
+    live_uses
 }
 
 fn is_return_keyword(
@@ -555,27 +541,6 @@ fn is_return_keyword(
     name == "return"
         && context.resolves_to_base(name)
         && index.reaching_definitions(scope, use_id).next().is_none()
-}
-
-fn refine_callee_kinds(
-    root: &RRoot,
-    index: &SemanticIndex,
-    function_regions: &[FunctionRegion],
-    live_uses: &mut [LiveUse],
-) {
-    for live_use in live_uses.iter_mut() {
-        if live_use.callee_kind != CalleeKind::DefinitelyLexical
-            && (formal_default_use_is_bound(function_regions, live_use)
-                || recursive_closure_binding_is_initialized(
-                    root,
-                    index,
-                    function_regions,
-                    live_use,
-                ))
-        {
-            live_use.callee_kind = CalleeKind::DefinitelyLexical;
-        }
-    }
 }
 
 fn name_references(
@@ -863,7 +828,6 @@ fn collect_superassignments(
     source: SourceId,
     root: &RRoot,
     index: &SemanticIndex,
-    context: &OakParseContext,
 ) -> (Vec<SyntaxEffect>, Vec<(Atom, usize, usize)>) {
     let mut effects = Vec::new();
     let mut suppressed = Vec::new();
@@ -900,8 +864,9 @@ fn collect_superassignments(
                 }
                 None => (target_start, target_end, None),
             };
-            let target_enclosing_local =
-                superassignment_target_is_established(root, index, context, site, &target, range);
+            let target_enclosing_local = index.super_target(range).is_some_and(|target| {
+                target.is_bound && index.scope(target.scope).kind() == ScopeKind::Function
+            });
             effects.push(SyntaxEffect {
                 kind: SyntaxEffectKind::SuperAssignment,
                 target: Some(Atom::from(target)),
@@ -914,16 +879,6 @@ fn collect_superassignments(
         }
     }
     (effects, suppressed)
-}
-
-fn innermost_function_region(
-    regions: &[FunctionRegion],
-    position: usize,
-) -> Option<&FunctionRegion> {
-    regions
-        .iter()
-        .filter(|region| position >= region.body.start && position < region.body.end)
-        .min_by_key(|region| region.body.end.saturating_sub(region.body.start))
 }
 
 fn translate_diagnostics(source: SourceId, index: &SemanticIndex) -> Vec<SemanticIssue> {

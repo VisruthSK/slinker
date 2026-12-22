@@ -1,0 +1,36 @@
+Subject: [PATCH] Bind a function name before walking its body
+
+---
+ crates/oak_semantic/src/builder/walk.rs | 19 +++++++++++++++++++
+ 1 file changed, 19 insertions(+)
+
+diff --git a/crates/oak_semantic/src/builder/walk.rs b/crates/oak_semantic/src/builder/walk.rs
+index b23a50c6..3c5e7a26 100644
+--- a/crates/oak_semantic/src/builder/walk.rs
++++ b/crates/oak_semantic/src/builder/walk.rs
+@@ -415,6 +415,25 @@ impl<R: ImportsResolver> SemanticIndexBuilder<R> {
+         // might refer to the same symbol as the new binding, but refer
+         // to a different place (previous binding).
+         let value = if right { op.left() } else { op.right() };
++
++        // Evaluating a function literal reads nothing in this scope, and its
++        // body can only run once the assignment is done. Binding the name first
++        // lets a recursive body see it.
++        if let (false, Ok(AnyRExpression::RFunctionDefinition(function)), Ok(target)) =
++            (super_assign, &value, if right { op.right() } else { op.left() })
++        {
++            if let Some((name, range)) = assignment_name(&target) {
++                self.add_definition(
++                    &name,
++                    SymbolFlags::IS_BOUND,
++                    DefinitionKind::Assignment(AstPtr::new(op)),
++                    range,
++                );
++                self.walk_function(function);
++                return;
++            }
++        }
++
+         if let Ok(value) = value {
+             self.walk_expression(&value);
+         }

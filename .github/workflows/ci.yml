@@ -37,6 +37,12 @@ jobs:
 
       - run: cargo fmt --all --check
 
+      - name: Check that the Oak copy is Oak plus our patches
+        run: |
+          python3 vendor/oak/update.py
+          git add --all vendor/oak
+          git diff --cached --exit-code --stat
+
   clippy:
     name: Clippy
     runs-on: ubuntu-latest
