@@ -4,7 +4,6 @@ mod identity;
 mod image;
 mod index;
 pub(crate) mod inspection;
-mod intern;
 mod locator;
 mod names;
 mod resource;
@@ -28,7 +27,6 @@ pub use index::{
 };
 pub(crate) use locator::FrozenPackages;
 pub use locator::PackageLocator;
-pub(crate) use locator::fingerprint_image;
 pub use locator::{Fingerprint, tree_digest};
 pub use resource::{InvalidResourcePath, ResourcePath};
 pub use store::{

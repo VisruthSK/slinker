@@ -62,6 +62,9 @@ unnecessary_wraps = "warn"
 unnested_or_patterns = "warn"
 used_underscore_binding = "warn"
 
+[profile.test]
+opt-level = 2
+
 [profile.dist]
 inherits = "release"
 lto = true

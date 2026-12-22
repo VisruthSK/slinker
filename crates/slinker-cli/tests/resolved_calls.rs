@@ -1,6 +1,9 @@
 mod common;
 
-use common::{assert_success, discover_r_home, install_package, install_package_using, run_r};
+use common::{
+    assert_success, discover_r_home, install_package, install_package_using, install_packages,
+    install_packages_using, run_r, tree,
+};
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
@@ -49,8 +52,7 @@ fn blocked_observation(name: &str, code: &str, oracle: &str, dependency_code: &s
         code,
     );
     let r_home = discover_r_home();
-    install_package(&r_home, &dependency, &original);
-    install_package_using(&r_home, &source, &original, &original);
+    install_packages_using(&r_home, &[&dependency, &source], &original, &original);
     run_r(&r_home, &original, oracle);
     let output = work.path().join("output");
     let result = build(&source, &output, &original, &work.path().join("cache"), "1");
@@ -260,8 +262,7 @@ fn loop_bindings_follow_r_evaluation_order() {
             "run <- function() sequencedep::entry()\n",
         );
         let r_home = discover_r_home();
-        install_package(&r_home, &dependency, &original);
-        install_package_using(&r_home, &source, &original, &original);
+        install_packages_using(&r_home, &[&dependency, &source], &original, &original);
         let oracle = format!("stopifnot(identical(sequenceroot::run(), {expected}))");
         run_r(&r_home, &original, &oracle);
         let output = work.path().join("output");
@@ -305,8 +306,7 @@ fn for_variable_initialization_does_not_retain_a_namespace_fallback() {
         "run <- function() list(loopdep::entry(integer()), loopdep::entry(7L), loopdep::wrapped())\n",
     );
     let r_home = discover_r_home();
-    install_package(&r_home, &dependency, &original);
-    install_package_using(&r_home, &source, &original, &original);
+    install_packages_using(&r_home, &[&dependency, &source], &original, &original);
     let oracle = "stopifnot(identical(looproot::run(), list(NULL, 7L, c(3L, 6L))))";
     run_r(&r_home, &original, oracle);
     let output = work.path().join("output");
@@ -347,8 +347,7 @@ fn namespace_members_and_reflective_generics_keep_their_obligations() {
         "run <- function() { ns <- asNamespace('memberdep'); `ns alias` <- ns; a <- b <- asNamespace('memberdep'); g <- get('gen', envir=ns, inherits=FALSE); c(as.character(ns$hidden), as.character(getNamespace('memberdep')[['hidden']]), g(structure(1, class='a')), g(structure(1, class='b')), as.character(`ns alias`$alias_hidden), as.character(a$chain_hidden)) }\n",
     );
     let r_home = discover_r_home();
-    install_package(&r_home, &dependency, &original);
-    install_package_using(&r_home, &source, &original, &original);
+    install_packages_using(&r_home, &[&dependency, &source], &original, &original);
     let oracle = "stopifnot(identical(memberroot::run(), c('42','42','a','b','43','44')))";
     run_r(&r_home, &original, oracle);
     let output = work.path().join("output");
@@ -389,8 +388,7 @@ fn reflective_generic_callers_remain_open() {
         "run <- function() reflectdep::runner(structure(1, class='foo'))\n",
     );
     let r_home = discover_r_home();
-    install_package(&r_home, &dependency, &original);
-    install_package_using(&r_home, &source, &original, &original);
+    install_packages_using(&r_home, &[&dependency, &source], &original, &original);
     let oracle = "stopifnot(identical(reflectroot::run(), c('foo', 'bar')))";
     run_r(&r_home, &original, oracle);
     let output = work.path().join("output");
@@ -431,8 +429,7 @@ fn retained_primitive_callables_keep_group_methods() {
         "run <- function() primitivedep::run(structure(1, class='foo'))\n",
     );
     let r_home = discover_r_home();
-    install_package(&r_home, &dependency, &original);
-    install_package_using(&r_home, &source, &original, &original);
+    install_packages_using(&r_home, &[&dependency, &source], &original, &original);
     let oracle = "stopifnot(identical(primitiveroot::run(), 42L))";
     run_r(&r_home, &original, oracle);
     let output = work.path().join("output");
@@ -525,12 +522,12 @@ fn indirect_dispatch_preserves_methods_or_blocks_before_publication() {
             "run <- function() computedcaller::run(structure(1, class='foo'))\n",
         );
         let r_home = discover_r_home();
-        install_package(&r_home, &dependency, &original);
+        let mut originals = vec![dependency.as_path()];
         if imported_method {
-            install_package(&r_home, &methods, &original);
+            originals.push(&methods);
         }
-        install_package_using(&r_home, &caller, &original, &original);
-        install_package_using(&r_home, &source, &original, &original);
+        originals.extend([caller.as_path(), source.as_path()]);
+        install_packages_using(&r_home, &originals, &original, &original);
         run_r(
             &r_home,
             &original,
@@ -559,9 +556,10 @@ fn indirect_dispatch_preserves_methods_or_blocks_before_publication() {
             continue;
         }
         if external {
-            install_package(&r_home, &dependency, &generated);
+            install_packages(&r_home, &[&dependency, &output], &generated);
+        } else {
+            install_package(&r_home, &output, &generated);
         }
-        install_package(&r_home, &output, &generated);
         let oracle = "stopifnot(identical(computedroot::run(), 'expected'))";
         run_r(&r_home, &generated, oracle);
         let installed = std::env::join_paths([&generated, &original]).unwrap();
@@ -665,8 +663,7 @@ fn an_unexported_qualified_lookup_blocks_before_publication() {
         "run <- function() tryCatch(exportdep::hidden(), error=function(e) 42L)\n",
     );
     let r_home = discover_r_home();
-    install_package(&r_home, &dependency, &original);
-    install_package_using(&r_home, &source, &original, &original);
+    install_packages_using(&r_home, &[&dependency, &source], &original, &original);
     run_r(
         &r_home,
         &original,
@@ -701,8 +698,7 @@ fn external_requirements_include_depends_constraints() {
         "run <- function() requireddep::run()\n",
     );
     let r_home = discover_r_home();
-    install_package(&r_home, &dependency, &original);
-    install_package_using(&r_home, &source, &original, &original);
+    install_packages_using(&r_home, &[&dependency, &source], &original, &original);
     run_r(
         &r_home,
         &original,
@@ -750,8 +746,7 @@ fn namespace_replacement_does_not_erase_control_argument_evaluation() {
         "run <- function() { controldep::run(); tryCatch(asNamespace('controldep', base.OK=stop('evaluated control')), error=function(e) 42L) }\n",
     );
     let r_home = discover_r_home();
-    install_package(&r_home, &dependency, &original);
-    install_package_using(&r_home, &source, &original, &original);
+    install_packages_using(&r_home, &[&dependency, &source], &original, &original);
     run_r(
         &r_home,
         &original,
@@ -791,8 +786,7 @@ fn replacing_an_installed_stop_helper_preserves_namespace_fallthrough() {
         "probe <- function() exitdep::aaa_stop()\nrun <- function() { utils::assignInNamespace('aaa_stop', function() NULL, ns='exitdep'); exitdep::main(TRUE) }\n",
     );
     let r_home = discover_r_home();
-    install_package(&r_home, &dependency, &original);
-    install_package_using(&r_home, &source, &original, &original);
+    install_packages_using(&r_home, &[&dependency, &source], &original, &original);
     let oracle = "stopifnot(identical(exitroot::run(), 42L))";
     run_r(&r_home, &original, oracle);
     let output = work.path().join("output");
@@ -848,35 +842,33 @@ fn defaulted_resource_lookup_is_independent_of_helper_name_and_discovery_order()
         install_package_using(&r_home, &source, &original, &original);
         let oracle = "stopifnot(identical(resourceorderroot::run(), TRUE))";
         run_r(&r_home, &original, oracle);
+        let mut published = Vec::new();
         for threads in ["1", "2", "5"] {
             let case = work.path().join(format!("{helper}-{threads}"));
-            let generated = case.join("library");
-            fs::create_dir_all(&generated).unwrap();
+            fs::create_dir_all(&case).unwrap();
             let output = case.join("output");
             for _ in 0..2 {
-                let result = Command::new(env!("CARGO_BIN_EXE_slinker"))
-                    .arg("build")
-                    .arg(&source)
-                    .arg("--output")
-                    .arg(&output)
-                    .arg("--lib")
-                    .arg(&original)
-                    .args(["--threads", threads])
-                    .env("SLINKER_CACHE_DIR", case.join("cache"))
-                    .output()
-                    .unwrap();
+                let result = build(&source, &output, &original, &case.join("cache"), threads);
                 assert_success(&result, "defaulted resource build");
-                install_package(&r_home, &output, &generated);
-                run_r(&r_home, &generated, oracle);
+                published.push(tree(&output));
             }
-            let installed = std::env::join_paths([&generated, &original]).unwrap();
-            run_r(&r_home, &installed, oracle);
-            run_r(
-                &r_home,
-                &installed,
-                &format!("loadNamespace('resourceorderdep'); {oracle}"),
-            );
         }
+        assert!(
+            published.windows(2).all(|pair| pair[0] == pair[1]),
+            "{helper} output depends on the thread count or the cache"
+        );
+        let output = work.path().join(format!("{helper}-1")).join("output");
+        let generated = work.path().join(format!("{helper}-library"));
+        fs::create_dir(&generated).unwrap();
+        install_package(&r_home, &output, &generated);
+        run_r(&r_home, &generated, oracle);
+        let installed = std::env::join_paths([&generated, &original]).unwrap();
+        run_r(&r_home, &installed, oracle);
+        run_r(
+            &r_home,
+            &installed,
+            &format!("loadNamespace('resourceorderdep'); {oracle}"),
+        );
     }
 }
 
@@ -904,8 +896,7 @@ fn partial_matching_selects_the_same_s3_method_as_r() {
         "run <- function() matchingdep::run(structure(1, class='a'), structure(2, class='b'))\n",
     );
     let r_home = discover_r_home();
-    install_package(&r_home, &dependency, &original);
-    install_package_using(&r_home, &source, &original, &original);
+    install_packages_using(&r_home, &[&dependency, &source], &original, &original);
     let oracle = "stopifnot(identical(matchingroot::run(), 'b'))";
     run_r(&r_home, &original, oracle);
     let output = work.path().join("output");
@@ -956,8 +947,7 @@ fn namespace_replacement_preserves_invisible_success() {
         "run <- function() requireNamespace('visibilitydep', quietly=TRUE)\n",
     );
     let r_home = discover_r_home();
-    install_package(&r_home, &dependency, &original);
-    install_package_using(&r_home, &source, &original, &original);
+    install_packages_using(&r_home, &[&dependency, &source], &original, &original);
     let oracle =
         "stopifnot(identical(withVisible(visibilityroot::run()), list(value=TRUE, visible=FALSE)))";
     run_r(&r_home, &original, oracle);
@@ -999,8 +989,7 @@ fn namespace_replacement_does_not_erase_duplicate_argument_errors() {
         "run <- function() requireNamespace('argumentdep', quietly=TRUE, quietly=TRUE)\n",
     );
     let r_home = discover_r_home();
-    install_package(&r_home, &dependency, &original);
-    install_package_using(&r_home, &source, &original, &original);
+    install_packages_using(&r_home, &[&dependency, &source], &original, &original);
     run_r(
         &r_home,
         &original,
@@ -1040,8 +1029,7 @@ fn dispatched_and_does_not_prune_a_true_branch() {
         "Ops.flag <- function(...) TRUE\nrun <- function() { flag <- structure(FALSE, class='flag'); if (flag & requireNamespace('slinkerabsentguardfixture', quietly=TRUE)) guarddep::hidden() else 1L }\n",
     );
     let r_home = discover_r_home();
-    install_package(&r_home, &dependency, &original);
-    install_package_using(&r_home, &source, &original, &original);
+    install_packages_using(&r_home, &[&dependency, &source], &original, &original);
     let oracle = "stopifnot(identical(guardroot::run(), 42L))";
     run_r(&r_home, &original, oracle);
     let output = work.path().join("output");
@@ -1279,9 +1267,7 @@ fn effective_import_initialization_preserves_namespace_dependencies() {
         "run <- function() peek_second()\n",
     );
     let r_home = discover_r_home();
-    install_package(&r_home, &first, &original);
-    install_package_using(&r_home, &second, &original, &original);
-    install_package_using(&r_home, &source, &original, &original);
+    install_packages_using(&r_home, &[&first, &second, &source], &original, &original);
     let oracle = "stopifnot(identical(localimportroot::run(), 'zzzaaa'))";
     run_r(&r_home, &original, oracle);
     let output = work.path().join("output");
@@ -1324,8 +1310,7 @@ fn a_linked_namespace_is_loaded_when_its_own_code_runs() {
         "run <- function() selfloadeddep::run()\n",
     );
     let r_home = discover_r_home();
-    install_package(&r_home, &dependency, &original);
-    install_package_using(&r_home, &source, &original, &original);
+    install_packages_using(&r_home, &[&dependency, &source], &original, &original);
     let oracle = "stopifnot(identical(selfloadedroot::run(), 42L))";
     run_r(&r_home, &original, oracle);
     let output = work.path().join("output");
@@ -1366,8 +1351,7 @@ fn an_unestablished_linked_loaded_observation_blocks() {
         "run <- function() { observeddep::run(); isNamespaceLoaded('observeddep') }\n",
     );
     let r_home = discover_r_home();
-    install_package(&r_home, &dependency, &original);
-    install_package_using(&r_home, &source, &original, &original);
+    install_packages_using(&r_home, &[&dependency, &source], &original, &original);
     run_r(
         &r_home,
         &original,
