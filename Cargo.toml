@@ -8,6 +8,7 @@ edition = "2024"
 rust-version = "1.94"
 license = "MIT OR Apache-2.0"
 publish = false
+repository = "https://github.com/VisruthSK/slinker"
 
 [workspace.dependencies]
 slinker-core = { path = "crates/slinker-core" }
@@ -16,7 +17,7 @@ slinker-r-worker = { path = "crates/slinker-r-worker" }
 sha2 = "0.11"
 serde = { version = "1.0", features = ["derive", "rc"] }
 serde_json = "1.0"
-rusqlite = { version = "0.43.0", default-features = false, features = ["bundled", "cache"] }
+rusqlite = { version = "0.44.0", default-features = false, features = ["bundled", "cache"] }
 dunce = "1.0"
 tempfile = "3.23"
 thiserror = "2.0"
@@ -62,3 +63,9 @@ used_underscore_binding = "warn"
 
 [profile.test]
 opt-level = 2
+
+[profile.dist]
+inherits = "release"
+lto = true
+codegen-units = 1
+strip = true

@@ -812,3 +812,72 @@ fn absent_resources_stay_absent_in_source_and_payload_closures() {
     install_package(&r, &output, &generated);
     run_r(&r, &generated, behavior);
 }
+
+#[test]
+fn generated_packages_carry_the_licenses_of_linked_packages_only() {
+    let r = discover_r_home();
+    let temp = tempfile::tempdir().unwrap();
+    let library = temp.path().join("library");
+    fs::create_dir(&library).unwrap();
+    for name in ["linkeddep", "externaldep"] {
+        let source = temp.path().join(name);
+        package(&source, name, "", "run <- function() 1L");
+        let description = fs::read_to_string(source.join("DESCRIPTION")).unwrap();
+        fs::write(
+            source.join("DESCRIPTION"),
+            description.replace("License: MIT", "License: MIT + file LICENSE"),
+        )
+        .unwrap();
+        fs::write(
+            source.join("LICENSE"),
+            format!("YEAR: 2020\nCOPYRIGHT HOLDER: {name} authors\n"),
+        )
+        .unwrap();
+        fs::create_dir(source.join("inst")).unwrap();
+        fs::write(source.join("inst/COPYRIGHTS"), "bundled notice\n").unwrap();
+        fs::write(source.join("inst/unrelated.txt"), "unrelated\n").unwrap();
+        install_package(&r, &source, &library);
+    }
+    let root = temp.path().join("licenseroot");
+    package(
+        &root,
+        "licenseroot",
+        "Imports: linkeddep, externaldep\n",
+        "run <- function() linkeddep::run() + externaldep::run()",
+    );
+    let output = temp.path().join("generated");
+    assert_success(
+        &slinker(&[
+            "build".as_ref(),
+            root.as_os_str(),
+            "--lib".as_ref(),
+            library.as_os_str(),
+            "--external".as_ref(),
+            "externaldep".as_ref(),
+            "--output".as_ref(),
+            output.as_os_str(),
+        ]),
+        "build license fixture",
+    );
+    install_package(&r, &output, &library);
+    run_r(
+        &r,
+        &library,
+        r#"
+        root <- system.file("slinker", package = "licenseroot")
+        dep <- file.path(root, "licenses", "linkeddep")
+        stopifnot(
+          identical(licenseroot::run(), 2L),
+          identical(list.files(file.path(root, "licenses")), "linkeddep"),
+          setequal(list.files(dep), c("COPYRIGHTS", "DESCRIPTION", "LICENSE")),
+          identical(
+            readLines(file.path(dep, "LICENSE")),
+            readLines(system.file("LICENSE", package = "linkeddep"))
+          ),
+          identical(readLines(file.path(dep, "COPYRIGHTS")), "bundled notice"),
+          "linkeddep 1.0.0" %in% readLines(file.path(root, "LICENSE.note")),
+          "License: MIT + file LICENSE" %in% readLines(file.path(root, "LICENSE.note"))
+        )
+        "#,
+    );
+}

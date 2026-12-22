@@ -25,11 +25,23 @@ When working from the plan, read only:
 
 The plan may deliberately replace an existing invariant. In that case, implement the plan's acceptance criteria and remove the superseded mechanism.
 
-Breaking changes are allowed. When replacing an API, representation, flag, format, or mechanism, remove the obsolete one in the same change unless coexistence is explicitly required.
+Always make breaking changes and remove all cruft. There is no backward compatibility until the author lifts this rule. When replacing an API, representation, flag, format, or mechanism, remove the obsolete one in the same change.
 
 Until the first release, all schemas, protocols, and fingerprint formats stay at v1. Changes are breaking; do not bump versions or add compatibility layers.
 
 Delete completed plan items rather than turning the plan into a status log.
+
+## Design decisions
+
+Talk to the author before any real design work: new or changed semantics, language features, architecture, module boundaries, public interfaces, protocols and file formats, or a plan that does not work as written. Bring the problem, the options and a recommendation, and wait for the decision. Do not settle a design question by implementing one answer.
+
+Never merge a pull request with an open design decision. The author settles each one first, and the pull request and the docs record the answer. List any that remain in the description and keep the pull request a draft.
+
+## Prose
+
+The author writes every word of prose on the website and in the user documentation. Agents build the site, its components and any reference generator, and never write or edit that prose.
+
+Before 1.0.0, agents may update the docs as needed.
 
 ## Priorities
 

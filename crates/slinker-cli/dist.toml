@@ -1,0 +1,5 @@
+[package]
+name = "slinker"
+
+[dist]
+dist = true

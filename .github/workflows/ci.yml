@@ -122,7 +122,7 @@ jobs:
 
       - uses: r-lib/actions/setup-r-dependencies@v2
         with:
-          packages: any::rlang, any::testthat
+          packages: any::rlang, any::testthat, any::rebus.numbers, any::rslurm, any::represtools, any::qrcode, any::pkgcond, any::doubt, any::config, any::here, any::voucher
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -131,16 +131,14 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
           key: r-${{ matrix.r }}
 
-      - uses: actions/cache@v6
-        with:
-          path: target/tmp/cran
-          key: cran-${{ runner.os }}-r-${{ matrix.r }}-${{ hashFiles('crates/slinker-cli/tests/cran_packages.rs', 'crates/slinker-cli/tests/common/mod.rs') }}
-
       - uses: taiki-e/install-action@v2
         with:
           tool: nextest
 
-      - run: cargo nextest run --locked --workspace --tests --all-features --no-fail-fast
+      - run: cargo nextest run --locked --workspace --tests --all-features --no-fail-fast --test-threads 8
+        env:
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
 
   release:
     name: Release build

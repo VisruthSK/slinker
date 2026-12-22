@@ -14,6 +14,10 @@ Each Linked namespace is built under the private key `<Root>:<Linked>`, which is
 
 The namespace spec keeps the original name and version, so `getNamespaceName`, `environmentName`, `.packageName`, and function printing report the original package. Linked namespaces keep their full original export table; a binding that tree-shaking removed becomes an active binding that stops with "`pkg::name` was removed by slinker because the build never reached it", so `exists()` and export reflection answer as the original does. Payload closures are serialized with their Linked namespace references under the private keys, so they unserialize into the private namespaces.
 
+## Licenses
+
+Every Linked package's installed `DESCRIPTION` and top-level license, copyright, notice, and author files are copied to `inst/slinker/licenses/<package>`, and `inst/slinker/LICENSE.note` lists each package with its version and `License` field. The Root's own `License` field is unchanged; slinker does not judge whether the licenses are compatible.
+
 ## Payload bundles
 
 Retained bindings that are not relocatable source are carried as one payload bundle per Root or Linked namespace: one R `serialize()` of those bindings, restored into the namespace by one `unserialize()`. Within a bundle R preserves sharing, cycles, private environments with their parents, closure enclosures, and attributes. Installed packages already hold separate copies of any environment they captured from each other, so identity never has to cross a bundle; the build blocks if the target R reaches one environment or other reference object from two bundles, since separate bundles would split it.
