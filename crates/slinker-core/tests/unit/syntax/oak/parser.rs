@@ -849,6 +849,47 @@ fn an_escaped_name_binds_the_name_it_denotes() {
 }
 
 #[test]
+fn syntax_calls_follow_the_binding_of_their_function() {
+    use CalleeKind::{ConditionalFallthrough, DefinitelyExternal, DefinitelyLexical};
+    for (body, callee, expected) in [
+        ("quote(x + 1)", "+", None),
+        ("substitute(x + 1)", "+", None),
+        ("bquote(x + .(x + 1))", "+", Some(DefinitelyExternal)),
+        (
+            "`+` <- function(a, b) 0; x + 1",
+            "+",
+            Some(DefinitelyLexical),
+        ),
+        (
+            "if (flag) `+` <- function(a, b) 0; x + 1",
+            "+",
+            Some(ConditionalFallthrough),
+        ),
+        (
+            "x + 1; `+` <- function(a, b) 0",
+            "+",
+            Some(DefinitelyExternal),
+        ),
+        (
+            "`[<-` <- function(x, i, value) x; x[1] <- 2",
+            "[<-",
+            Some(DefinitelyLexical),
+        ),
+        ("names(x)[1] <- 'b'", "names<-", Some(DefinitelyExternal)),
+        ("~x", "~", Some(DefinitelyExternal)),
+    ] {
+        let parsed = parse_source(&format!("f <- function(flag, x) {{ {body} }}"));
+        let kinds = parsed.expressions[0]
+            .calls
+            .iter()
+            .filter(|call| call.callee == callee)
+            .map(|call| call.callee_kind)
+            .collect::<Vec<_>>();
+        assert_eq!(kinds, expected.into_iter().collect::<Vec<_>>(), "{body}");
+    }
+}
+
+#[test]
 fn helper_formal_does_not_discharge_fallthrough() {
     let context = OakParseContext::default();
     let parsed = OakParser

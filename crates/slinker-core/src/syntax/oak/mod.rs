@@ -11,9 +11,10 @@ use air_r_syntax::{AnyRExpression, RCall, RRoot};
 use biome_rowan::{AstNode, AstSeparatedList};
 use oak_semantic::build_index;
 use oak_semantic::semantic_index::{
-    DefinitionKind, ScopeId, ScopeKind, SemanticDiagnostic, SemanticIndex, UseId,
+    DefinitionKind, ScopeId, ScopeKind, SemanticDiagnostic, SemanticIndex, SyntaxCall,
+    SyntaxCallKind, UseId,
 };
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 mod census;
 use census::{
@@ -369,8 +370,7 @@ fn translate_index(
         census: &census,
     };
     let mut package_refs = namespace_access_facts(translation, &live_uses, &mut live_calls)?;
-    binary_operator_facts(translation, context, &mut references, &mut live_calls);
-    dispatching_syntax_facts(translation, context, &mut references, &mut live_calls);
+    syntax_call_facts(translation, context, &mut references, &mut live_calls);
 
     deduplicate_calls(&mut live_calls);
     drop(calls_span);
@@ -431,30 +431,9 @@ fn translate_index(
     let calls: Vec<CallSite> = live_calls;
     let mut issues = translate_diagnostics(source, index);
     issues.extend(declarations.issues);
-    for expression in &census.expressions {
-        let name = match &expression {
-            AnyRExpression::RIfStatement(_) => "if",
-            AnyRExpression::RCall(call) if identifier_callee(call).as_deref() == Some("return") => {
-                "return"
-            }
-            AnyRExpression::RForStatement(_) => "for",
-            AnyRExpression::RWhileStatement(_) => "while",
-            AnyRExpression::RRepeatStatement(_) => "repeat",
-            AnyRExpression::RBracedStatements(_) => "{",
-            AnyRExpression::RParenthesizedExpression(_) => "(",
-            _ => continue,
-        };
-        let (scope, _) = index.scope_at(expression.syntax().text_trimmed_range().start());
-        if !context.resolves_to_base(name) || index.resolve(name, scope).is_some() {
-            issues.push(SemanticIssue {
-                kind: SemanticIssueKind::UnsupportedControl,
-                message: format!(
-                    "shadowed `{name}` control form has no established callee/evaluation contract"
-                ),
-                span: Some(ast_span(&source, expression)),
-            });
-        }
-    }
+    issues.extend(shadowed_control_forms(
+        &source, context, root, index, &census, &live_uses,
+    ));
 
     let used_parameters = used_parameters(index);
     let pinned_defaults = pinned_defaults(root, index, &calls, &effects);
@@ -491,11 +470,18 @@ fn collect_live_uses(
     declarations: &Declarations,
 ) -> Vec<LiveUse> {
     let mut live_uses = Vec::new();
+    let syntax_uses = index
+        .syntax_calls()
+        .iter()
+        .map(|call| (call.scope, call.use_id))
+        .collect::<HashSet<_>>();
 
     for scope in index.scope_ids() {
         let phase = phase_for_scope(index, scope);
         for (use_id, use_site) in index.uses(scope).iter() {
-            if declarations.is_inert(text_offset(use_site.range().start())) {
+            if syntax_uses.contains(&(scope, use_id))
+                || declarations.is_inert(text_offset(use_site.range().start()))
+            {
                 continue;
             }
             let symbol = index.symbols(scope).symbol(use_site.symbol());
@@ -506,29 +492,28 @@ fn collect_live_uses(
             let range = use_site.range();
             let start = text_offset(range.start());
             let end = text_offset(range.end());
-            let bound = index.use_is_bound(scope, use_id);
-            let has_reaching_definitions =
-                index.reaching_definitions(scope, use_id).next().is_some();
-            let callee_kind = if bound {
-                CalleeKind::DefinitelyLexical
-            } else if has_reaching_definitions {
-                CalleeKind::ConditionalFallthrough
-            } else {
-                CalleeKind::DefinitelyExternal
-            };
-
             live_uses.push(LiveUse {
                 name,
                 start,
                 end,
                 scope,
                 use_id,
-                callee_kind,
+                callee_kind: callee_kind(index, scope, use_id),
                 phase,
             });
         }
     }
     live_uses
+}
+
+fn callee_kind(index: &SemanticIndex, scope: ScopeId, use_id: UseId) -> CalleeKind {
+    if index.use_is_bound(scope, use_id) {
+        CalleeKind::DefinitelyLexical
+    } else if index.reaching_definitions(scope, use_id).next().is_some() {
+        CalleeKind::ConditionalFallthrough
+    } else {
+        CalleeKind::DefinitelyExternal
+    }
 }
 
 fn is_return_keyword(
@@ -628,7 +613,7 @@ struct Translation<'a> {
     census: &'a Census,
 }
 
-fn binary_operator_facts(
+fn syntax_call_facts(
     translation: Translation<'_>,
     context: &OakParseContext,
     references: &mut Vec<NameRef>,
@@ -636,77 +621,113 @@ fn binary_operator_facts(
 ) {
     let Translation {
         source,
-        census,
+        root,
         index,
         scopes,
         declarations,
         ..
     } = translation;
-    for expression in &census.expressions {
-        let AnyRExpression::RBinaryExpression(binary) = expression else {
-            continue;
-        };
-        let Ok(operator_token) = binary.operator() else {
-            continue;
-        };
-        let operator = operator_token.text_trimmed().to_owned();
-        if matches!(operator.as_str(), "<-" | "=" | "<<-" | "->" | "->>") {
+    for call in index.syntax_calls() {
+        if call.kind == SyntaxCallKind::Control {
             continue;
         }
-        let (Ok(left), Ok(right)) = (binary.left(), binary.right()) else {
-            continue;
-        };
-        let span = ast_span(source, binary);
+        let node = call.node.to_node(root.syntax());
+        let span = ast_span(source, &node);
         if declarations.is_inert(span.start) {
             continue;
         }
-        let (scope, _) = index.scope_at(binary.range().start());
-        let callee_start = text_offset(operator_token.text_trimmed_range().start());
-        let callee_kind = if index.resolve(&operator, scope).is_some() {
-            CalleeKind::ConditionalFallthrough
-        } else {
-            CalleeKind::DefinitelyExternal
+        let (callee, callee_range) = syntax_callee(index, call);
+        let callee_kind = callee_kind(index, call.scope, call.use_id);
+        let phase = phase_for_scope(index, call.scope);
+        let reference = match callee_kind {
+            CalleeKind::DefinitelyLexical => None,
+            CalleeKind::ConditionalFallthrough => Some(NameRefKind::ConditionalFallthrough),
+            CalleeKind::DefinitelyExternal => (callee.starts_with('%')
+                || !context.resolves_to_base(callee))
+            .then_some(NameRefKind::External),
         };
-        if operator.starts_with('%')
-            || !context.resolves_to_base(&operator)
-            || callee_kind != CalleeKind::DefinitelyExternal
-        {
-            let range = operator_token.text_trimmed_range();
+        if let Some(kind) = reference {
             references.push(NameRef {
-                name: BindingName::from(operator.as_str()),
-                kind: if callee_kind == CalleeKind::DefinitelyExternal {
-                    NameRefKind::External
-                } else {
-                    NameRefKind::ConditionalFallthrough
-                },
-                phase: phase_for_scope(index, scope),
+                name: BindingName::from(callee),
+                kind,
+                phase,
                 guards: Vec::new(),
-                span: Span::new(*source, callee_start, text_offset(range.end())),
+                span: Span::new(*source, callee_range.start, callee_range.end),
             });
         }
-        let (argument_scope, lexical_scope) = scopes.at(index, span.start);
+        let arguments = match &node {
+            AnyRExpression::RBinaryExpression(binary) => {
+                let (Ok(left), Ok(right)) = (binary.left(), binary.right()) else {
+                    continue;
+                };
+                [left, right]
+                    .map(|operand| {
+                        let value = static_arg_of(&operand);
+                        CallArgument {
+                            binding: scopes.argument_binding(index, call.scope, value.as_ref()),
+                            value,
+                            name: None,
+                            span: Some(ast_span(source, &operand)),
+                            is_local_closure: false,
+                        }
+                    })
+                    .into()
+            }
+            _ => Box::default(),
+        };
         live_calls.push(CallSite {
-            callee: Atom::from(operator.as_str()),
+            callee: Atom::from(callee),
             callee_kind,
             qualification: None,
-            arguments: [left, right]
-                .map(|expression| {
-                    let value = static_arg_of(&expression);
-                    CallArgument {
-                        binding: scopes.argument_binding(index, argument_scope, value.as_ref()),
-                        value,
-                        name: None,
-                        span: Some(ast_span(source, &expression)),
-                        is_local_closure: false,
-                    }
-                })
-                .into(),
-            scope: lexical_scope,
-            phase: phase_for_scope(index, scope),
+            arguments,
+            scope: scopes.ids[&call.scope],
+            phase,
             guards: Vec::new(),
             span,
         });
     }
+}
+
+fn syntax_callee<'a>(index: &'a SemanticIndex, call: &SyntaxCall) -> (&'a str, TextRange) {
+    let use_site = &index.uses(call.scope)[call.use_id];
+    let range = use_site.range();
+    (
+        index.symbols(call.scope).symbol(use_site.symbol()).name(),
+        TextRange::new(text_offset(range.start()), text_offset(range.end())),
+    )
+}
+
+fn shadowed_control_forms(
+    source: &SourceId,
+    context: &OakParseContext,
+    root: &RRoot,
+    index: &SemanticIndex,
+    census: &Census,
+    live_uses: &[LiveUse],
+) -> Vec<SemanticIssue> {
+    let issue = |name: &str, span| SemanticIssue {
+        kind: SemanticIssueKind::UnsupportedControl,
+        message: format!(
+            "shadowed `{name}` control form has no established callee/evaluation contract"
+        ),
+        span: Some(span),
+    };
+    let forms = index
+        .syntax_calls()
+        .iter()
+        .filter(|call| call.kind == SyntaxCallKind::Control)
+        .filter_map(|call| {
+            let (name, _) = syntax_callee(index, call);
+            let is_base = context.resolves_to_base(name)
+                && callee_kind(index, call.scope, call.use_id) == CalleeKind::DefinitelyExternal;
+            (!is_base).then(|| issue(name, ast_span(source, &call.node.to_node(root.syntax()))))
+        });
+    let returns = live_uses
+        .iter()
+        .filter(|live_use| live_use.name == "return")
+        .filter_map(|live_use| census.call_of(live_use.start, live_use.end))
+        .map(|call| issue("return", ast_span(source, call)));
+    forms.chain(returns).collect()
 }
 
 fn suppress_superassignment_references(
@@ -1061,121 +1082,6 @@ fn definition_is_closure(
         && assignment_of(root, definition.kind()).is_some_and(|assignment| {
             matches!(assignment.value, AnyRExpression::RFunctionDefinition(_))
         })
-}
-
-fn dispatching_syntax_facts(
-    translation: Translation<'_>,
-    context: &OakParseContext,
-    references: &mut Vec<NameRef>,
-    live_calls: &mut Vec<CallSite>,
-) {
-    let Translation {
-        source,
-        census,
-        index,
-        scopes,
-        declarations,
-        ..
-    } = translation;
-    let mut record = |callee: String, node: &AnyRExpression| {
-        let span = ast_span(source, node);
-        if declarations.is_inert(span.start) {
-            return;
-        }
-        let (scope, _) = index.scope_at(node.syntax().text_trimmed_range().start());
-        let (_, lexical_scope) = scopes.at(index, span.start);
-        let callee_kind = if index.resolve(&callee, scope).is_some() {
-            CalleeKind::ConditionalFallthrough
-        } else {
-            CalleeKind::DefinitelyExternal
-        };
-        if !context.resolves_to_base(&callee) || callee_kind != CalleeKind::DefinitelyExternal {
-            references.push(NameRef {
-                name: BindingName::from(callee.as_str()),
-                kind: if callee_kind == CalleeKind::DefinitelyExternal {
-                    NameRefKind::External
-                } else {
-                    NameRefKind::ConditionalFallthrough
-                },
-                phase: phase_for_scope(index, scope),
-                guards: Vec::new(),
-                span: span.clone(),
-            });
-        }
-        live_calls.push(CallSite {
-            callee: Atom::from(callee),
-            callee_kind,
-            qualification: None,
-            arguments: Box::default(),
-            scope: lexical_scope,
-            phase: phase_for_scope(index, scope),
-            guards: Vec::new(),
-            span,
-        });
-    };
-    for expression in &census.expressions {
-        match &expression {
-            AnyRExpression::RUnaryExpression(unary) => {
-                if let Ok(operator) = unary.operator()
-                    && matches!(operator.text_trimmed(), "-" | "+" | "!")
-                {
-                    record(operator.text_trimmed().to_owned(), expression);
-                }
-            }
-            AnyRExpression::RSubset(_) => record("[".into(), expression),
-            AnyRExpression::RSubset2(_) => record("[[".into(), expression),
-            AnyRExpression::RExtractExpression(extract) => {
-                if let Ok(operator) = extract.operator() {
-                    record(operator.text_trimmed().to_owned(), expression);
-                }
-            }
-            AnyRExpression::RBinaryExpression(binary) => {
-                let Ok(operator) = binary.operator() else {
-                    continue;
-                };
-                let target = match operator.text_trimmed() {
-                    "<-" | "=" | "<<-" => binary.left().ok(),
-                    "->" | "->>" => binary.right().ok(),
-                    _ => continue,
-                };
-                let mut target = target;
-                while let Some(current) = target.take() {
-                    match &current {
-                        AnyRExpression::RSubset(subset) => {
-                            record("[<-".into(), &current);
-                            target = subset.function().ok();
-                        }
-                        AnyRExpression::RSubset2(subset) => {
-                            record("[[<-".into(), &current);
-                            target = subset.function().ok();
-                        }
-                        AnyRExpression::RExtractExpression(extract) => {
-                            let Ok(operator) = extract.operator() else {
-                                break;
-                            };
-                            record(format!("{}<-", operator.text_trimmed()), &current);
-                            target = extract.left().ok();
-                        }
-                        AnyRExpression::RCall(call) => {
-                            let Some(callee) = identifier_callee(call) else {
-                                break;
-                            };
-                            record(format!("{}<-", callee.as_str()), &current);
-                            target = call
-                                .arguments()
-                                .ok()
-                                .and_then(|arguments| {
-                                    arguments.items().iter().find_map(std::result::Result::ok)
-                                })
-                                .and_then(|argument| argument.value());
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
 }
 
 fn superassignment_parts(

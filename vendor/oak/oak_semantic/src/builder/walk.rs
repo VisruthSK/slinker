@@ -76,6 +76,9 @@ impl<R: ImportsResolver> SemanticIndexBuilder<R> {
     }
 
     fn walk_expression(&mut self, expr: &AnyRExpression) {
+        if !matches!(expr, AnyRExpression::RBinaryExpression(bin) if is_assignment(bin)) {
+            self.record_syntax_call(expr);
+        }
         match expr {
             AnyRExpression::RIdentifier(ident) => {
                 let name = ident.name_text();
@@ -463,6 +466,7 @@ impl<R: ImportsResolver> SemanticIndexBuilder<R> {
         if let Ok(value) = value {
             self.walk_expression(&value);
         }
+        self.record_replacement_calls(op);
 
         let target = if right { op.right() } else { op.left() };
         let Ok(target) = target else { return };
@@ -1124,7 +1128,7 @@ impl<R: ImportsResolver> SemanticIndexBuilder<R> {
         true
     }
 
-    fn add_use(&mut self, name: &str, range: TextRange) {
+    pub(super) fn add_use(&mut self, name: &str, range: TextRange) {
         let symbol_id =
             self.walk.symbol_tables[self.current_scope].intern(name, SymbolFlags::IS_USED);
         let use_id = self.walk.uses[self.current_scope].push(Use {
