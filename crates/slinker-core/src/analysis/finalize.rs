@@ -298,7 +298,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
         let mut contracts = Vec::new();
         let mut declared = self.declared_external_requirements(ordered)?;
         for (package, role) in ordered {
-            let identity = self.packages.identity(*package).clone();
+            let identity = self.packages.identity(*package);
             match role {
                 LinkedPackageRole::Root => {}
                 LinkedPackageRole::Linked => builder.add_linked_package(*package, identity),
@@ -364,7 +364,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                         .map(|((_, name), access)| (name.clone(), *access))
                         .collect::<Vec<_>>();
                     let namespace = builder.finish_external_namespace(package, bindings);
-                    namespaces.ids.insert(package_name.clone(), namespace);
+                    namespaces.ids.insert(package_name, namespace);
                     continue;
                 }
             };
@@ -482,7 +482,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     });
                 }
             }
-            namespaces.ids.insert(package_name.clone(), namespace);
+            namespaces.ids.insert(package_name, namespace);
         }
         Ok(namespaces)
     }
@@ -520,7 +520,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 Ok(resolved) => resolved,
                 Err(unknown) => {
                     issues.push(FinalizationIssue::UnknownImportAll {
-                        package: package_name.clone(),
+                        package: package_name,
                         import: unknown.clone(),
                     });
                     continue;
@@ -1230,7 +1230,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
             .collect::<Vec<_>>();
         drop(graph);
         for (creator, evidence) in creatable {
-            let package = self.packages.name(creator.package).clone();
+            let package = self.packages.name(creator.package);
             let primary = Diagnostic {
                 package: package.clone(),
                 binding: Some(creator.binding.clone()),
