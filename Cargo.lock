@@ -29,7 +29,7 @@ dependencies = [
 [[package]]
 name = "air_r_factory"
 version = "0.0.0"
-source = "git+https://github.com/posit-dev/air?rev=d2659d5b158374bf486b594625ca50abbd0ac879#d2659d5b158374bf486b594625ca50abbd0ac879"
+source = "git+https://github.com/posit-dev/air?rev=1fb34aa2eecc7ac187c2b661a9044c99e9551aaa#1fb34aa2eecc7ac187c2b661a9044c99e9551aaa"
 dependencies = [
  "air_r_syntax",
  "biome_rowan",
@@ -38,23 +38,19 @@ dependencies = [
 [[package]]
 name = "air_r_parser"
 version = "0.0.0"
-source = "git+https://github.com/posit-dev/air?rev=d2659d5b158374bf486b594625ca50abbd0ac879#d2659d5b158374bf486b594625ca50abbd0ac879"
+source = "git+https://github.com/posit-dev/air?rev=1fb34aa2eecc7ac187c2b661a9044c99e9551aaa#1fb34aa2eecc7ac187c2b661a9044c99e9551aaa"
 dependencies = [
  "air_r_factory",
  "air_r_syntax",
  "biome_parser",
  "biome_rowan",
- "biome_unicode_table",
- "serde",
- "tracing",
- "tree-sitter",
- "tree-sitter-r",
+ "unicode-ident",
 ]
 
 [[package]]
 name = "air_r_syntax"
 version = "0.0.0"
-source = "git+https://github.com/posit-dev/air?rev=d2659d5b158374bf486b594625ca50abbd0ac879#d2659d5b158374bf486b594625ca50abbd0ac879"
+source = "git+https://github.com/posit-dev/air?rev=1fb34aa2eecc7ac187c2b661a9044c99e9551aaa#1fb34aa2eecc7ac187c2b661a9044c99e9551aaa"
 dependencies = [
  "biome_rowan",
  "serde",
@@ -154,8 +150,8 @@ dependencies = [
 
 [[package]]
 name = "biome_console"
-version = "0.5.7"
-source = "git+https://github.com/lionel-/biome?rev=a1296ea6ba363d8b8d8f02181b2a4ce9315c5ef9#a1296ea6ba363d8b8d8f02181b2a4ce9315c5ef9"
+version = "0.7.0"
+source = "git+https://github.com/biomejs/biome?rev=8c43bc0b620e0db4ec841ae20756acedcead9599#8c43bc0b620e0db4ec841ae20756acedcead9599"
 dependencies = [
  "biome_markup",
  "biome_text_size",
@@ -167,8 +163,8 @@ dependencies = [
 
 [[package]]
 name = "biome_diagnostics"
-version = "0.5.7"
-source = "git+https://github.com/lionel-/biome?rev=a1296ea6ba363d8b8d8f02181b2a4ce9315c5ef9#a1296ea6ba363d8b8d8f02181b2a4ce9315c5ef9"
+version = "0.7.0"
+source = "git+https://github.com/biomejs/biome?rev=8c43bc0b620e0db4ec841ae20756acedcead9599#8c43bc0b620e0db4ec841ae20756acedcead9599"
 dependencies = [
  "backtrace",
  "biome_console",
@@ -187,8 +183,8 @@ dependencies = [
 
 [[package]]
 name = "biome_diagnostics_categories"
-version = "0.5.7"
-source = "git+https://github.com/lionel-/biome?rev=a1296ea6ba363d8b8d8f02181b2a4ce9315c5ef9#a1296ea6ba363d8b8d8f02181b2a4ce9315c5ef9"
+version = "0.7.0"
+source = "git+https://github.com/biomejs/biome?rev=8c43bc0b620e0db4ec841ae20756acedcead9599#8c43bc0b620e0db4ec841ae20756acedcead9599"
 dependencies = [
  "quote",
  "serde",
@@ -196,10 +192,10 @@ dependencies = [
 
 [[package]]
 name = "biome_diagnostics_macros"
-version = "0.5.7"
-source = "git+https://github.com/lionel-/biome?rev=a1296ea6ba363d8b8d8f02181b2a4ce9315c5ef9#a1296ea6ba363d8b8d8f02181b2a4ce9315c5ef9"
+version = "0.7.0"
+source = "git+https://github.com/biomejs/biome?rev=8c43bc0b620e0db4ec841ae20756acedcead9599#8c43bc0b620e0db4ec841ae20756acedcead9599"
 dependencies = [
- "proc-macro-error2",
+ "proc-macro-error3",
  "proc-macro2",
  "quote",
  "syn 1.0.109",
@@ -207,18 +203,18 @@ dependencies = [
 
 [[package]]
 name = "biome_markup"
-version = "0.5.7"
-source = "git+https://github.com/lionel-/biome?rev=a1296ea6ba363d8b8d8f02181b2a4ce9315c5ef9#a1296ea6ba363d8b8d8f02181b2a4ce9315c5ef9"
+version = "0.7.0"
+source = "git+https://github.com/biomejs/biome?rev=8c43bc0b620e0db4ec841ae20756acedcead9599#8c43bc0b620e0db4ec841ae20756acedcead9599"
 dependencies = [
- "proc-macro-error2",
+ "proc-macro-error3",
  "proc-macro2",
  "quote",
 ]
 
 [[package]]
 name = "biome_parser"
-version = "0.5.7"
-source = "git+https://github.com/lionel-/biome?rev=a1296ea6ba363d8b8d8f02181b2a4ce9315c5ef9#a1296ea6ba363d8b8d8f02181b2a4ce9315c5ef9"
+version = "0.7.0"
+source = "git+https://github.com/biomejs/biome?rev=8c43bc0b620e0db4ec841ae20756acedcead9599#8c43bc0b620e0db4ec841ae20756acedcead9599"
 dependencies = [
  "biome_console",
  "biome_diagnostics",
@@ -231,8 +227,8 @@ dependencies = [
 
 [[package]]
 name = "biome_rowan"
-version = "0.5.7"
-source = "git+https://github.com/lionel-/biome?rev=a1296ea6ba363d8b8d8f02181b2a4ce9315c5ef9#a1296ea6ba363d8b8d8f02181b2a4ce9315c5ef9"
+version = "0.7.0"
+source = "git+https://github.com/biomejs/biome?rev=8c43bc0b620e0db4ec841ae20756acedcead9599#8c43bc0b620e0db4ec841ae20756acedcead9599"
 dependencies = [
  "biome_text_edit",
  "biome_text_size",
@@ -243,8 +239,8 @@ dependencies = [
 
 [[package]]
 name = "biome_text_edit"
-version = "0.5.7"
-source = "git+https://github.com/lionel-/biome?rev=a1296ea6ba363d8b8d8f02181b2a4ce9315c5ef9#a1296ea6ba363d8b8d8f02181b2a4ce9315c5ef9"
+version = "0.7.0"
+source = "git+https://github.com/biomejs/biome?rev=8c43bc0b620e0db4ec841ae20756acedcead9599#8c43bc0b620e0db4ec841ae20756acedcead9599"
 dependencies = [
  "biome_text_size",
  "serde",
@@ -253,16 +249,16 @@ dependencies = [
 
 [[package]]
 name = "biome_text_size"
-version = "0.5.7"
-source = "git+https://github.com/lionel-/biome?rev=a1296ea6ba363d8b8d8f02181b2a4ce9315c5ef9#a1296ea6ba363d8b8d8f02181b2a4ce9315c5ef9"
+version = "0.7.0"
+source = "git+https://github.com/biomejs/biome?rev=8c43bc0b620e0db4ec841ae20756acedcead9599#8c43bc0b620e0db4ec841ae20756acedcead9599"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "biome_unicode_table"
-version = "0.5.7"
-source = "git+https://github.com/lionel-/biome?rev=a1296ea6ba363d8b8d8f02181b2a4ce9315c5ef9#a1296ea6ba363d8b8d8f02181b2a4ce9315c5ef9"
+version = "0.7.0"
+source = "git+https://github.com/biomejs/biome?rev=8c43bc0b620e0db4ec841ae20756acedcead9599#8c43bc0b620e0db4ec841ae20756acedcead9599"
 
 [[package]]
 name = "bitflags"
@@ -650,7 +646,7 @@ dependencies = [
 [[package]]
 name = "harp"
 version = "0.1.0"
-source = "git+https://github.com/posit-dev/ark?rev=37fe33a19c4fc678da32c5c23111306b52019f4a#37fe33a19c4fc678da32c5c23111306b52019f4a"
+source = "git+https://github.com/posit-dev/ark?rev=f9c03a51e6eee989b4d28a29fc8a6172ed2b9cac#f9c03a51e6eee989b4d28a29fc8a6172ed2b9cac"
 dependencies = [
  "anyhow",
  "cfg-if",
@@ -666,8 +662,6 @@ dependencies = [
  "parking_lot",
  "regex",
  "rust-embed",
- "semver",
- "serde",
  "serde_json",
  "stdext",
  "tracing-error",
@@ -676,10 +670,10 @@ dependencies = [
 [[package]]
 name = "harp_macros"
 version = "0.1.0"
-source = "git+https://github.com/posit-dev/ark?rev=37fe33a19c4fc678da32c5c23111306b52019f4a#37fe33a19c4fc678da32c5c23111306b52019f4a"
+source = "git+https://github.com/posit-dev/ark?rev=f9c03a51e6eee989b4d28a29fc8a6172ed2b9cac#f9c03a51e6eee989b4d28a29fc8a6172ed2b9cac"
 dependencies = [
  "quote",
- "syn 2.0.119",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -879,9 +873,9 @@ checksum = "bbd2bcb4c963f2ddae06a2efc7e9f3591312473c50c6685e1f298068316e66fe"
 
 [[package]]
 name = "libc"
-version = "0.2.189"
+version = "0.2.192"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3eaf3ede3fee6db1a4c2ee091bf8a8b4dccdc6d17f656fb07896ee72867612f2"
+checksum = "8cccbe505377e09edd634cc071be482879f2a2c6e8503a71693da34dba924308"
 
 [[package]]
 name = "libloading"
@@ -896,7 +890,7 @@ dependencies = [
 [[package]]
 name = "libr"
 version = "0.1.0"
-source = "git+https://github.com/posit-dev/ark?rev=37fe33a19c4fc678da32c5c23111306b52019f4a#37fe33a19c4fc678da32c5c23111306b52019f4a"
+source = "git+https://github.com/posit-dev/ark?rev=f9c03a51e6eee989b4d28a29fc8a6172ed2b9cac#f9c03a51e6eee989b4d28a29fc8a6172ed2b9cac"
 dependencies = [
  "cfg-if",
  "libc",
@@ -941,9 +935,9 @@ checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
 
 [[package]]
 name = "lock_api"
-version = "0.4.14"
+version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "224399e74b87b5f3557511d98dff8b14089b3dadafcab6bb93eab67d3aace965"
+checksum = "65d91b22da179613dcf4d6ec8349563f52a363f6849e03b00dd0a185ec4a59af"
 dependencies = [
  "scopeguard",
 ]
@@ -1006,7 +1000,7 @@ dependencies = [
 [[package]]
 name = "oak_core"
 version = "0.1.0"
-source = "git+https://github.com/posit-dev/ark?rev=37fe33a19c4fc678da32c5c23111306b52019f4a#37fe33a19c4fc678da32c5c23111306b52019f4a"
+source = "git+https://github.com/posit-dev/ark?rev=f9c03a51e6eee989b4d28a29fc8a6172ed2b9cac#f9c03a51e6eee989b4d28a29fc8a6172ed2b9cac"
 dependencies = [
  "air_r_syntax",
  "anyhow",
@@ -1016,32 +1010,17 @@ dependencies = [
 [[package]]
 name = "oak_index_vec"
 version = "0.1.0"
-source = "git+https://github.com/posit-dev/ark?rev=37fe33a19c4fc678da32c5c23111306b52019f4a#37fe33a19c4fc678da32c5c23111306b52019f4a"
+source = "git+https://github.com/posit-dev/ark?rev=f9c03a51e6eee989b4d28a29fc8a6172ed2b9cac#f9c03a51e6eee989b4d28a29fc8a6172ed2b9cac"
 dependencies = [
  "biome_text_size",
  "oak_core",
 ]
 
 [[package]]
-name = "oak_package_metadata"
-version = "0.1.0"
-source = "git+https://github.com/posit-dev/ark?rev=37fe33a19c4fc678da32c5c23111306b52019f4a#37fe33a19c4fc678da32c5c23111306b52019f4a"
-dependencies = [
- "air_r_parser",
- "air_r_syntax",
- "anyhow",
- "biome_rowan",
- "oak_core",
- "regex",
- "stdext",
-]
-
-[[package]]
 name = "oak_semantic"
 version = "0.1.0"
-source = "git+https://github.com/posit-dev/ark?rev=37fe33a19c4fc678da32c5c23111306b52019f4a#37fe33a19c4fc678da32c5c23111306b52019f4a"
+source = "git+https://github.com/posit-dev/ark?rev=f9c03a51e6eee989b4d28a29fc8a6172ed2b9cac#f9c03a51e6eee989b4d28a29fc8a6172ed2b9cac"
 dependencies = [
- "air_r_parser",
  "air_r_syntax",
  "anyhow",
  "biome_rowan",
@@ -1050,7 +1029,6 @@ dependencies = [
  "log",
  "oak_core",
  "oak_index_vec",
- "oak_package_metadata",
  "rustc-hash 2.1.3",
  "smallvec",
  "stdext",
@@ -1096,9 +1074,9 @@ dependencies = [
 
 [[package]]
 name = "parking_lot"
-version = "0.12.5"
+version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "93857453250e3077bd71ff98b6a65ea6621a19bb0f559a85248955ac12c45a1a"
+checksum = "a9cf937ca4e1d0b7578784559063422fc39ae7c5a00f02471f2614d5486fd226"
 dependencies = [
  "lock_api",
  "parking_lot_core",
@@ -1106,11 +1084,10 @@ dependencies = [
 
 [[package]]
 name = "parking_lot_core"
-version = "0.9.12"
+version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2621685985a2ebf1c516881c026032ac7deafcda1a2c9b7850dc81e3dfcb64c1"
+checksum = "9cfff060068cc18aa7815010fcaf80c68c7fb9e85fc7f5c0f9bf142c21d19826"
 dependencies = [
- "cfg-if",
  "libc",
  "redox_syscall",
  "smallvec",
@@ -1151,22 +1128,22 @@ dependencies = [
 ]
 
 [[package]]
-name = "proc-macro-error-attr2"
-version = "2.0.0"
+name = "proc-macro-error-attr3"
+version = "3.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "96de42df36bb9bba5542fe9f1a054b8cc87e172759a1868aa05c1f3acc89dfc5"
+checksum = "9e564d14133360e1ae169ffde5da25881b5fa47261665b8e5713c212c27799da"
 dependencies = [
  "proc-macro2",
  "quote",
 ]
 
 [[package]]
-name = "proc-macro-error2"
-version = "2.0.1"
+name = "proc-macro-error3"
+version = "3.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "11ec05c52be0a07b08061f7dd003e7d7092e0472bc731b4af7bb1ef876109802"
+checksum = "8f0d4471b3436c22106b21913b1dda531558918ae9b7ec55d58aa84b43552233"
 dependencies = [
- "proc-macro-error-attr2",
+ "proc-macro-error-attr3",
  "proc-macro2",
  "quote",
 ]
@@ -1248,9 +1225,9 @@ dependencies = [
 
 [[package]]
 name = "redox_syscall"
-version = "0.5.18"
+version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ed2bf2547551a7053d6fdfafda3f938979645c44812fbfcda098faae3f1a362d"
+checksum = "580c875845b41ecb1564ad1ae4703044cef774145e3d7a94dc2b3fa7c97868fd"
 dependencies = [
  "bitflags",
 ]
@@ -1561,17 +1538,11 @@ checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
 [[package]]
 name = "stdext"
 version = "0.1.0"
-source = "git+https://github.com/posit-dev/ark?rev=37fe33a19c4fc678da32c5c23111306b52019f4a#37fe33a19c4fc678da32c5c23111306b52019f4a"
+source = "git+https://github.com/posit-dev/ark?rev=f9c03a51e6eee989b4d28a29fc8a6172ed2b9cac#f9c03a51e6eee989b4d28a29fc8a6172ed2b9cac"
 dependencies = [
  "anyhow",
  "log",
 ]
-
-[[package]]
-name = "streaming-iterator"
-version = "0.1.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2b2231b7c3057d5e4ad0156fb3dc807d900806020c5ffa3ee6ff2c8c76fb8520"
 
 [[package]]
 name = "strsim"
@@ -1790,34 +1761,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "tree-sitter"
-version = "0.24.7"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a5387dffa7ffc7d2dae12b50c6f7aab8ff79d6210147c6613561fc3d474c6f75"
-dependencies = [
- "cc",
- "regex",
- "regex-syntax",
- "streaming-iterator",
- "tree-sitter-language",
-]
-
-[[package]]
-name = "tree-sitter-language"
-version = "0.1.8"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ca0d1bf6fdd806e43ae5198f82f527056d359def39e54e67a0f478ac09dac081"
-
-[[package]]
-name = "tree-sitter-r"
-version = "1.1.0"
-source = "git+https://github.com/r-lib/tree-sitter-r?rev=daa26a2ff0d9546e9125c7d8bcec046027f02070#daa26a2ff0d9546e9125c7d8bcec046027f02070"
-dependencies = [
- "cc",
- "tree-sitter-language",
-]
-
-[[package]]
 name = "typenum"
 version = "1.20.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1849,9 +1792,9 @@ checksum = "c6f5d3c3b1bf09027a88a6bc961fc00497d651009560b5463668dc81b0fa87a8"
 
 [[package]]
 name = "unicode-width"
-version = "0.1.14"
+version = "0.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7dd6e30e90baa6f72411720665d41d89b9a3d039dc45b8faea1ddd07f617f6af"
+checksum = "ca718471876992059f251e33aafc334346ada08042b7661dd1fe313a9bced557"
 
 [[package]]
 name = "url"

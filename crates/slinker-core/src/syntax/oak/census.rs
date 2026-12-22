@@ -3,12 +3,12 @@ use crate::package::Atom;
 use crate::syntax::facts::StaticArg;
 use crate::syntax::source::TextRange;
 use air_r_syntax::{
-    AnyRArgumentName, AnyRExpression, AnyRParameterName, AnyRValue, RBinaryExpression, RCall,
-    RForStatement, RFunctionDefinition, RIdentifier, RIfStatement, RLanguage, RNamespaceExpression,
-    RRoot, RStringValue, RSyntaxKind,
+    AnyRArgumentName, AnyRExpression, AnyRForVariable, AnyRParameterName, AnyRValue,
+    RBinaryExpression, RCall, RForStatement, RFunctionDefinition, RIdentifier, RIfStatement,
+    RLanguage, RNamespaceExpression, RRoot, RStatementList, RStringValue, RSyntaxKind,
 };
-use biome_rowan::{AstNode, AstSeparatedList};
-use oak_core::syntax_ext::{RIdentifierExt, RStringValueExt};
+use biome_rowan::{AstNode, AstNodeList, AstSeparatedList};
+use oak_core::syntax_ext::{AnyRStatementExt, RIdentifierExt};
 use oak_semantic::semantic_index::DefinitionKind;
 use std::collections::{BTreeSet, HashMap};
 
@@ -221,15 +221,10 @@ pub(super) fn identifier_name(identifier: &RIdentifier) -> Option<String> {
 // Air has already lexed and validated this entire token. Only literal value
 // decoding belongs here; expression boundaries and names come from AST nodes.
 fn string_value(value: &RStringValue) -> Option<String> {
-    let token = value.value_token().ok()?;
-    let text = token.text_trimmed();
-    if text.starts_with(['r', 'R']) {
-        let open = text.find(['(', '[', '{'])?;
-        return text
-            .get(open + 1..text.len().checked_sub(open)?)
-            .map(str::to_owned);
+    let content = value.inner_string_text().ok()?;
+    if value.value().ok()?.text_trimmed().starts_with(['r', 'R']) {
+        return Some(content.to_string());
     }
-    let content = value.string_text()?;
     let mut characters = content.chars();
     let mut decoded = String::new();
     while let Some(character) = characters.next() {
@@ -287,11 +282,22 @@ pub(super) fn parameter_name(name: &AnyRParameterName) -> Option<String> {
         AnyRParameterName::RIdentifier(identifier) => identifier_name(identifier),
         AnyRParameterName::RDots(_) => Some("...".to_owned()),
         AnyRParameterName::RDotDotI(node) => Some(node.syntax().text_trimmed().to_string()),
+        AnyRParameterName::RBogusParameterName(_) => None,
     }
 }
 
+pub(super) fn statement_expressions(
+    statements: &RStatementList,
+) -> impl Iterator<Item = AnyRExpression> {
+    statements
+        .iter()
+        .filter_map(|statement| statement.expression())
+}
+
 fn for_region(statement: &RForStatement) -> Option<ForRegion> {
-    let variable = statement.variable().ok()?;
+    let AnyRForVariable::RIdentifier(variable) = statement.variable().ok()? else {
+        return None;
+    };
     let body = statement.body().ok()?;
     Some(ForRegion {
         variable: identifier_name(&variable)?,

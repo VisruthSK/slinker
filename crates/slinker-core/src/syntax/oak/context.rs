@@ -1,5 +1,5 @@
 use crate::package::{BindingName, ExportMap, PackageName};
-use oak_semantic::{EffectsHandlers, ImportsResolver, SourceResolution};
+use oak_semantic::{FunctionHandlers, ImportsResolver, SourceResolution};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -308,7 +308,7 @@ impl ImportsResolver for SlinkerImportsResolver<'_> {
         None
     }
 
-    fn resolve_effects(&mut self, name: &str, attached: &[String]) -> Option<EffectsHandlers> {
+    fn resolve_effects(&mut self, name: &str, attached: &[String]) -> Option<FunctionHandlers> {
         if !attached.is_empty() {
             return None;
         }
@@ -322,7 +322,7 @@ impl ImportsResolver for SlinkerImportsResolver<'_> {
         }
     }
 
-    fn resolve_qualified_effects(&mut self, package: &str, name: &str) -> Option<EffectsHandlers> {
+    fn resolve_qualified_effects(&mut self, package: &str, name: &str) -> Option<FunctionHandlers> {
         oak_semantic::effects::lookup(package, name).copied()
     }
 
