@@ -1,4 +1,3 @@
-use super::intern::intern;
 use serde::{Deserialize, Serialize};
 use std::borrow::Borrow;
 use std::fmt;
@@ -13,13 +12,13 @@ macro_rules! name_type {
         impl<'de> Deserialize<'de> for $name {
             fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
                 let text = <std::borrow::Cow<'de, str>>::deserialize(deserializer)?;
-                Ok(Self(intern(&text)))
+                Ok(Self(text.into()))
             }
         }
 
         impl $name {
             pub fn new(name: impl Into<String>) -> Self {
-                Self(intern(&name.into()))
+                Self(name.into().into())
             }
 
             pub fn as_str(&self) -> &str {
@@ -91,19 +90,19 @@ macro_rules! name_type {
 
         impl From<String> for $name {
             fn from(name: String) -> Self {
-                Self(intern(&name))
+                Self(name.into())
             }
         }
 
         impl From<&String> for $name {
             fn from(name: &String) -> Self {
-                Self(intern(name))
+                Self(name.as_str().into())
             }
         }
 
         impl From<&str> for $name {
             fn from(name: &str) -> Self {
-                Self(intern(name))
+                Self(name.into())
             }
         }
     };

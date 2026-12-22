@@ -2,10 +2,9 @@ use crate::metadata::Priority;
 use crate::package::{
     CanonicalSyntax, DispatchObservation, DispatchSubject, InstalledPackage, PackageId,
     PackageIdentity, PackageImage, PackageIndex, PackageLocation, PackageName, PackageProvider,
-    PackageResolver, PackageRole, SyntaxValidation, fingerprint_image,
+    PackageResolver, PackageRole, SyntaxValidation,
 };
 use crate::{Error, Result, TargetEnvironment};
-use rayon::prelude::*;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, RwLock};
 
@@ -271,22 +270,6 @@ impl PackageSources {
         self.0
             .iter()
             .map(|(id, (identity, location))| (*id, identity, location))
-    }
-
-    pub fn changed(&self) -> Result<Option<&PackageIdentity>> {
-        let packages = self.0.values().collect::<Vec<_>>();
-        let unchanged = packages
-            .par_iter()
-            .map(|(identity, location)| {
-                Ok(fingerprint_image(&location.root)? == identity.image_fingerprint)
-            })
-            .collect::<Vec<Result<bool>>>();
-        for ((identity, _), package_unchanged) in packages.into_iter().zip(unchanged) {
-            if !package_unchanged? {
-                return Ok(Some(identity));
-            }
-        }
-        Ok(None)
     }
 }
 
