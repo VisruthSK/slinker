@@ -6,7 +6,7 @@ use crate::package::{BindingNames, Digest, LifecycleMetadata, NativeComponent, N
 fn malformed_object_observations_do_not_become_package_images() {
     use crate::package::{
         BindingImage, BindingOrigin, BindingRepresentation, EmbeddedClosureSource, MemberPath,
-        MemberStep, ObjectKind,
+        MemberStep, ObjectImage, ObjectKind,
     };
     let mut index = package_index();
     index.binding_names = vec!["value".into()].into();

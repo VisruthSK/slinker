@@ -4,8 +4,8 @@ use crate::package::locator::fingerprint_strings;
 use crate::package::{
     BindingName, ComponentName, Digest, DispatchObservation, EnvironmentLabel, FrozenPackages,
     InstalledPackage, LifecycleMetadata, NativeFacts, NativeRoutineSummary, NativeSafety,
-    ObjectImage, PackageData, PackageIdentity, PackageImage, PackageIndex, PackageName,
-    PrivateEnvironmentImage, ResourcePath,
+    PackageData, PackageIdentity, PackageImage, PackageIndex, PackageName, PrivateEnvironmentImage,
+    ResourcePath,
 };
 use crate::worker::client::WorkerClient;
 use crate::worker::protocol::{
