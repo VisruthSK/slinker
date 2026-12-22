@@ -1,32 +1,54 @@
 use std::collections::BTreeSet;
 
+/// How much of the callee's signature the formals cover.
 #[derive(Clone, Copy)]
-pub(crate) enum MatchScope {
+pub enum MatchScope {
+    /// All of it, so an argument that matches nothing is an error.
     Signature,
+    /// A leading part of it, so unmatched arguments are allowed.
     Projection,
 }
 
-#[derive(Debug, thiserror::Error)]
-pub(crate) enum ArgumentMatchError {
-    #[error("invalid or duplicate formal argument `{0}`")]
+/// Why R would reject a call's arguments.
+#[derive(Debug)]
+pub enum ArgumentMatchError {
     InvalidFormal(String),
-    #[error("formal argument `{0}` matched by multiple actual arguments")]
     Duplicate(String),
-    #[error("argument `{0}` matches multiple formal arguments")]
     Ambiguous(String),
-    #[error("unused argument at position {0}")]
     Unused(usize),
 }
 
-pub(crate) struct MatchedArguments(Vec<Option<usize>>);
+impl std::error::Error for ArgumentMatchError {}
+
+impl std::fmt::Display for ArgumentMatchError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidFormal(name) => {
+                write!(f, "invalid or duplicate formal argument `{name}`")
+            },
+            Self::Duplicate(name) => {
+                write!(f, "formal argument `{name}` matched by multiple actual arguments")
+            },
+            Self::Ambiguous(name) => {
+                write!(f, "argument `{name}` matches multiple formal arguments")
+            },
+            Self::Unused(position) => write!(f, "unused argument at position {position}"),
+        }
+    }
+}
+
+/// The argument each formal received, by position in the call.
+pub struct MatchedArguments(Vec<Option<usize>>);
 
 impl MatchedArguments {
-    pub(crate) fn argument(&self, formal: usize) -> Option<usize> {
+    pub fn argument(&self, formal: usize) -> Option<usize> {
         self.0[formal]
     }
 }
 
-pub(crate) fn match_arguments<'a, S: AsRef<str>>(
+/// Match arguments to formals as R does: exact names, then unambiguous
+/// prefixes of formals before `...`, then position.
+pub fn match_arguments<'a, S: AsRef<str>>(
     names: impl Iterator<Item = Option<&'a str>>,
     formals: &[S],
     scope: MatchScope,
@@ -96,11 +118,10 @@ pub(crate) fn match_arguments<'a, S: AsRef<str>>(
         consumed[actual] = true;
         next += 1;
     }
-    if dots.is_none()
-        && matches!(scope, MatchScope::Signature)
-        && let Some(unused) = consumed.iter().position(|consumed| !consumed)
-    {
-        return Err(ArgumentMatchError::Unused(unused + 1));
+    if dots.is_none() && matches!(scope, MatchScope::Signature) {
+        if let Some(unused) = consumed.iter().position(|consumed| !consumed) {
+            return Err(ArgumentMatchError::Unused(unused + 1));
+        }
     }
     Ok(MatchedArguments(assigned))
 }

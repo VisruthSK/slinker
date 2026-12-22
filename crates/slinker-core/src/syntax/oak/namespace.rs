@@ -271,12 +271,12 @@ fn formal_argument<'a>(
     target: &str,
 ) -> Option<&'a CallArgument> {
     let target = formals.iter().position(|formal| *formal == target)?;
-    let matched = crate::arguments::match_arguments(
+    let matched = oak_semantic::arguments::match_arguments(
         call.arguments
             .iter()
             .map(|argument| argument.name.as_deref()),
         formals,
-        crate::arguments::MatchScope::Projection,
+        oak_semantic::arguments::MatchScope::Projection,
     )
     .ok()?;
     call.arguments.get(matched.argument(target)?)

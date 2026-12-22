@@ -761,6 +761,30 @@ fn only_a_base_call_that_leaves_the_function_ends_a_path() {
 }
 
 #[test]
+fn an_abbreviated_environment_argument_is_not_a_local_binding() {
+    for (body, expected) in [
+        ("assign('x', identity)", CalleeKind::DefinitelyLexical),
+        ("assign(val = identity, 'x')", CalleeKind::DefinitelyLexical),
+        (
+            "assign('x', identity, env = other)",
+            CalleeKind::DefinitelyExternal,
+        ),
+        (
+            "delayedAssign('x', identity, assign = other)",
+            CalleeKind::DefinitelyExternal,
+        ),
+    ] {
+        let parsed = parse_source(&format!("f <- function(other) {{ {body}; x('local') }}"));
+        let call = parsed.expressions[0]
+            .calls
+            .iter()
+            .find(|call| call.callee == "x")
+            .unwrap();
+        assert_eq!(call.callee_kind, expected, "{body}");
+    }
+}
+
+#[test]
 fn helper_formal_does_not_discharge_fallthrough() {
     let context = OakParseContext::default();
     let parsed = OakParser
