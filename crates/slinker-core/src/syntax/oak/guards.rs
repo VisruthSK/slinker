@@ -1,11 +1,11 @@
 use super::census::{IfRegion, node_range};
 use super::context::OakParseContext;
 use super::proofs::is_base_call;
-use super::{CallSite, static_first_string};
+use super::{CallSite, call_spanning, static_first_string};
 use crate::syntax::facts::{NameRef, PackageGuard, PackageRef, StaticArg, SyntaxEffect};
 use crate::syntax::source::TextRange;
-use air_r_syntax::AnyRExpression;
 use biome_rowan::AstNode;
+use oak_semantic::conditions::implied_by;
 use oak_semantic::semantic_index::SemanticIndex;
 
 pub(super) fn apply_guard_regions_to_references(
@@ -72,12 +72,10 @@ pub(super) fn if_guard_regions(
         if !context.resolves_to_base("if") || index.resolve("if", scope).is_some() {
             continue;
         }
-        let mut required = Vec::new();
-        required_calls(&region.condition, context, index, &mut required);
-        for range in required {
-            let Some(call) = calls
-                .iter()
-                .find(|call| call.span.range() == range && is_base_call(context, call))
+        let is_base = |name: &str| context.resolves_to_base(name);
+        for implied in implied_by(&region.condition, index, &is_base) {
+            let Some(call) = call_spanning(calls, node_range(&implied))
+                .filter(|call| is_base_call(context, call))
             else {
                 continue;
             };
@@ -138,38 +136,6 @@ pub(super) fn hook_guard_regions(
         }
     }
     guards
-}
-
-fn required_calls(
-    condition: &AnyRExpression,
-    context: &OakParseContext,
-    index: &SemanticIndex,
-    required: &mut Vec<TextRange>,
-) {
-    match condition {
-        AnyRExpression::RCall(call) => required.push(node_range(call)),
-        AnyRExpression::RParenthesizedExpression(parentheses) => {
-            if let Ok(body) = parentheses.body() {
-                required_calls(&body, context, index, required);
-            }
-        }
-        AnyRExpression::RBinaryExpression(binary) => {
-            let Ok(operator) = binary.operator() else {
-                return;
-            };
-            let name = operator.text_trimmed();
-            let (scope, _) = index.scope_at(binary.range().start());
-            if name == "&&"
-                && context.resolves_to_base(name)
-                && index.resolve(name, scope).is_none()
-                && let (Ok(left), Ok(right)) = (binary.left(), binary.right())
-            {
-                required_calls(&left, context, index, required);
-                required_calls(&right, context, index, required);
-            }
-        }
-        _ => {}
-    }
 }
 
 pub(super) fn push_guard(guards: &mut Vec<PackageGuard>, guard: PackageGuard) {
