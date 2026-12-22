@@ -4,11 +4,13 @@ use std::collections::BTreeMap;
 
 #[test]
 fn undecoded_argument_names_block_instead_of_becoming_positional() {
-    let result = OakParser.parse_binding(
-        SourceId(0),
-        r#"f <- function() system.file("pack\xe9ge"='dep')"#,
-    );
-    assert!(result.unwrap_err().contains("argument name"));
+    for body in [
+        r#"system.file("pack\xe9ge"='dep')"#,
+        r#"attr(x, "whi\xe9ch"='class') <- 'dep'"#,
+    ] {
+        let result = OakParser.parse_binding(SourceId(0), &format!("f <- function(x) {body}"));
+        assert!(result.unwrap_err().contains("argument name"), "{body}");
+    }
 }
 
 #[test]
@@ -19,12 +21,38 @@ fn an_escaped_argument_name_is_decoded() {
 }
 
 #[test]
-fn escaped_identifiers_block_instead_of_losing_binding_obligations() {
-    let result = OakParser.parse_binding(
-        SourceId(0),
-        r"f <- function() { `ns\x20alias` <- asNamespace('dep'); `ns alias`$hidden }",
-    );
-    assert!(result.unwrap_err().contains("escaped identifiers"));
+fn a_backtick_name_is_the_symbol_r_reads() {
+    for (source, name) in [
+        (r"`a\x62`", "ab"),
+        (r"`a\`b`", "a`b"),
+        (r"`a\\b`", r"a\b"),
+        (r"`a\nb`", "a\nb"),
+        (r#"`a\"b`"#, "a\"b"),
+        (r"`a\'b`", "a'b"),
+    ] {
+        let parsed = parse_source(&format!("f <- function() {source}"));
+        assert_eq!(reference_names(&parsed), [name], "{source}");
+    }
+    let parsed =
+        parse_source(r"f <- function() { `ns\x20alias` <- asNamespace('dep'); `ns alias`$hidden }");
+    assert!(parsed.expressions[0].namespace_uses.iter().any(|usage| {
+        usage.target == StaticEnvironment::Namespace("dep".into())
+            && matches!(&usage.operation, NamespaceUseKind::Read { binding, .. } if *binding == "hidden")
+    }));
+}
+
+#[test]
+fn a_backtick_name_that_depends_on_the_encoding_blocks() {
+    for name in [
+        r"`\xe9`",
+        r"`\u00e9`",
+        r"`a\qb`",
+        r#""\xe9"::f(1)"#,
+        r#"pkg::"\xe9""#,
+    ] {
+        let result = OakParser.parse_binding(SourceId(0), &format!("f <- function() {name}"));
+        assert!(result.is_err(), "{name}");
+    }
 }
 
 #[test]
@@ -847,6 +875,69 @@ fn an_escaped_name_binds_the_name_it_denotes() {
             .unwrap();
         assert_eq!(call.callee_kind, CalleeKind::DefinitelyLexical, "{body}");
     }
+}
+
+#[test]
+fn a_masked_argument_may_read_a_name_from_the_data() {
+    for (body, masked) in [
+        ("with(d, a)", true),
+        ("with(expr = a, data = d)", true),
+        ("within(d, a)", true),
+        ("subset(d, a)", true),
+        ("subset(subset = a, x = d)", true),
+        ("transform(d, b = a)", true),
+        ("{ with <- function(x, y) y; with(d, a) }", false),
+    ] {
+        let parsed = parse_source(&format!("f <- function() {body}"));
+        let kind = |name: &str| {
+            parsed.expressions[0]
+                .references
+                .iter()
+                .find(|reference| reference.name == name)
+                .map(|reference| reference.kind)
+        };
+        let expected = if masked {
+            NameRefKind::MaybeLocal
+        } else {
+            NameRefKind::External
+        };
+        assert_eq!(kind("a"), Some(expected), "{body}");
+        assert_eq!(kind("d"), Some(NameRefKind::External), "{body}");
+    }
+}
+
+#[test]
+fn an_assignment_target_calls_only_what_r_calls() {
+    for (body, expected) in [
+        ("fa(x) <- 1", &["fa<-"][..]),
+        ("fa(x) = 1", &["fa<-"]),
+        ("1 -> fa(x)", &["fa<-"]),
+        ("'fa'(x) <- 1", &["fa<-"]),
+        ("fa(fb(x)) <- 1", &["fa<-", "fb", "fb<-"]),
+        ("fa(x)[1] <- 1", &["[<-", "fa", "fa<-"]),
+        ("x$a[1] <- 1", &["$", "$<-", "[<-"]),
+        ("pkg::fa(x) <- 1", &["fa<-"]),
+        ("pkg::fa(x)[1] <- 1", &["[<-", "fa", "fa<-"]),
+    ] {
+        let parsed = parse_source(&format!("f <- function(x) {{ {body} }}"));
+        let calls = parsed.expressions[0]
+            .calls
+            .iter()
+            .map(|call| call.callee.to_string())
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(
+            calls.iter().map(String::as_str).collect::<Vec<_>>(),
+            expected,
+            "{body}"
+        );
+    }
+    let parsed = parse_source("f <- function(x) pkg::fa(x)[1] <- 1");
+    let symbols = parsed.expressions[0]
+        .package_refs
+        .iter()
+        .map(|reference| reference.symbol.to_string())
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(symbols, ["fa".to_owned(), "fa<-".to_owned()].into());
 }
 
 #[test]

@@ -1522,12 +1522,12 @@ Sources inspected directly through GitHub:
 
 ### Air/Oak ownership inventory
 
-The scanner replacement is not completion of language-analysis ownership. Track I remains next. These counts are nonblank production Rust/R lines, including comments, excluding tests, benchmarks, generated output, and dependencies. They describe the source after the loop-binding cleanup and sequence admission check below. They are size measurements; the complexity column describes mechanisms, not a measured cyclomatic score.
+R language facts come from Oak, through the patches in `vendor/oak/patches`; slinker keeps package policy. These counts are nonblank production Rust/R lines, including comments, excluding tests, benchmarks, generated output, and dependencies. They describe the source after the loop-binding cleanup and sequence admission check below. They are size measurements; the complexity column describes mechanisms, not a measured cyclomatic score.
 
 | Component | Lines | Current responsibility and complexity |
 | --- | ---: | --- |
 | Analysis | 11,080 | Retention graph, call/caller obligations, S3/native contracts, namespace activation and finalization. Most is linker policy; generic matching and language facts should come from dependencies. |
-| Syntax | 3,716 | Air/Oak translation plus local language rules and linker annotations. This is the immediate ownership target; breakdown below. |
+| Syntax | 3,716 | Air/Oak translation and linker annotations, counted before the language rules moved to Oak. |
 | Package images/store | 3,082 | Frozen package identity/location, inspection caching/batching, installed metadata and object images. Package/image policy stays here; generic object access belongs to Harp. |
 | R worker | 2,595 | Target-R observations, payload serialization, native registration and member traversal. Harp owns object access; protocol and supported-profile policy stay here. |
 | Build/materialization | 1,657 | Execute checked IR, emit files, stage and publish output. Separate from Air/Oak ownership. |
@@ -1537,46 +1537,6 @@ The scanner replacement is not completion of language-analysis ownership. Track 
 | CLI | 971 | Arguments, diagnostics and presentation. |
 | Source snapshots | 365 | Frozen source inputs, exclusions and staged installation. |
 | Total | 27,435 | Whole source tree, with each production file counted once. |
-
-#### Remaining syntax ownership
-
-| Current component | Lines | Desired owner | What must change |
-| --- | ---: | --- | --- |
-| `oak/mod.rs` | 1,292 | Mixed: Oak language facts, slinker adapter/policy | It still discovers ordinary/operator/dispatch calls, lowers arguments, classifies uses, checks closure-valued definitions, reconstructs captured superassignment targets and specializes defaults. Oak should expose the generic occurrence/binding facts; slinker should map those into retention obligations. |
-| `oak/namespace.rs` | 511 | Split | Assignment-alias provenance and structural member/call recognition are generic Oak work. Namespace identity, retained member requirements, supported metadata and mutation blockers remain slinker policy. |
-| `oak/proofs.rs` | 397 | Oak for generic proofs; slinker for admission | Done: `use_is_bound` and `super_target` decide, and only `is_base_call` remains. A checked admission boundary rejects unsupported loop-binding facts. Package/base resolution is a narrow adapter input, not a reason for a second control-flow analysis. |
-| `oak/context.rs` | 302 | Split | Slinker supplies the frozen installed imports/exports and package identities. Generic namespace lookup order, symbol remapping and effect-resolution adapters should use an upstream namespace/import contract. |
-| `oak/census.rs` | 301 | Air/Oak | Syntax node indexing, assignment operands and decoded literal/name values contain no retention policy. A complete upstream callable-syntax view and decoded-literal API should replace these local mechanisms. |
-| `oak/declarations.rs` | 226 | Slinker | Parses the slinker-specific declaration language and creates lexical contracts. Air owns its syntax and Oak owns binding identity. |
-| `oak/guards.rs` | 171 | Split | Oak should supply which condition calls must be true on a branch. Mapping those facts to package availability, loaded state and selected hook activation stays in slinker. |
-| `facts.rs` | 344 | Slinker boundary, minimized | Retention-specific facts and declarations belong here. Repeated generic scopes/call/argument records should shrink as the upstream views become usable. |
-| `source.rs` | 157 | Slinker | Source identity, provenance and diagnostics. |
-| `mod.rs` | 15 | Slinker | Public exports. |
-| Total | 3,716 | | These rows partition syntax; do not add them to the whole-tree table again. |
-
-Other mixed consumers are `analysis/arguments.rs` (172), `analysis/invocation.rs` (399), and `analysis/resolution.rs` (502). Their full sizes are not deletion estimates: caller coverage, package roles and retention obligations remain slinker responsibilities. Only generic argument matching, binding resolution and language-value facts should move to Oak.
-
-The main sources of language-layer complexity are structural rather than file size alone:
-
-- Translation separately lowers lexical calls, namespace calls, binary operators and dispatching syntax, then reconciles the resulting call records. One complete callable-occurrence API should supply that structural classification.
-- Active-binding targets and namespace uses have separate assignment-alias trackers. One dependency provenance query must identify possible producers and whether every reaching path is covered; known assignments alone are not a must-bind proof.
-- Data-mask handling recognizes selected call spellings and reconstructs argument regions. The dependency should distinguish runtime-populated data masks from ordinary nested environments and report whether lookups may be intercepted before reaching lexical ancestors.
-
-#### Existing APIs and demonstrated gaps
-
-The pinned Oak already supplies `use_is_bound`, `reaching_definitions`, `enclosing_bindings`, ancestor scopes, namespace accesses, definition AST pointers and evaluation effects. Slinker should consume those facts directly.
-
-An experiment bypassing slinker's binding refinements produced five failing existing syntax cases. Two concern later formals in defaults; one concerns recursive closure initialization; one concerns branches ending in base `stop`; one exposed a wrong local loop correction. Target R establishes a for-variable as `NULL` even when the sequence is empty. Oak already models that. The local loop-body proof, post-loop override and its supporting definite-binding scan were deleted. `resolved_calls.rs::for_variable_initialization_does_not_retain_a_namespace_fallback` first failed because the old override retained an unreachable namespace function containing `eval`; it now compares original/generated empty/nonempty loops and eager parentheses/assignment wrappers with the Linked dependency absent, installed and loaded. The old unit expectation was corrected to the observed R contract.
-
-The pin is Ark `f9c03a51e6eee989b4d28a29fc8a6172ed2b9cac` (2026-12-15). It has static-value handlers and callee-import dependencies, but does not supply these contracts:
-
-- `SemanticIndex::semantic_calls` records only selected cross-file calls. Our `calls` patch lists every call.
-- Generic assignment provenance must preserve aliases, reassignment alternatives and producer identity; slinker then attaches namespace obligations to those producers.
-
-Binding, evaluation order and `<<-` targets now come from Oak through the patches in `vendor/oak/patches`, and slinker has no flow analysis of its own. The remaining items above should be patches too.
-
-
-The substantial reduction is to remove the local generic language layer once these contracts have an upstream owner. Moving files, dropping proof obligations or adding an Oak-named wrapper around the same local engine does not achieve that. No thousands-line deletion has been established yet.
 
 ### Flatten the remaining construction IR
 
@@ -1615,11 +1575,9 @@ directly related cleanup, not a major source of savings.
 | --- | --- | --- |
 | Source-package exclusions | Target R `tools`, invoked through the worker | Existing R behavior; reproduced mismatch above |
 | Version requirement intersection | Upstream `r-metadata`; move interval/exclusion algebra out of `metadata.rs` after adding the API there | Pinned 0.4.0 supplies parsing and matching, not intersection; not an immediate replacement |
-| Static R argument matching | Target R `match.call` or a shared complete Oak matcher | `match.call` is an existing independent oracle; worker operation needs evaluation. Oak needs an extension; local logic is duplicated in `arguments.rs`, `invocation.rs::may_supply`, and `s3.rs::selector_domain` |
 | Structural R object traversal | Harp iterator/visitor support, with explicit policies at each caller | Upstream extension candidate; the analysis scanner and payload alias walker currently traverse different object kinds |
 | Native loading and registration objects | Target R's `dyn.load`, `getDLLRegisteredRoutines`, and `getNativeSymbolInfo`, called through Harp | Existing APIs; preserve the returned DLL handle and registration objects instead of reconstructing their semantics |
 | Embedded-R bootstrap/resource paths | Harp/libr integration | Generic embedding work; slinker's Unix startup currently owns `ldpaths` and resource-directory probing, while worker protocol/process policy stays in slinker |
-| Syntax, definitions, binding proofs, R object wrappers | Air/Oak/Harp | Already Track I; do not create a second task list here |
 | Generic graph algorithms | `petgraph` if presentation features remain | Existing SCC, reachability, and topological-sort APIs; domain-specific explanation records still belong to slinker |
 | Namespace isolation, retention, activation, rewrites, external contracts | Slinker | These are linker policy; moving them into Harp would relocate ownership without removing the problem |
 

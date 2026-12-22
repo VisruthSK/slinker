@@ -23,6 +23,13 @@ use crate::use_def_map::UseDefMap;
 // File-local scope identifier
 define_index!(ScopeId);
 
+/// The scope's position in [`SemanticIndex::scope_ids`].
+impl From<ScopeId> for u32 {
+    fn from(scope: ScopeId) -> Self {
+        scope.0
+    }
+}
+
 // Scope-local symbol identifier
 define_index!(SymbolId);
 
@@ -102,6 +109,8 @@ pub struct SemanticIndex {
 
     // Every function call, in the order the walk reached them.
     pub(crate) calls: Vec<Call>,
+    // Arguments evaluated among the columns of a data argument.
+    pub(crate) data_masks: Vec<TextRange>,
 
     // The file scope's exit flow state: for each top-level symbol, the
     // definitions still in effect once the file has run top to bottom. This is
@@ -261,6 +270,7 @@ impl SemanticIndex {
             diagnostics,
             super_targets: FxHashMap::default(),
             calls: Vec::new(),
+            data_masks: Vec::new(),
             final_bindings,
             bindings_at_sources: Arc::new(timeline),
             source_ranks,
@@ -434,6 +444,12 @@ impl SemanticIndex {
     /// subsetting, extraction, replacement and control forms.
     pub fn calls(&self) -> &[Call] {
         &self.calls
+    }
+
+    /// Whether a name read at `offset` may come from a data argument, as in
+    /// `with(data, name)`, instead of the scopes around it.
+    pub fn is_data_masked(&self, offset: TextSize) -> bool {
+        self.data_masks.iter().any(|mask| mask.contains(offset))
     }
 
     /// The enclosing binding selected by the `<<-` whose assigned name is at

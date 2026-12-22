@@ -3,7 +3,6 @@ use aether_syntax::AnyRValue;
 use aether_syntax::RCall;
 use biome_rowan::AstNode;
 use biome_rowan::TextRange;
-use oak_core::syntax_ext::RIdentifierExt;
 
 use crate::effects::CallContext;
 use crate::effects::CalleeOrigin;
@@ -11,6 +10,7 @@ use crate::effects::CalleeResolution;
 use crate::effects::FunctionHandlers;
 use crate::effects::StaticValue;
 use crate::literal::string_value;
+use crate::names::RIdentifierExt;
 use crate::semantic_index::AmbiguityReason;
 
 /// Consulted only when an effect argument needs a pure call's static value.

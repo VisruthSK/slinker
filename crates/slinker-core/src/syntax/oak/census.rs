@@ -3,12 +3,14 @@ use crate::package::Atom;
 use crate::syntax::facts::StaticArg;
 use crate::syntax::source::TextRange;
 use air_r_syntax::{
-    AnyRArgumentName, AnyRExpression, AnyRParameterName, AnyRValue, RBinaryExpression, RCall,
-    RIdentifier, RIfStatement, RLanguage, RRoot, RStatementList,
+    AnyRArgumentName, AnyRExpression, AnyRParameterName, AnyRValue, RCall, RIdentifier,
+    RIfStatement, RLanguage, RRoot, RStatementList,
 };
-use biome_rowan::{AstNode, AstNodeList, AstSeparatedList};
-use oak_core::syntax_ext::{AnyRStatementExt, RIdentifierExt};
-use oak_semantic::semantic_index::{CallKind, ScopeId, SemanticIndex, UseId};
+use biome_rowan::{AstNode, AstNodeList, AstPtr, AstSeparatedList};
+use oak_core::syntax_ext::AnyRStatementExt;
+use oak_semantic::names::RIdentifierExt;
+use oak_semantic::semantic_index::{Call, CallKind, ScopeId, SemanticIndex, UseId};
+use rustc_hash::{FxBuildHasher, FxHashMap};
 
 #[derive(Debug, Clone)]
 pub(super) struct IfRegion {
@@ -18,20 +20,38 @@ pub(super) struct IfRegion {
 }
 
 pub(super) fn expressions(root: &RRoot) -> Result<Vec<AnyRExpression>, String> {
-    let expressions = root
-        .syntax()
+    root.syntax()
         .descendants()
         .filter_map(AnyRExpression::cast)
-        .collect::<Vec<_>>();
-    if root
-        .syntax()
-        .descendants()
-        .filter_map(RIdentifier::cast)
-        .any(|name| identifier_name(&name).is_none())
-    {
-        return Err("escaped identifiers have no established Oak binding identity".into());
+        .map(|expression| {
+            let is_readable = match &expression {
+                AnyRExpression::RIdentifier(name) => identifier_name(name).is_some(),
+                AnyRExpression::RNamespaceExpression(access) => [access.left(), access.right()]
+                    .into_iter()
+                    .all(|name| name.is_ok_and(|name| node_name(&name).is_some())),
+                _ => true,
+            };
+            is_readable
+                .then_some(expression)
+                .ok_or_else(|| "identifier has no established literal name".into())
+        })
+        .collect()
+}
+
+pub(super) struct IndexedNodes<'a>(FxHashMap<AstPtr<AnyRExpression>, &'a AnyRExpression>);
+
+impl<'a> IndexedNodes<'a> {
+    pub(super) fn new(expressions: &'a [AnyRExpression]) -> Self {
+        let mut nodes = FxHashMap::with_capacity_and_hasher(expressions.len(), FxBuildHasher);
+        for expression in expressions {
+            nodes.entry(AstPtr::new(expression)).or_insert(expression);
+        }
+        Self(nodes)
     }
-    Ok(expressions)
+
+    pub(super) fn of(&self, call: &Call) -> &'a AnyRExpression {
+        self.0[&call.node]
+    }
 }
 
 pub(super) struct FunctionCall {
@@ -41,17 +61,14 @@ pub(super) struct FunctionCall {
 }
 
 pub(super) fn function_calls(
-    root: &RRoot,
+    nodes: &IndexedNodes<'_>,
     index: &SemanticIndex,
 ) -> Result<Vec<FunctionCall>, String> {
     let mut calls = Vec::new();
     for call in index.calls() {
-        let AnyRExpression::RCall(node) = call.node.to_node(root.syntax()) else {
+        let AnyRExpression::RCall(node) = nodes.of(call) else {
             continue;
         };
-        if call.kind != CallKind::Function {
-            continue;
-        }
         let arguments = node.arguments().map_err(|error| error.to_string())?;
         for argument in arguments.items().iter() {
             let argument = argument.map_err(|error| error.to_string())?;
@@ -62,39 +79,26 @@ pub(super) fn function_calls(
                 }
             }
         }
-        calls.push(FunctionCall {
-            scope: call.scope,
-            use_id: call.use_id,
-            node,
-        });
+        if call.kind == CallKind::Function {
+            calls.push(FunctionCall {
+                scope: call.scope,
+                use_id: call.use_id,
+                node: node.clone(),
+            });
+        }
     }
     Ok(calls)
 }
 
-pub(super) fn if_regions(root: &RRoot, index: &SemanticIndex) -> Vec<IfRegion> {
+pub(super) fn if_regions(nodes: &IndexedNodes<'_>, index: &SemanticIndex) -> Vec<IfRegion> {
     index
         .calls()
         .iter()
-        .filter(|call| call.kind == CallKind::Control)
-        .filter_map(|call| match call.node.to_node(root.syntax()) {
-            AnyRExpression::RIfStatement(statement) => if_region(&statement),
+        .filter_map(|call| match nodes.of(call) {
+            AnyRExpression::RIfStatement(statement) => if_region(statement),
             _ => None,
         })
         .collect()
-}
-
-pub(super) fn is_replacement_target(call: &RCall) -> bool {
-    call.syntax()
-        .parent()
-        .and_then(RBinaryExpression::cast)
-        .is_some_and(|binary| {
-            binary
-                .left()
-                .is_ok_and(|left| left.syntax() == call.syntax())
-                && binary
-                    .operator()
-                    .is_ok_and(|operator| matches!(operator.text_trimmed(), "<-" | "<<-"))
-        })
 }
 
 pub(super) fn node_range(node: &impl AstNode<Language = RLanguage>) -> TextRange {
@@ -132,8 +136,7 @@ pub(super) fn static_arg_of(expression: &AnyRExpression) -> Option<StaticArg> {
 }
 
 pub(super) fn identifier_name(identifier: &RIdentifier) -> Option<String> {
-    let name = identifier.name_text();
-    (!name.contains(['\\', '`'])).then_some(name)
+    identifier.symbol_name()
 }
 
 pub(super) fn node_name(node: &impl AstNode<Language = RLanguage>) -> Option<String> {

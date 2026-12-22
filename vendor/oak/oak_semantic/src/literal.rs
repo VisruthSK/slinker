@@ -17,10 +17,16 @@ pub fn string_value(literal: &RStringValue) -> Option<String> {
     if is_raw {
         return Some(content.to_string());
     }
-    decode(&content.to_string())
+    decode(&content.to_string(), true)
 }
 
-fn decode(content: &str) -> Option<String> {
+/// The name a backtick-quoted identifier with this content denotes. R allows the
+/// escapes of a string here, except for the unicode ones.
+pub(crate) fn decode_name(content: &str) -> Option<String> {
+    decode(content, false)
+}
+
+fn decode(content: &str, allows_unicode_escapes: bool) -> Option<String> {
     let mut characters = content.chars().peekable();
     let mut decoded = String::with_capacity(content.len());
     let mut has_byte_escape = false;
@@ -50,11 +56,11 @@ fn decode(content: &str) -> Option<String> {
                 let first = first.to_digit(8)?;
                 ascii(rest.map_or(first, |(value, count)| first * 8u32.pow(count) + value))?
             },
-            'u' => {
+            'u' if allows_unicode_escapes => {
                 has_unicode_escape = true;
                 unicode(&mut characters, 4)?
             },
-            'U' => {
+            'U' if allows_unicode_escapes => {
                 has_unicode_escape = true;
                 unicode(&mut characters, 8)?
             },

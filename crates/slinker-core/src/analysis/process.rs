@@ -10,8 +10,8 @@ use crate::ir::ExternalBindingAccess;
 use crate::package::EnvironmentLabel;
 use crate::package::PackageRole;
 use crate::package::{
-    BindingName, BindingRepresentation, CanonicalSyntax, ClosureSource, Digest, MemberPath,
-    ObjectImage, ObjectKind, PackageId, PackageImage, PackageProvider, SyntaxValidation,
+    BindingName, BindingRepresentation, CanonicalSyntax, ClosureSource, MemberPath, ObjectImage,
+    ObjectKind, PackageId, PackageImage, PackageProvider, SyntaxValidation,
 };
 use crate::profile::{self, Counter, Probe};
 use crate::syntax::{
@@ -681,11 +681,13 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 continue;
             }
             if let Some(callable) = callable_target(&resolved)
-                && !expression.calls.iter().any(|call| {
-                    call.qualification.is_none()
-                        && call.span.start == reference.span.start
-                        && call.callee.as_str() == reference.name.as_str()
-                })
+                && !expression
+                    .calls
+                    .starting_at(reference.span.start)
+                    .any(|call| {
+                        call.qualification.is_none()
+                            && call.callee.as_str() == reference.name.as_str()
+                    })
             {
                 let invocation =
                     self.base_apply_invocation(site, parsed, expression, &reference.span)?;
@@ -712,11 +714,13 @@ impl<P: PackageProvider> AnalyzerState<P> {
             if !self.guards_active(site, &reference.guards, &reference.span)? {
                 continue;
             }
-            let direct = expression.calls.iter().any(|call| {
-                call.qualification.is_some()
-                    && call.span.start == reference.span.start
-                    && call.callee.as_str() == reference.symbol.as_str()
-            });
+            let direct = expression
+                .calls
+                .starting_at(reference.span.start)
+                .any(|call| {
+                    call.qualification.is_some()
+                        && call.callee.as_str() == reference.symbol.as_str()
+                });
             self.namespace_access(
                 site.node,
                 site.package,
@@ -728,9 +732,10 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 },
             )?;
             if let Some(foreign) = self.known_package(&reference.package)
-                && !expression.calls.iter().any(|call| {
-                    call.qualification.is_some() && call.span.start == reference.span.start
-                })
+                && !expression
+                    .calls
+                    .starting_at(reference.span.start)
+                    .any(|call| call.qualification.is_some())
             {
                 self.record_escape(CallableId {
                     package: foreign,
@@ -932,7 +937,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
             .parses
             .lock()
             .register(key.clone(), &self.packages.name(id), text);
-        let CanonicalSyntax::Stable(normalized) = self.packages.canonical_syntax(text)? else {
+        let CanonicalSyntax::Stable(shape) = self.packages.canonical_syntax(text)? else {
             self.diagnostic(
                 owner_node,
                 id,
@@ -946,9 +951,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
             self.parses.lock().block(key);
             return Ok(None);
         };
-        self.parses
-            .lock()
-            .record_shape(key, Digest::of(&normalized));
+        self.parses.lock().record_shape(key, shape);
         Ok(Some(source))
     }
 

@@ -1,19 +1,20 @@
 use super::{
-    Declarations, IfRegion, OakParseContext, Translation, ast_span, call_arguments, call_spanning,
-    is_base_call, node_name, node_range, phase_for_scope, sole_positional_argument, static_arg_of,
+    Declarations, IfRegion, OakParseContext, Translation, ast_span, call_arguments, is_base_call,
+    lexical_scope, node_name, node_range, phase_for_scope, sole_positional_argument, static_arg_of,
     text_offset,
 };
 use crate::package::Atom;
 use crate::syntax::facts::{
-    ActiveBindingDef, CallArgument, CallSite, CalleeKind, NamespaceInfoRead, NamespaceInfoReceiver,
-    NamespaceUse, NamespaceUseKind, PackageRef, StaticArg, StaticEnvironment,
+    ActiveBindingDef, CallArgument, CallSite, CalleeKind, Calls, NamespaceInfoRead,
+    NamespaceInfoReceiver, NamespaceUse, NamespaceUseKind, PackageRef, StaticArg,
+    StaticEnvironment,
 };
 use crate::syntax::source::{SourceId, Span};
 use air_r_syntax::{AnyRExpression, RBinaryExpression, RNamespaceExpression};
 use biome_rowan::{AstNode, AstSeparatedList};
-use oak_semantic::semantic_index::NamespaceAccessKind;
+use oak_semantic::semantic_index::{CallKind, NamespaceAccessKind};
 use oak_semantic::value_origins::ValueOrigins;
-use std::collections::HashMap;
+use rustc_hash::FxHashMap;
 
 const NAMESPACE_INFO: &str = ".__NAMESPACE__.";
 
@@ -110,25 +111,30 @@ fn namespace_info_receiver(receiver: &AnyRExpression) -> NamespaceInfoReceiver {
 pub(super) fn namespace_access_facts(
     translation: Translation<'_>,
     live_calls: &mut Vec<CallSite>,
-) -> Result<Vec<PackageRef>, String> {
+) -> Vec<PackageRef> {
     let Translation {
         source,
         index,
-        scopes,
         declarations,
-        function_calls,
         root,
+        nodes,
         values,
-        ..
     } = translation;
-    let calls = function_calls
+    let calls = index
+        .calls()
         .iter()
         .filter(|call| call.use_id.is_none())
         .filter_map(|call| {
-            let callee = node_range(&call.node.function().ok()?);
-            Some(((callee.start, callee.end), call))
+            let AnyRExpression::RCall(node) = nodes.of(call) else {
+                return None;
+            };
+            let callee = node_range(&node.function().ok()?);
+            Some((
+                (callee.start, callee.end, call.kind == CallKind::Operation),
+                (call.scope, node),
+            ))
         })
-        .collect::<HashMap<_, _>>();
+        .collect::<FxHashMap<_, _>>();
     let mut package_refs = Vec::new();
     for access in index.namespace_accesses() {
         let start = text_offset(access.offset());
@@ -143,55 +149,44 @@ pub(super) fn namespace_access_facts(
             .expect("Oak namespace access belongs to the indexed Air tree");
         let access_end = node_range(&namespace).end;
         let internal = matches!(access.kind(), NamespaceAccessKind::Internal);
-        let package = namespace
-            .left()
-            .ok()
-            .and_then(|node| node_name(&node))
-            .ok_or("namespace package name is not an established literal")?;
-        let symbol = namespace
-            .right()
-            .ok()
-            .and_then(|node| node_name(&node))
-            .ok_or("namespace binding name is not an established literal")?;
+        let (package, symbol) = (access.package(), access.symbol());
+        let written = namespace.right().ok().and_then(|node| node_name(&node));
+        let is_replacement = written.as_deref() != Some(symbol);
         package_refs.push(PackageRef {
-            package: package.as_str().into(),
-            symbol: symbol.as_str().into(),
+            package: package.into(),
+            symbol: symbol.into(),
             internal,
             guards: Vec::new(),
             span: Span::new(*source, start, access_end),
         });
 
-        if let Some(call) = calls.get(&(start, access_end)) {
-            let raw = &call.node;
-            let scope = call.scope;
-            let Some((lexical_scope, arguments)) =
-                call_arguments(source, values, index, scopes, raw)
-            else {
+        if let Some(&(scope, raw)) = calls.get(&(start, access_end, is_replacement)) {
+            let Some(arguments) = call_arguments(source, values, index, scope, raw) else {
                 continue;
             };
             live_calls.push(CallSite {
-                callee: Atom::from(symbol.as_str()),
+                callee: Atom::from(symbol),
                 callee_kind: CalleeKind::DefinitelyExternal,
                 qualification: Some(if internal {
-                    crate::syntax::QualifiedCall::Internal(Atom::from(package.as_str()))
+                    crate::syntax::QualifiedCall::Internal(Atom::from(package))
                 } else {
-                    crate::syntax::QualifiedCall::Exported(Atom::from(package.as_str()))
+                    crate::syntax::QualifiedCall::Exported(Atom::from(package))
                 }),
                 arguments,
-                scope: lexical_scope,
+                scope: lexical_scope(scope),
                 phase: phase_for_scope(index, scope),
                 guards: Vec::new(),
                 span: Span::new(*source, node_range(raw).start, node_range(raw).end),
             });
         }
     }
-    Ok(package_refs)
+    package_refs
 }
 
 pub(super) fn collect_active_bindings(
     source: SourceId,
     context: &OakParseContext,
-    calls: &[CallSite],
+    calls: &Calls,
     values: &ValueOrigins<'_>,
     expressions: &[AnyRExpression],
     if_regions: &[IfRegion],
@@ -235,7 +230,7 @@ pub(super) fn collect_active_bindings(
 
 fn environment_target(
     context: &OakParseContext,
-    calls: &[CallSite],
+    calls: &Calls,
     values: &ValueOrigins<'_>,
     expressions: &[AnyRExpression],
     argument: &CallArgument,
@@ -251,7 +246,7 @@ fn environment_target(
     if !origins.is_complete {
         return None;
     }
-    static_environment(context, call_spanning(calls, node_range(producer))?)
+    static_environment(context, calls.spanning(node_range(producer))?)
 }
 
 fn static_environment(context: &OakParseContext, call: &CallSite) -> Option<StaticEnvironment> {
@@ -293,7 +288,7 @@ pub(super) fn collect_namespace_uses(
     source: SourceId,
     expressions: &[AnyRExpression],
     values: &ValueOrigins<'_>,
-    calls: &[CallSite],
+    calls: &Calls,
     declarations: &Declarations,
 ) -> Vec<NamespaceUse> {
     let mut uses = Vec::new();
@@ -304,7 +299,7 @@ pub(super) fn collect_namespace_uses(
         return uses;
     }
     let produced_by = |expression: &AnyRExpression| {
-        let call = call_spanning(calls, node_range(expression))?;
+        let call = calls.spanning(node_range(expression))?;
         Some((static_environment_candidate(call)?, call.id()))
     };
     for expression in expressions {

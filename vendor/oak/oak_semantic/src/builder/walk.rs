@@ -22,9 +22,7 @@ use biome_rowan::SyntaxNodeCast;
 use biome_rowan::TextRange;
 use biome_rowan::TextSize;
 use biome_rowan::WalkEvent;
-use oak_core::syntax_ext::AnyRSelectorExt;
 use oak_core::syntax_ext::AnyRStatementExt;
-use oak_core::syntax_ext::RIdentifierExt;
 use smallvec::SmallVec;
 
 use super::assignment_name;
@@ -41,6 +39,8 @@ use crate::effects::AssignBinding;
 use crate::effects::ResolvedArgumentEffect;
 use crate::effects::ResolvedArgumentEffects;
 use crate::effects::TargetAccess;
+use crate::names::AnyRSelectorExt;
+use crate::names::RIdentifierExt;
 use crate::resolver::ImportsResolver;
 use crate::semantic_index::AttachRegion;
 use crate::semantic_index::CalleeDependency;
@@ -79,6 +79,10 @@ impl<R: ImportsResolver> SemanticIndexBuilder<R> {
         if !matches!(expr, AnyRExpression::RBinaryExpression(bin) if is_assignment(bin)) {
             self.record_call(expr);
         }
+        self.walk_parts(expr);
+    }
+
+    fn walk_parts(&mut self, expr: &AnyRExpression) {
         match expr {
             AnyRExpression::RIdentifier(ident) => {
                 let name = ident.name_text();
@@ -152,6 +156,7 @@ impl<R: ImportsResolver> SemanticIndexBuilder<R> {
                     Ok(AnyRExpression::RIdentifier(_)) | Err(_) => {},
                     Ok(func) => self.walk_expression(&func),
                 }
+                self.record_data_mask(call);
 
                 if let Some(effects) = self.argument_effects(call) {
                     self.walk_nse_call(call, effects)
@@ -473,8 +478,16 @@ impl<R: ImportsResolver> SemanticIndexBuilder<R> {
 
         let Some((name, range)) = assignment_name(&target) else {
             // Complex target (`x$foo <- rhs`, `x[1] <- rhs`, etc.) does
-            // not represent a binding. We recurse for uses.
-            self.walk_expression(&target);
+            // not represent a binding. We recurse for uses. The target itself is
+            // not a call: `names(x) <- v` runs `names<-`, never `names`.
+            match &target {
+                AnyRExpression::RCall(call) => {
+                    if let Ok(arguments) = call.arguments() {
+                        self.walk_arguments(&arguments.items());
+                    }
+                },
+                _ => self.walk_parts(&target),
+            }
             return;
         };
 
@@ -517,6 +530,10 @@ impl<R: ImportsResolver> SemanticIndexBuilder<R> {
     }
 
     fn walk_namespace_access(&mut self, expr: &RNamespaceExpression) {
+        self.record_namespace_access(expr, "");
+    }
+
+    pub(super) fn record_namespace_access(&mut self, expr: &RNamespaceExpression, suffix: &str) {
         let Ok(operator) = expr.operator() else {
             return;
         };
@@ -542,7 +559,12 @@ impl<R: ImportsResolver> SemanticIndexBuilder<R> {
         let offset = expr.syntax().text_trimmed_range().start();
         self.walk
             .namespace_accesses
-            .push(NamespaceAccess::new(package, symbol, kind, offset));
+            .push(NamespaceAccess::new(
+                package,
+                format!("{symbol}{suffix}"),
+                kind,
+                offset,
+            ));
     }
 
     // Handle effects recognised by the scan and emit semantic calls
@@ -574,6 +596,19 @@ impl<R: ImportsResolver> SemanticIndexBuilder<R> {
         {
             self.walk_assign_call(call);
         }
+    }
+
+    fn record_data_mask(&mut self, call: &RCall) {
+        let mask = self
+            .scan
+            .call_resolutions
+            .get(&call.syntax().text_trimmed_range())
+            .and_then(|resolution| resolution.data_mask);
+        let Some(mask) = mask else { return };
+        let masked = mask.masked(call);
+        self.walk
+            .data_masks
+            .extend(masked.iter().map(|value| value.syntax().text_trimmed_range()));
     }
 
     fn walk_attach_call(&mut self, call: &aether_syntax::RCall, package: String) {

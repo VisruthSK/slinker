@@ -40,7 +40,6 @@ use aether_syntax::RSyntaxKind;
 use biome_rowan::AstNode;
 use biome_rowan::TextRange;
 use biome_rowan::TextSize;
-use oak_core::syntax_ext::RIdentifierExt;
 use oak_index_vec::Idx;
 use oak_index_vec::IndexVec;
 use rustc_hash::FxHashMap;
@@ -54,6 +53,7 @@ use scan::OpenScope;
 use smallvec::SmallVec;
 
 use crate::literal::string_value;
+use crate::names::RIdentifierExt;
 use crate::resolver::ImportsResolver;
 use crate::semantic_index::BindingTimelineBuilder;
 use crate::semantic_index::Call;
@@ -210,6 +210,7 @@ struct WalkState {
     loop_jumps: Vec<(ScopeId, Vec<FlowSnapshot>)>,
     super_targets: FxHashMap<TextRange, SuperTarget>,
     calls: Vec<Call>,
+    data_masks: Vec<TextRange>,
     /// How many `evalq()`-like arguments enclose the current expression.
     captured_depth: usize,
 }
@@ -274,6 +275,7 @@ impl<R: ImportsResolver> SemanticIndexBuilder<R> {
                 loop_jumps: Vec::new(),
                 super_targets: FxHashMap::default(),
                 calls: Vec::new(),
+            data_masks: Vec::new(),
                 captured_depth: 0,
             },
         }
@@ -426,6 +428,7 @@ impl<R: ImportsResolver> SemanticIndexBuilder<R> {
         );
         index.super_targets = self.walk.super_targets;
         index.calls = self.walk.calls;
+        index.data_masks = self.walk.data_masks;
         index
     }
 }

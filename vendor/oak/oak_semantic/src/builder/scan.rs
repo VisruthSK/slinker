@@ -17,7 +17,6 @@ use biome_rowan::TextRange;
 use biome_rowan::TextSize;
 use biome_rowan::WalkEvent;
 use oak_core::syntax_ext::AnyRStatementExt;
-use oak_core::syntax_ext::RIdentifierExt;
 use rustc_hash::FxHashMap;
 use rustc_hash::FxHashSet;
 
@@ -30,11 +29,13 @@ use super::is_super_assignment;
 use super::SemanticIndexBuilder;
 use crate::effects::AssignBinding;
 use crate::effects::CalleeResolution;
+use crate::effects::DataMask;
 use crate::effects::ResolvedArgumentEffect;
 use crate::effects::ResolvedArgumentEffects;
 use crate::effects::ScopeContext;
 use crate::effects::SourcePath;
 use crate::effects::SourceTarget;
+use crate::names::RIdentifierExt;
 use crate::resolver::ImportsResolver;
 use crate::resolver::SourceResolution;
 use crate::semantic_index::AmbiguityReason;
@@ -401,15 +402,16 @@ impl<R: ImportsResolver> SemanticIndexBuilder<R> {
     /// record its decisions for the walk to reuse. The callee is resolved once
     /// through [`resolve_effects`].
     fn scan_call(&mut self, call: &RCall) {
-        let (arg_effects, attach, source, assign, ends_path) = match self.resolve_effects(call) {
+        let (arg_effects, attach, source, assign, ends_path, data_mask) = match self.resolve_effects(call) {
             Some(effects) => (
                 effects.arguments,
                 effects.attach,
                 effects.source,
                 effects.assign,
                 effects.ends_path,
+                effects.data_mask,
             ),
-            None => (None, None, None, None, false),
+            None => (None, None, None, None, false, None),
         };
 
         // Eager argument bodies must not see the enclosing call's attach,
@@ -423,6 +425,14 @@ impl<R: ImportsResolver> SemanticIndexBuilder<R> {
                 .entry(call.syntax().text_trimmed_range())
                 .or_default()
                 .ends_path = true;
+        }
+
+        if data_mask.is_some() {
+            self.scan
+                .call_resolutions
+                .entry(call.syntax().text_trimmed_range())
+                .or_default()
+                .data_mask = data_mask;
         }
 
         if let Some(package) = attach {
@@ -981,6 +991,7 @@ pub(super) struct CallResolution {
     pub(super) source: Vec<SourcedFile>,
     pub(super) assign: Vec<AssignBinding>,
     pub(super) ends_path: bool,
+    pub(super) data_mask: Option<DataMask>,
 }
 
 /// A single file a `source()` call brings in: its statically-extracted path and

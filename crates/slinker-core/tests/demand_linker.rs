@@ -226,7 +226,7 @@ impl PackageProvider for FakeProvider {
     }
 
     fn canonical_syntax(&self, source: &str) -> Result<CanonicalSyntax> {
-        Ok(CanonicalSyntax::Stable(source.to_owned()))
+        Ok(CanonicalSyntax::Stable(Digest::of(source)))
     }
 }
 

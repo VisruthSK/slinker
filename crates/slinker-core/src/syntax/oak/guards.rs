@@ -1,60 +1,21 @@
 use super::census::{IfRegion, node_range};
 use super::context::OakParseContext;
 use super::proofs::is_base_call;
-use super::{CallSite, static_first_string};
-use crate::syntax::facts::{NameRef, PackageGuard, PackageRef, StaticArg, SyntaxEffect};
-use crate::syntax::source::TextRange;
-use air_r_syntax::AnyRExpression;
+use super::static_first_string;
+use crate::syntax::facts::{Calls, PackageGuard, StaticArg};
+use crate::syntax::source::{Span, TextRange};
 use biome_rowan::AstNode;
+use oak_semantic::conditions::implied_by;
 use oak_semantic::semantic_index::SemanticIndex;
 
-pub(super) fn apply_guard_regions_to_references(
+pub(super) fn apply_guard_regions<'a>(
     regions: &[(TextRange, PackageGuard)],
-    references: &mut [NameRef],
+    guarded: impl Iterator<Item = (&'a Span, &'a mut Vec<PackageGuard>)>,
 ) {
-    for (range, guard) in regions {
-        for reference in references.iter_mut() {
-            if range.contains_range(reference.span.range()) {
-                push_guard(&mut reference.guards, guard.clone());
-            }
-        }
-    }
-}
-
-pub(super) fn apply_guard_regions_to_package_refs(
-    regions: &[(TextRange, PackageGuard)],
-    references: &mut [PackageRef],
-) {
-    for (range, guard) in regions {
-        for reference in references.iter_mut() {
-            if range.contains_range(reference.span.range()) {
-                push_guard(&mut reference.guards, guard.clone());
-            }
-        }
-    }
-}
-
-pub(super) fn apply_guard_regions_to_calls(
-    regions: &[(TextRange, PackageGuard)],
-    calls: &mut [CallSite],
-) {
-    for (range, guard) in regions {
-        for call in calls.iter_mut() {
-            if range.contains_range(call.span.range()) {
-                push_guard(&mut call.guards, guard.clone());
-            }
-        }
-    }
-}
-
-pub(super) fn apply_guard_regions_to_effects(
-    regions: &[(TextRange, PackageGuard)],
-    effects: &mut [SyntaxEffect],
-) {
-    for (range, guard) in regions {
-        for effect in effects.iter_mut() {
-            if range.contains_range(effect.span.range()) {
-                push_guard(&mut effect.guards, guard.clone());
+    for (span, guards) in guarded {
+        for (range, guard) in regions {
+            if range.contains_range(span.range()) {
+                push_guard(guards, guard.clone());
             }
         }
     }
@@ -64,7 +25,7 @@ pub(super) fn if_guard_regions(
     context: &OakParseContext,
     index: &SemanticIndex,
     regions: &[IfRegion],
-    calls: &[CallSite],
+    calls: &Calls,
 ) -> Vec<(TextRange, PackageGuard)> {
     let mut guards = Vec::new();
     for region in regions {
@@ -72,12 +33,11 @@ pub(super) fn if_guard_regions(
         if !context.resolves_to_base("if") || index.resolve("if", scope).is_some() {
             continue;
         }
-        let mut required = Vec::new();
-        required_calls(&region.condition, context, index, &mut required);
-        for range in required {
+        let is_base = |name: &str| context.resolves_to_base(name);
+        for implied in implied_by(&region.condition, index, &is_base) {
             let Some(call) = calls
-                .iter()
-                .find(|call| call.span.range() == range && is_base_call(context, call))
+                .spanning(node_range(&implied))
+                .filter(|call| is_base_call(context, call))
             else {
                 continue;
             };
@@ -99,7 +59,7 @@ pub(super) fn if_guard_regions(
 
 pub(super) fn hook_guard_regions(
     context: &OakParseContext,
-    calls: &[CallSite],
+    calls: &Calls,
 ) -> Vec<(TextRange, PackageGuard)> {
     let mut guards = Vec::new();
     for call in calls {
@@ -138,38 +98,6 @@ pub(super) fn hook_guard_regions(
         }
     }
     guards
-}
-
-fn required_calls(
-    condition: &AnyRExpression,
-    context: &OakParseContext,
-    index: &SemanticIndex,
-    required: &mut Vec<TextRange>,
-) {
-    match condition {
-        AnyRExpression::RCall(call) => required.push(node_range(call)),
-        AnyRExpression::RParenthesizedExpression(parentheses) => {
-            if let Ok(body) = parentheses.body() {
-                required_calls(&body, context, index, required);
-            }
-        }
-        AnyRExpression::RBinaryExpression(binary) => {
-            let Ok(operator) = binary.operator() else {
-                return;
-            };
-            let name = operator.text_trimmed();
-            let (scope, _) = index.scope_at(binary.range().start());
-            if name == "&&"
-                && context.resolves_to_base(name)
-                && index.resolve(name, scope).is_none()
-                && let (Ok(left), Ok(right)) = (binary.left(), binary.right())
-            {
-                required_calls(&left, context, index, required);
-                required_calls(&right, context, index, required);
-            }
-        }
-        _ => {}
-    }
 }
 
 pub(super) fn push_guard(guards: &mut Vec<PackageGuard>, guard: PackageGuard) {
