@@ -12,10 +12,6 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
-defaults:
-  run:
-    shell: bash
-
 jobs:
   foil:
     name: Foil
@@ -37,6 +33,12 @@ jobs:
       - uses: r-lib/actions/setup-r-dependencies@v2
         with:
           packages: any::testthat
+
+      - name: Expose the library as R's default, because slinker ignores R_LIBS_USER
+        run: |
+          default="$(env -u R_LIBS_USER Rscript -e 'cat(path.expand(Sys.getenv("R_LIBS_USER")))')"
+          mkdir -p "$(dirname "$default")"
+          ln -s "$R_LIBS_USER" "$default"
 
       - uses: dtolnay/rust-toolchain@stable
 
