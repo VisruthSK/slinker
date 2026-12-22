@@ -117,14 +117,11 @@ Provenance explains a result and never decides one: finalization reads typed req
 Slinker keeps a persistent cache of installed-package inspection results (package indexes, binding images, private environments, syntax normalizations, dispatch queries). Entries are keyed by the exact installed image, target R, and analyzer schema, and stored in a SQLite database per schema.
 
 ```text
-slinker cache                  location and total size per analyzer schema
-slinker cache list             every cached package: version, image fingerprint, cache key, counts, size
-slinker cache list --full      untruncated fingerprints and keys
-slinker cache --json           everything above as one JSON document
-slinker cache path             the cache directory
-slinker cache clear            delete everything
-slinker cache clear PKG...     delete the entries of the named packages
-slinker cache clear --obsolete delete caches written by older analyzer versions
+slinker cache dir              print the cache directory
+slinker cache size             print the cache size
+slinker cache clean            delete everything
+slinker cache clean PKG...     delete the entries of the named packages
+slinker cache prune            delete caches written by other analyzer versions
 ```
 
 ## Environment

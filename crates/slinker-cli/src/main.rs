@@ -246,7 +246,6 @@ impl UserCommand {
             Self::Build(args) => args.json.format(),
             Self::Check(args) => args.json.format(),
             Self::Analyze(args) => args.json.format(),
-            Self::Cache(args) if args.wants_json() => OutputFormat::Json,
             Self::Why(_) | Self::Path(_) | Self::Cache(_) => OutputFormat::Text,
         }
     }
