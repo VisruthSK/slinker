@@ -1,0 +1,16 @@
+repetitions = 20
+block-size = 4
+interval = [0.5, 0.8, 0.9]
+output-dir = "target/foil"
+timeout = 300
+worktree-startup = ["cargo", "build", "--release", "--locked", "--bin", "slinker"]
+command = ["target/release/slinker", "analyze", "testthat", "--threads", "4", "--json"]
+
+[env]
+SLINKER_CACHE_DIR = "target/foil-cache"
+
+[benchmarks.analyze-cold]
+startup-each-run = ["git", "clean", "-fdxq", "--", "target/foil-cache"]
+
+[benchmarks.analyze-warm]
+startup = ["target/release/slinker", "analyze", "testthat", "--threads", "4", "--json"]
