@@ -329,6 +329,9 @@ pub trait PackageProvider: PackageResolver {
     fn prefetch_canonical_syntax(&self, _sources: &[&str]) -> Result<()> {
         Ok(())
     }
+    fn queue_binding_images(&self, _package: &InstalledPackage, _names: &[&str]) -> Result<()> {
+        Ok(())
+    }
 }
 
 struct Memo<K, V> {
@@ -961,6 +964,17 @@ impl PackageProvider for PackageStore {
 
     fn binding_image(&self, package: &InstalledPackage, name: &str) -> Result<Arc<PackageImage>> {
         self.load_binding(package, name)
+    }
+
+    fn queue_binding_images(&self, package: &InstalledPackage, names: &[&str]) -> Result<()> {
+        let batcher = self.binding_batcher(&package.identity);
+        let index = self.index(package)?;
+        for name in names {
+            if index.binding_names.contains(name) {
+                self.submit_binding(&batcher, package, &index, name);
+            }
+        }
+        Ok(())
     }
 
     fn resource_exists(&self, package: &InstalledPackage, path: &ResourcePath) -> Result<bool> {

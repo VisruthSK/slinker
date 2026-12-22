@@ -242,6 +242,11 @@ impl<P: PackageProvider> TargetUniverse<P> {
     pub fn prefetch_canonical_syntax(&self, sources: &[&str]) -> Result<()> {
         self.store.prefetch_canonical_syntax(sources)
     }
+
+    pub fn queue_binding_images(&self, id: PackageId, names: &[&str]) -> Result<()> {
+        self.store
+            .queue_binding_images(&self.entry(id).package, names)
+    }
 }
 
 fn is_platform(package: &InstalledPackage) -> bool {
