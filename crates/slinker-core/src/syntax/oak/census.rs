@@ -22,11 +22,17 @@ pub(super) fn expressions(root: &RRoot) -> Result<Vec<AnyRExpression>, String> {
     root.syntax()
         .descendants()
         .filter_map(AnyRExpression::cast)
-        .map(|expression| match &expression {
-            AnyRExpression::RIdentifier(name) if identifier_name(name).is_none() => {
-                Err("identifier has no established literal name".into())
-            }
-            _ => Ok(expression),
+        .map(|expression| {
+            let is_readable = match &expression {
+                AnyRExpression::RIdentifier(name) => identifier_name(name).is_some(),
+                AnyRExpression::RNamespaceExpression(access) => [access.left(), access.right()]
+                    .into_iter()
+                    .all(|name| name.is_ok_and(|name| node_name(&name).is_some())),
+                _ => true,
+            };
+            is_readable
+                .then_some(expression)
+                .ok_or_else(|| "identifier has no established literal name".into())
         })
         .collect()
 }

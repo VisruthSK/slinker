@@ -110,7 +110,7 @@ fn namespace_info_receiver(receiver: &AnyRExpression) -> NamespaceInfoReceiver {
 pub(super) fn namespace_access_facts(
     translation: Translation<'_>,
     live_calls: &mut Vec<CallSite>,
-) -> Result<Vec<PackageRef>, String> {
+) -> Vec<PackageRef> {
     let Translation {
         source,
         index,
@@ -178,7 +178,7 @@ pub(super) fn namespace_access_facts(
             });
         }
     }
-    Ok(package_refs)
+    package_refs
 }
 
 pub(super) fn collect_active_bindings(
