@@ -32,7 +32,7 @@ Effective installed namespace metadata is the authority for imports, exports, S3
 
 Target capture does not enumerate the installed package universe. Package discovery stays demand-driven: each package name is located and fingerprinted once, the first time retained code needs it, and that answer, including absence, is frozen for the invocation.
 
-Installed package identities use SHA-256 fingerprints computed from current file bytes.
+Installed package identities use BLAKE3 fingerprints computed from current file bytes.
 
 ## Syntax and semantics
 
@@ -54,7 +54,7 @@ Binding facts come from Oak alone. Slinker builds Oak from `vendor/oak/oak_seman
 
 ## Cache
 
-Disposable typed artifacts use schema `slinker-analysis-v1` and a SQLite database per schema directory. Keys include the installed image and target R. Reads verify the serialized bytes against their SHA-256 digest before decoding them. Corrupt entries or an unavailable database are cache misses, and a corrupt entry is deleted so the next publication replaces it. A syntax normalization stores only the digest of R's canonical form, never its text. SQLite owns indexing and atomic publication; each invocation commits its artifact transaction when the cache closes. WAL permits readers alongside a writer. Serialization and deserialization run outside the connection lock. Installed-package fingerprints frame entry kinds and relative paths, including empty directories, with content digests for the files analysis reads (`DESCRIPTION`, `NAMESPACE`, `Meta`, `R`, `data`, `libs`) and only sizes for the rest, such as help pages; unsupported filesystem entries are rejected. `slinker cache` measures and deletes these artifacts.
+Disposable typed artifacts use schema `slinker-analysis-v1` and a SQLite database per schema directory. Keys include the installed image and target R. Reads verify the serialized bytes against their BLAKE3 digest before decoding them. Corrupt entries or an unavailable database are cache misses, and a corrupt entry is deleted so the next publication replaces it. A syntax normalization stores only the digest of R's canonical form, never its text. SQLite owns indexing and atomic publication; each invocation commits its artifact transaction when the cache closes. WAL permits readers alongside a writer. Serialization and deserialization run outside the connection lock. Installed-package fingerprints frame entry kinds and relative paths, including empty directories, with content digests for the files analysis reads (`DESCRIPTION`, `NAMESPACE`, `Meta`, `R`, `data`, `libs`) and only sizes for the rest, such as help pages; unsupported filesystem entries are rejected. `slinker cache` measures and deletes these artifacts.
 
 ## Benchmarks
 
