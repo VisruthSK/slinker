@@ -589,14 +589,12 @@ invisible(loadNamespace("tools", lib.loc = R.home("library")))
 
 .slinker_mentioned_names <- function(environment, names) {
   as.character(unique(unlist(lapply(names, function(name) {
-    tryCatch({
-      value <- get(name, envir = environment, inherits = FALSE)
-      if (typeof(value) == "closure") {
-        all.names(as.call(c(
-          as.name("function"), as.list(formals(value)), body(value)
-        )))
-      }
-    }, error = function(error) NULL)
+    value <- get(name, envir = environment, inherits = FALSE)
+    if (typeof(value) == "closure") {
+      all.names(as.call(c(
+        as.name("function"), as.list(formals(value)), body(value)
+      )))
+    }
   }))))
 }
 

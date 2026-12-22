@@ -201,19 +201,7 @@ impl WorkerClient {
                         ))
                     })?;
                     self.images.insert(package, package_spec(&installed));
-                    let target = self.packages.target();
-                    let (replacement, actual) = Self::connect(
-                        target.r_home.clone(),
-                        target.libraries.clone(),
-                        self.lane,
-                        &self.executable,
-                    )?;
-                    if actual != *target {
-                        return Err(Error::Analysis(
-                            "target changed while replacing a failed inspection epoch".into(),
-                        ));
-                    }
-                    self.connection = replacement.connection;
+                    self.restart()?;
                     current = WorkerRequest::RegisterImages {
                         request_id: self.next_request(),
                         packages: self.images.values().cloned().collect(),
@@ -265,6 +253,44 @@ impl WorkerClient {
             },
             |response| match response {
                 WorkerResponse::PackageIndex { index, .. } => Some(index),
+                _ => None,
+            },
+        )
+    }
+
+    pub(crate) fn restart(&mut self) -> Result<()> {
+        let target = self.packages.target();
+        let (replacement, actual) = Self::connect(
+            target.r_home.clone(),
+            target.libraries.clone(),
+            self.lane,
+            &self.executable,
+        )?;
+        if actual != *target {
+            return Err(Error::Analysis(
+                "target changed while replacing a failed inspection epoch".into(),
+            ));
+        }
+        self.connection = replacement.connection;
+        Ok(())
+    }
+
+    pub(crate) fn binding(
+        &mut self,
+        package: &InstalledPackage,
+        name: &str,
+    ) -> Result<WorkerBinding> {
+        self.call(
+            "binding",
+            |request_id| WorkerRequest::Binding {
+                request_id,
+                package: package_spec(package),
+                name: name.into(),
+            },
+            |response| match response {
+                WorkerResponse::Binding { binding, .. } if binding.binding.name == name => {
+                    Some(binding)
+                }
                 _ => None,
             },
         )

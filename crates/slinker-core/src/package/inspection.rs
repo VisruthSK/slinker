@@ -254,7 +254,7 @@ impl<Q: Eq + Hash + Clone, V: Clone> Batcher<Q, V> {
         pending.split_off(pending.len().saturating_sub(BATCH))
     }
 
-    fn run(mut batch: Pending<Q, V>, guard: &mut LaneGuard<'_>, execute: Execute<'_, Q, V>) {
+    fn run(batch: Pending<Q, V>, guard: &mut LaneGuard<'_>, execute: Execute<'_, Q, V>) {
         let queries = batch
             .iter()
             .map(|(query, _)| query.clone())
@@ -277,10 +277,10 @@ impl<Q: Eq + Hash + Clone, V: Clone> Batcher<Q, V> {
                     slot.fill(Ok(value));
                 }
             }
-            Err(error) if batch.len() == 1 => batch.remove(0).1.fill(Err(error.to_string())),
-            Err(_) => {
-                for single in batch {
-                    Self::run(vec![single], guard, execute);
+            Err(error) => {
+                let message = error.to_string();
+                for (_, slot) in batch {
+                    slot.fill(Err(message.clone()));
                 }
             }
         }

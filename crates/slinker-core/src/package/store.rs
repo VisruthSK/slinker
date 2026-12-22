@@ -386,6 +386,13 @@ impl FetchedBinding {
             image: OnceLock::from(Ok(image)),
         })
     }
+
+    fn failed(error: &Error) -> Arc<Self> {
+        Arc::new(Self {
+            raw: Mutex::new(None),
+            image: OnceLock::from(Err(error.to_string())),
+        })
+    }
 }
 
 type BindingBatcher = Batcher<String, Arc<FetchedBinding>>;
@@ -882,18 +889,45 @@ impl PackageStore {
         names: &[String],
     ) -> Result<Vec<Arc<FetchedBinding>>> {
         let refs = names.iter().map(String::as_str).collect::<Vec<_>>();
-        let (bindings, reachable) = client.bindings(package, &refs)?;
+        let Ok((bindings, reachable)) = client.bindings(package, &refs) else {
+            return self.fetch_separately(package, client, names);
+        };
         for name in reachable.iter().rev() {
             self.submit_binding(batcher, package, index, name);
         }
         Ok(bindings
             .into_iter()
-            .map(|mut binding| {
-                let environments = self.deliver(&package.identity, &mut binding);
-                self.adopt_worker_normalizations(std::mem::take(&mut binding.normalizations));
-                FetchedBinding::from_worker(binding, environments)
-            })
+            .map(|binding| self.admit_binding(package, binding))
             .collect())
+    }
+
+    fn fetch_separately(
+        &self,
+        package: &InstalledPackage,
+        client: &mut WorkerClient,
+        names: &[String],
+    ) -> Result<Vec<Arc<FetchedBinding>>> {
+        client.restart()?;
+        names
+            .iter()
+            .map(|name| match client.binding(package, name) {
+                Ok(binding) => Ok(self.admit_binding(package, binding)),
+                Err(error) => {
+                    client.restart()?;
+                    Ok(FetchedBinding::failed(&error))
+                }
+            })
+            .collect()
+    }
+
+    fn admit_binding(
+        &self,
+        package: &InstalledPackage,
+        mut binding: WorkerBinding,
+    ) -> Arc<FetchedBinding> {
+        let environments = self.deliver(&package.identity, &mut binding);
+        self.adopt_worker_normalizations(std::mem::take(&mut binding.normalizations));
+        FetchedBinding::from_worker(binding, environments)
     }
 
     fn submit_binding(
