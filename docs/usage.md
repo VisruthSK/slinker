@@ -119,9 +119,9 @@ Slinker keeps a persistent cache of installed-package inspection results (packag
 ```text
 slinker cache dir              print the cache directory
 slinker cache size             print the cache size
-slinker cache clean            delete everything
-slinker cache clean PKG...     delete the entries of the named packages
-slinker cache prune            delete caches written by other analyzer versions
+slinker cache clean            delete everything; the next run rebuilds it
+slinker cache clean PKG...     delete everything cached for the named packages
+slinker cache prune            delete only leftovers from other slinker versions
 ```
 
 ## Environment
