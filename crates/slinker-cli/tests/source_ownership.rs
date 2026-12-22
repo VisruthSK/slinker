@@ -484,7 +484,7 @@ fn configured_root_native_audit_is_bound_to_source_and_frozen_once() {
         .build(&output)
         .expect("captured audit remains authoritative");
     assert!(SourceSession::prepare(&source, &options, r_home.clone()).is_err());
-    assert!(output.join("R/zzz-slinker-generated.R").is_file());
+    assert!(output.join("R/00-slinker-runtime.R").is_file());
     assert!(!output.join("src").exists());
     assert!(!output.join("configure").exists());
     install_package(&r_home, &output, &generated_library);
@@ -553,7 +553,7 @@ fn a_failed_rebuild_preserves_the_previous_complete_output() {
     let output = work.path().join("output");
     let cache = work.path().join("cache");
     assert_success(&build(&source, &output, &library, &cache), "initial build");
-    let before = fs::read(output.join("R/zzz-slinker-generated.R")).unwrap();
+    let before = fs::read(output.join("R/20-preservedroot.R")).unwrap();
     fs::write(
         source.join("R/code.R"),
         "run <- function(pkg) requireNamespace(pkg)\n",
@@ -563,7 +563,7 @@ fn a_failed_rebuild_preserves_the_previous_complete_output() {
     assert!(!failed.status.success());
     assert_eq!(
         before,
-        fs::read(output.join("R/zzz-slinker-generated.R")).unwrap()
+        fs::read(output.join("R/20-preservedroot.R")).unwrap()
     );
     let missing = Command::new(env!("CARGO_BIN_EXE_slinker"))
         .arg("build")
@@ -580,7 +580,7 @@ fn a_failed_rebuild_preserves_the_previous_complete_output() {
     assert!(!missing.status.success());
     assert_eq!(
         before,
-        fs::read(output.join("R/zzz-slinker-generated.R")).unwrap()
+        fs::read(output.join("R/20-preservedroot.R")).unwrap()
     );
     let r_home = discover_r_home();
     install_package(&r_home, &output, &library);
@@ -607,7 +607,7 @@ fn default_output_does_not_become_a_source_input() {
     }
     assert!(
         work.path()
-            .join("defaultroot-slinked/R/zzz-slinker-generated.R")
+            .join("defaultroot-slinked/R/00-slinker-runtime.R")
             .is_file()
     );
     assert!(!source.join("target").exists());

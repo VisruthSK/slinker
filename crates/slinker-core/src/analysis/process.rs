@@ -795,12 +795,14 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     }
                 }
                 NamespaceInfoReceiver::Computed => {
-                    self.reflection.lock().defer_computed_namespace_info_read(
-                        site.node,
-                        site.package,
-                        site.binding,
-                        field,
-                        read.span.clone(),
+                    self.reflection.lock().computed_namespace_info_reads.push(
+                        super::reflection::ComputedNamespaceInfoRead {
+                            node: site.node,
+                            package: site.package,
+                            binding: site.binding.into(),
+                            field: field.into(),
+                            span: read.span.clone(),
+                        },
                     );
                 }
             }
@@ -824,7 +826,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     })
                 })
                 .map(|names| names.into_iter().map(Into::into).collect());
-            self.reflection.lock().observe_namespace_use(
+            self.reflection.lock().namespace_uses.push(
                 super::reflection::NamespaceUseObservation {
                     node: site.node,
                     owner: site.package,

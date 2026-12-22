@@ -29,12 +29,8 @@ fn identifiers(source: &str) -> impl Iterator<Item = &str> {
         .filter(|word| !word.is_empty())
 }
 
-pub(super) const ANALYSIS_SCHEMA: &str = "slinker-analysis-v1";
+pub(crate) const ANALYSIS_SCHEMA: &str = "slinker-analysis-v1";
 
-#[must_use]
-pub fn analysis_schema() -> &'static str {
-    ANALYSIS_SCHEMA
-}
 const SOURCES_PER_WORKER: usize = 48;
 
 #[derive(Deserialize, Serialize)]

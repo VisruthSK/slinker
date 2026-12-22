@@ -225,7 +225,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
             if let Some(error) = self.failure.lock().take() {
                 return Err(error);
             }
-            let resources = self.relocations.lock().take_defaulted_resources();
+            let resources = std::mem::take(&mut self.relocations.lock().defaulted_resources);
             if resources.is_empty() {
                 if self.settle_namespace_uses()? {
                     continue;

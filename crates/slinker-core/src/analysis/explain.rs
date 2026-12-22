@@ -278,8 +278,13 @@ impl ExplanationDag {
             .collect::<Vec<_>>();
         edges.sort_by(|left, right| left.id.cmp(&right.id));
 
-        let component_adjacency = component_adjacency(components.len(), &edges, &component_ids);
-        mark_redundant_edges(&mut edges, &component_adjacency, &component_ids);
+        let component_index = component_ids
+            .iter()
+            .enumerate()
+            .map(|(index, id)| (id.as_str(), index))
+            .collect::<BTreeMap<_, _>>();
+        let component_adjacency = component_adjacency(components.len(), &edges, &component_index);
+        mark_redundant_edges(&mut edges, &component_adjacency, &component_index);
         let projected_edges =
             project_transparent_paths(&components, &edges, &component_adjacency, &component_ids);
         let roots = explanation_roots(
@@ -293,7 +298,7 @@ impl ExplanationDag {
             &mut components,
             &component_adjacency,
             &roots,
-            &component_ids,
+            &component_index,
         );
         let packages = package_summaries(plan, root_name, &components, &edges, &identities);
 
@@ -412,70 +417,31 @@ fn edge_id(from: &str, to: &str) -> String {
 }
 
 fn presentation(members: &[ExplanationMember]) -> (PresentationClass, PresentationVisibility) {
-    let kind = members
+    members
         .iter()
-        .map(|member| member.kind)
-        .min_by_key(|kind| presentation_rank(*kind))
-        .unwrap_or(GraphNodeKindExport::MissingPackage);
-    match kind {
-        GraphNodeKindExport::RBinding => {
-            (PresentationClass::Binding, PresentationVisibility::Primary)
-        }
-        GraphNodeKindExport::Package => {
-            (PresentationClass::Package, PresentationVisibility::Primary)
-        }
-        GraphNodeKindExport::TargetBinding => (
-            PresentationClass::ExternalBinding,
-            PresentationVisibility::Primary,
-        ),
-        GraphNodeKindExport::Lifecycle => (
-            PresentationClass::Lifecycle,
-            PresentationVisibility::Context,
-        ),
-        GraphNodeKindExport::S3Registration => (
-            PresentationClass::S3Registration,
-            PresentationVisibility::Context,
-        ),
-        GraphNodeKindExport::NativeLibrary => {
-            (PresentationClass::Native, PresentationVisibility::Context)
-        }
-        GraphNodeKindExport::Resource => {
-            (PresentationClass::Resource, PresentationVisibility::Context)
-        }
-        GraphNodeKindExport::Dataset => {
-            (PresentationClass::Dataset, PresentationVisibility::Context)
-        }
-        GraphNodeKindExport::Closure => (
-            PresentationClass::Closure,
-            PresentationVisibility::Transparent,
-        ),
-        GraphNodeKindExport::PrivateBinding => (
-            PresentationClass::PrivateObject,
-            PresentationVisibility::Transparent,
-        ),
-        GraphNodeKindExport::MissingPackage => (
+        .map(|member| kind_presentation(member.kind))
+        .min_by_key(|(_, visibility)| *visibility)
+        .unwrap_or((
             PresentationClass::Diagnostic,
             PresentationVisibility::Context,
-        ),
-        GraphNodeKindExport::PackageMetadata => {
-            (PresentationClass::Other, PresentationVisibility::Context)
-        }
-    }
+        ))
 }
 
-fn presentation_rank(kind: GraphNodeKindExport) -> u8 {
+fn kind_presentation(kind: GraphNodeKindExport) -> (PresentationClass, PresentationVisibility) {
+    use PresentationVisibility::{Context, Primary, Transparent};
     match kind {
-        GraphNodeKindExport::RBinding
-        | GraphNodeKindExport::Package
-        | GraphNodeKindExport::TargetBinding => 0,
-        GraphNodeKindExport::Lifecycle
-        | GraphNodeKindExport::S3Registration
-        | GraphNodeKindExport::NativeLibrary
-        | GraphNodeKindExport::Resource
-        | GraphNodeKindExport::Dataset
-        | GraphNodeKindExport::MissingPackage
-        | GraphNodeKindExport::PackageMetadata => 1,
-        GraphNodeKindExport::Closure | GraphNodeKindExport::PrivateBinding => 2,
+        GraphNodeKindExport::RBinding => (PresentationClass::Binding, Primary),
+        GraphNodeKindExport::Package => (PresentationClass::Package, Primary),
+        GraphNodeKindExport::TargetBinding => (PresentationClass::ExternalBinding, Primary),
+        GraphNodeKindExport::Lifecycle => (PresentationClass::Lifecycle, Context),
+        GraphNodeKindExport::S3Registration => (PresentationClass::S3Registration, Context),
+        GraphNodeKindExport::NativeLibrary => (PresentationClass::Native, Context),
+        GraphNodeKindExport::Resource => (PresentationClass::Resource, Context),
+        GraphNodeKindExport::Dataset => (PresentationClass::Dataset, Context),
+        GraphNodeKindExport::MissingPackage => (PresentationClass::Diagnostic, Context),
+        GraphNodeKindExport::PackageMetadata => (PresentationClass::Other, Context),
+        GraphNodeKindExport::Closure => (PresentationClass::Closure, Transparent),
+        GraphNodeKindExport::PrivateBinding => (PresentationClass::PrivateObject, Transparent),
     }
 }
 
@@ -513,12 +479,11 @@ fn component_packages(component: &ExplanationComponent) -> Vec<PackageName> {
         .collect()
 }
 
-fn component_adjacency(count: usize, edges: &[ExplanationEdge], ids: &[String]) -> Vec<Vec<usize>> {
-    let by_id = ids
-        .iter()
-        .enumerate()
-        .map(|(index, id)| (id.as_str(), index))
-        .collect::<BTreeMap<_, _>>();
+fn component_adjacency(
+    count: usize,
+    edges: &[ExplanationEdge],
+    by_id: &BTreeMap<&str, usize>,
+) -> Vec<Vec<usize>> {
     let mut adjacency = vec![Vec::new(); count];
     for edge in edges {
         adjacency[by_id[edge.from.as_str()]].push(by_id[edge.to.as_str()]);
@@ -560,13 +525,8 @@ fn attribute_roots(
     components: &mut [ExplanationComponent],
     adjacency: &[Vec<usize>],
     roots: &[ExplanationRoot],
-    ids: &[String],
+    by_id: &BTreeMap<&str, usize>,
 ) {
-    let by_id = ids
-        .iter()
-        .enumerate()
-        .map(|(index, id)| (id.as_str(), index))
-        .collect::<BTreeMap<_, _>>();
     for root in roots {
         let start = by_id[root.component.as_str()];
         let mut seen = vec![false; components.len()];
@@ -586,12 +546,11 @@ fn attribute_roots(
     }
 }
 
-fn mark_redundant_edges(edges: &mut [ExplanationEdge], adjacency: &[Vec<usize>], ids: &[String]) {
-    let by_id = ids
-        .iter()
-        .enumerate()
-        .map(|(index, id)| (id.as_str(), index))
-        .collect::<BTreeMap<_, _>>();
+fn mark_redundant_edges(
+    edges: &mut [ExplanationEdge],
+    adjacency: &[Vec<usize>],
+    by_id: &BTreeMap<&str, usize>,
+) {
     for edge in edges {
         let from = by_id[edge.from.as_str()];
         let to = by_id[edge.to.as_str()];
@@ -730,10 +689,10 @@ fn package_summaries(
             let mut boundary_occurrences = Vec::new();
             for edge in edges {
                 for evidence in &edge.evidence {
-                    let Some(from) = members.get(evidence.from_member.as_str()) else {
-                        continue;
-                    };
-                    let Some(to) = members.get(evidence.to_member.as_str()) else {
+                    let (Some(from), Some(to)) = (
+                        members.get(evidence.from_member.as_str()),
+                        members.get(evidence.to_member.as_str()),
+                    ) else {
                         continue;
                     };
                     if from.package == name || to.package != name {

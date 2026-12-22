@@ -29,7 +29,7 @@ fn build_defaults_to_current_package_and_emits_installable_source() {
     assert_success(&result, "slinker build root-only");
     assert!(output.join("DESCRIPTION").is_file());
     assert!(output.join("NAMESPACE").is_file());
-    assert!(output.join("R/zzz-slinker-generated.R").is_file());
+    assert!(output.join("R/00-slinker-runtime.R").is_file());
     assert!(!output.join("R/code.R").exists());
     assert_eq!(
         fs::read(source.join("R/code.R")).expect("root source after build"),

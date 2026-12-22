@@ -1,5 +1,4 @@
 mod cache_names;
-mod cache_report;
 mod dispatch;
 mod identity;
 mod image;
@@ -12,11 +11,6 @@ mod resource;
 pub(crate) mod store;
 mod universe;
 
-pub use cache_names::EntryKind;
-pub use cache_report::{
-    CacheReport, ClearOutcome, ClearScope, KindTotals, PackageCacheReport, SchemaCacheReport,
-    clear_cache, inspect_cache,
-};
 pub use dispatch::DispatchObservation;
 pub use identity::{
     Digest, InstalledPackage, PackageId, PackageIdentity, PackageLocation, PackageRole,
@@ -39,7 +33,7 @@ pub use locator::{Fingerprint, tree_digest};
 pub use resource::{InvalidResourcePath, ResourcePath};
 pub use store::{
     CanonicalSyntax, DispatchSubject, Normalization, PackageProvider, PackageResolver,
-    PackageStore, SyntaxValidation, analysis_schema,
+    PackageStore, SyntaxValidation,
 };
 pub use universe::{DispatchCallee, PackageAvailability, PackageSources, TargetUniverse};
 

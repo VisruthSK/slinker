@@ -1,4 +1,5 @@
 use crate::package::Digest;
+use crate::package::store::ANALYSIS_SCHEMA;
 use crate::{Error, Result};
 use rusqlite::{Connection, OptionalExtension};
 use serde::Serialize;
@@ -152,8 +153,7 @@ impl Drop for Cache {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SchemaDirectory {
     pub schema: String,
-    pub directory: PathBuf,
-    pub files: usize,
+    directory: PathBuf,
     pub bytes: u64,
 }
 
@@ -166,60 +166,48 @@ pub fn cache_root(location: &CacheLocation) -> Option<PathBuf> {
     }
 }
 
-fn analysis_directory(location: &CacheLocation) -> Option<PathBuf> {
-    cache_root(location).map(|root| root.join("analysis"))
-}
-
 #[must_use]
 pub fn schema_directories(location: &CacheLocation) -> Vec<SchemaDirectory> {
-    let Some(analysis) = analysis_directory(location) else {
+    let Some(root) = cache_root(location) else {
         return Vec::new();
     };
-    let Ok(listing) = fs::read_dir(&analysis) else {
+    let Ok(listing) = fs::read_dir(root.join("analysis")) else {
         return Vec::new();
     };
-    let mut schemas = listing
-        .filter_map(std::result::Result::ok)
+    listing
+        .flatten()
         .filter(|entry| entry.path().is_dir())
-        .map(|entry| {
-            let files = fs::read_dir(entry.path())
-                .map(|listing| {
-                    listing
-                        .filter_map(std::result::Result::ok)
-                        .collect::<Vec<_>>()
-                })
-                .unwrap_or_default();
-            SchemaDirectory {
-                schema: entry.file_name().to_string_lossy().into_owned(),
-                directory: entry.path(),
-                files: files
-                    .iter()
-                    .filter(|file| {
-                        file.path()
-                            .extension()
-                            .is_some_and(|value| value == "sqlite")
-                    })
-                    .count(),
-                bytes: files
-                    .iter()
-                    .filter_map(|file| file.metadata().ok())
-                    .map(|metadata| metadata.len())
-                    .sum(),
-            }
+        .map(|entry| SchemaDirectory {
+            schema: entry.file_name().to_string_lossy().into_owned(),
+            bytes: fs::read_dir(entry.path())
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter_map(|file| file.metadata().ok())
+                .map(|metadata| metadata.len())
+                .sum(),
+            directory: entry.path(),
         })
-        .collect::<Vec<_>>();
-    schemas.sort_by(|left, right| left.schema.cmp(&right.schema));
-    schemas
+        .collect()
 }
 
-pub fn clear_schemas(location: &CacheLocation, keep: impl Fn(&str) -> bool) -> Result<u64> {
+pub fn clear_schemas(location: &CacheLocation) -> Result<u64> {
+    remove_schemas(schema_directories(location))
+}
+
+pub fn prune_schemas(location: &CacheLocation) -> Result<u64> {
+    remove_schemas(
+        schema_directories(location)
+            .into_iter()
+            .filter(|schema| schema.schema != ANALYSIS_SCHEMA),
+    )
+}
+
+fn remove_schemas(schemas: impl IntoIterator<Item = SchemaDirectory>) -> Result<u64> {
     let mut removed = 0;
-    for schema in schema_directories(location) {
-        if keep(&schema.schema) {
-            continue;
-        }
+    for schema in schemas {
         fs::remove_dir_all(&schema.directory).map_err(|source| Error::Io {
-            path: schema.directory.clone(),
+            path: schema.directory,
             source,
         })?;
         removed += schema.bytes;

@@ -57,52 +57,39 @@ fn slinker_with_cache(args: &[&str], cache: &std::path::Path) -> std::process::O
 }
 
 #[test]
-fn cache_commands_report_and_clear_the_persistent_cache() {
+fn cache_commands_measure_clean_and_prune() {
     let cache = tempfile::tempdir().expect("cache directory");
-    let empty = slinker_with_cache(&["cache", "--json"], cache.path());
-    assert!(empty.status.success());
-    let document: serde_json::Value = serde_json::from_slice(&empty.stdout).expect("cache JSON");
-    assert_eq!(document["schemas"], serde_json::json!([]));
-
-    let analysis = slinker_with_cache(&["analyze", "stats4", "--json"], cache.path());
-    assert!(analysis.status.success() || !analysis.stdout.is_empty());
-    let report = slinker_with_cache(&["cache", "--json"], cache.path());
-    let document: serde_json::Value = serde_json::from_slice(&report.stdout).expect("cache JSON");
-    let packages = document["schemas"][0]["packages"]
-        .as_array()
-        .expect("package list");
-    assert!(packages.iter().any(|package| package["name"] == "stats4"));
-    assert!(packages.iter().all(|package| {
-        package["cache_key"]
-            .as_str()
-            .is_some_and(|key| key.len() == 64)
-    }));
-
-    let cleared = slinker_with_cache(&["cache", "clear", "stats4", "--json"], cache.path());
-    assert!(cleared.status.success());
-    let outcome: serde_json::Value = serde_json::from_slice(&cleared.stdout).expect("clear JSON");
-    assert!(outcome["entries_removed"].as_u64().unwrap_or(0) > 0);
-    let report = slinker_with_cache(&["cache", "--json"], cache.path());
-    let document: serde_json::Value = serde_json::from_slice(&report.stdout).expect("cache JSON");
-    assert!(
-        document["schemas"]
-            .as_array()
-            .is_none_or(|schemas| schemas.iter().all(|schema| schema["packages"]
-                .as_array()
-                .is_none_or(|packages| packages
-                    .iter()
-                    .all(|package| package["name"] != "stats4"))))
+    let run = |args: &[&str]| {
+        let output = slinker_with_cache(args, cache.path());
+        assert!(output.status.success(), "{args:?}");
+        String::from_utf8(output.stdout).expect("cache output")
+    };
+    assert_eq!(run(&["cache", "size"]).trim(), "0 B");
+    assert_eq!(
+        run(&["cache", "dir"]).trim(),
+        cache.path().display().to_string()
     );
 
-    assert!(
-        slinker_with_cache(&["cache", "clear"], cache.path())
-            .status
-            .success()
+    slinker_with_cache(&["analyze", "stats4", "--json"], cache.path());
+    assert_ne!(run(&["cache", "size"]).trim(), "0 B");
+    assert_ne!(
+        run(&["cache", "clean", "stats4"]).trim(),
+        "removed 0 entries"
     );
-    let path = slinker_with_cache(&["cache", "path"], cache.path());
-    assert!(
-        String::from_utf8_lossy(&path.stdout).contains(cache.path().to_string_lossy().as_ref())
+    assert_eq!(
+        run(&["cache", "clean", "stats4"]).trim(),
+        "removed 0 entries"
     );
+
+    let obsolete = cache.path().join("analysis").join("obsolete-schema");
+    std::fs::create_dir(&obsolete).expect("obsolete schema");
+    std::fs::write(obsolete.join("cache.sqlite"), [0; 2048]).expect("obsolete database");
+    assert_eq!(run(&["cache", "prune"]).trim(), "removed 2.0 KiB");
+    assert!(!obsolete.exists());
+    assert_ne!(run(&["cache", "size"]).trim(), "0 B");
+
+    run(&["cache", "clean"]);
+    assert_eq!(run(&["cache", "size"]).trim(), "0 B");
 }
 
 #[test]

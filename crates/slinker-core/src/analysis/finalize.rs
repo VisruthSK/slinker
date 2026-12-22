@@ -115,7 +115,8 @@ impl<P: PackageProvider> AnalyzerState<P> {
             }
             seen
         };
-        for observation in self.reflection.lock().take_process_observations() {
+        let process_observations = std::mem::take(&mut self.reflection.lock().process_observations);
+        for observation in process_observations {
             if lifecycle_nodes.contains(&observation.node) {
                 self.diagnostic(observation.node, observation.package, Some(&observation.binding), RejectCode::UnsupportedRootTransformation,
                     format!("Linked lifecycle observes shared process state through `{}`; replay cannot preserve an already-loaded dependency's effects", observation.operation), Some(observation.span));
@@ -144,7 +145,8 @@ impl<P: PackageProvider> AnalyzerState<P> {
             .iter()
             .any(|package| self.packages.role(*package) == LinkedPackageRole::Linked)
         {
-            let computed_reads = self.reflection.lock().take_computed_namespace_info_reads();
+            let computed_reads =
+                std::mem::take(&mut self.reflection.lock().computed_namespace_info_reads);
             for read in computed_reads {
                 self.diagnostic(
                     read.node,
@@ -172,7 +174,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     Some(pin.span),
                 );
             }
-            let lookups = self.relocations.lock().take_dynamic_resource_lookups();
+            let lookups = std::mem::take(&mut self.relocations.lock().dynamic_resource_lookups);
             for (node, package, span) in lookups {
                 self.diagnostic(
                     node,
@@ -621,7 +623,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 .sources()
                 .origin(&relocation.source().source)
                 .clone();
-            let required = relocation.reaches_removed_installation()
+            let required = relocation.replaces_observation()
                 || relocation.named_namespace().is_some_and(|package| {
                     self.packages.role(package) == LinkedPackageRole::Linked
                 });

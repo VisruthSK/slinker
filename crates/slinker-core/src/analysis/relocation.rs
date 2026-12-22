@@ -138,10 +138,12 @@ impl PendingRelocation {
         }
     }
 
-    pub(super) fn reaches_removed_installation(&self) -> bool {
+    pub(super) fn replaces_observation(&self) -> bool {
         matches!(
             self,
             Self::ResourceAccess { .. }
+                | Self::AbsentResource { .. }
+                | Self::RequireNamespace { loaded: None, .. }
                 | Self::PackageVersion { .. }
                 | Self::DescriptionArgument { .. }
         )
@@ -178,8 +180,8 @@ pub(super) struct SyntaxObservation {
 #[derive(Default)]
 pub(super) struct RelocationPlan {
     relocations: Vec<PendingRelocation>,
-    defaulted_resources: Vec<DefaultedResource>,
-    dynamic_resource_lookups: Vec<(NodeId, PackageId, Span)>,
+    pub(super) defaulted_resources: Vec<DefaultedResource>,
+    pub(super) dynamic_resource_lookups: Vec<(NodeId, PackageId, Span)>,
     observations: Vec<SyntaxObservation>,
 }
 
@@ -191,33 +193,12 @@ pub(super) struct DefaultedResource {
 }
 
 impl RelocationPlan {
-    pub(super) fn defer_resource(&mut self, resource: DefaultedResource) {
-        self.defaulted_resources.push(resource);
-    }
-
-    pub(super) fn take_defaulted_resources(&mut self) -> Vec<DefaultedResource> {
-        std::mem::take(&mut self.defaulted_resources)
-    }
-
     pub(super) fn push(&mut self, relocation: PendingRelocation) {
         self.relocations.push(relocation);
     }
 
     pub(super) fn relocations(&self) -> &[PendingRelocation] {
         &self.relocations
-    }
-
-    pub(super) fn defer_dynamic_resource_lookup(
-        &mut self,
-        node: NodeId,
-        package: PackageId,
-        span: Span,
-    ) {
-        self.dynamic_resource_lookups.push((node, package, span));
-    }
-
-    pub(super) fn take_dynamic_resource_lookups(&mut self) -> Vec<(NodeId, PackageId, Span)> {
-        std::mem::take(&mut self.dynamic_resource_lookups)
     }
 
     pub(super) fn observe(&mut self, observation: SyntaxObservation) {

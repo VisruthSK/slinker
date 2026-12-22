@@ -762,3 +762,50 @@ fn intervening_calls_do_not_prove_guard_bindings_unchanged() {
     install_package(&r, &output, &generated);
     run_r(&r, &generated, "stopifnot(identical(soundroot::run(),42L))");
 }
+
+#[test]
+fn absent_resources_stay_absent_in_source_and_payload_closures() {
+    let r = discover_r_home();
+    let temp = tempfile::tempdir().unwrap();
+    let library = temp.path().join("library");
+    fs::create_dir(&library).unwrap();
+    let dep = temp.path().join("sounddep");
+    package(
+        &dep,
+        "sounddep",
+        "",
+        "plain <- function() system.file('later.txt', package = 'sounddep')\nattributed <- function() system.file('later.txt', package = 'sounddep')\nattr(attributed, 'kind') <- 'payload'\nrun <- function() c(plain(), attributed())",
+    );
+    install_package(&r, &dep, &library);
+    let root = temp.path().join("soundroot");
+    package(
+        &root,
+        "soundroot",
+        "Imports: sounddep\n",
+        "run <- function() sounddep::run()",
+    );
+    install_package(&r, &root, &library);
+    let behavior = "stopifnot(identical(soundroot::run(), c('', '')))";
+    run_r(&r, &library, behavior);
+    let output = temp.path().join("generated");
+    assert_success(
+        &slinker(&[
+            "build".as_ref(),
+            root.as_os_str(),
+            "--lib".as_ref(),
+            library.as_os_str(),
+            "--output".as_ref(),
+            output.as_os_str(),
+        ]),
+        "build absent resource fixture",
+    );
+    let functions = fs::read_to_string(output.join("R/10-linked-sounddep.R")).unwrap();
+    assert!(functions.contains("\"plain\" = function()"));
+    fs::create_dir(dep.join("inst")).unwrap();
+    fs::write(dep.join("inst/later.txt"), "added later").unwrap();
+    let generated = temp.path().join("generated-library");
+    fs::create_dir(&generated).unwrap();
+    install_package(&r, &dep, &generated);
+    install_package(&r, &output, &generated);
+    run_r(&r, &generated, behavior);
+}
