@@ -37,6 +37,52 @@ fn write_package(root: &Path) {
 }
 
 #[test]
+fn help_pages_that_run_code_at_build_time_freeze_as_r_cmd_build_does() {
+    let work = tempfile::tempdir().expect("work directory");
+    let source = work.path().join("helpcode");
+    fs::create_dir_all(source.join("man")).expect("man directory");
+    fs::create_dir(source.join("R")).expect("R directory");
+    fs::write(
+        source.join("DESCRIPTION"),
+        "Package: helpcode\nVersion: 1.0.0\nTitle: Fixture\nDescription: Fixture.\nLicense: MIT\nAuthor: Test\nMaintainer: Test <test@example.com>\n",
+    )
+    .expect("DESCRIPTION");
+    fs::write(source.join("NAMESPACE"), "export(run)\n").expect("NAMESPACE");
+    fs::write(source.join("R/run.R"), "run <- function() 1L\n").expect("R code");
+    fs::write(
+        source.join("man/run.Rd"),
+        "\\name{run}\n\\alias{run}\n\\title{Run}\n\\description{\\Sexpr[stage=build,results=text]{paste(head(letters, 2), collapse = ' ')}}\n",
+    )
+    .expect("help page");
+    let r_home = r_home();
+    let built = std::process::Command::new(crate::r_executable(&r_home).expect("R executable"))
+        .args(["CMD", "build", "--no-build-vignettes", "--no-manual"])
+        .arg(&source)
+        .current_dir(work.path())
+        .output()
+        .expect("R CMD build");
+    assert!(built.status.success(), "{built:?}");
+    let listing = std::process::Command::new("tar")
+        .args(["-tzf", "helpcode_1.0.0.tar.gz"])
+        .current_dir(work.path())
+        .output()
+        .expect("list the source archive");
+    assert!(listing.status.success(), "{listing:?}");
+    let expected = String::from_utf8(listing.stdout).expect("archive listing");
+    let expected = expected
+        .lines()
+        .map(|line| line.trim_end_matches('\r').trim_start_matches("helpcode/"))
+        .filter(|path| !path.is_empty() && !path.ends_with('/'))
+        .collect::<Vec<_>>();
+    assert!(expected.contains(&"build/partial.rdb"));
+
+    let snapshot = SourcePackageSnapshot::capture(&source, &r_home).expect("snapshot");
+    for path in expected {
+        assert!(snapshot.root().join(path).is_file(), "missing {path}");
+    }
+}
+
+#[test]
 fn snapshot_skips_vcs_build_output_and_rbuildignore_entries() {
     let source = tempfile::tempdir().expect("source tempdir");
     write_package(source.path());
