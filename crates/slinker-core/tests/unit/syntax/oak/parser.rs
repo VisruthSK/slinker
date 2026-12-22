@@ -41,7 +41,13 @@ fn a_backtick_name_is_the_symbol_r_reads() {
 
 #[test]
 fn a_backtick_name_that_depends_on_the_encoding_blocks() {
-    for name in [r"`\xe9`", r"`\u00e9`", r"`a\qb`"] {
+    for name in [
+        r"`\xe9`",
+        r"`\u00e9`",
+        r"`a\qb`",
+        r#""\xe9"::f(1)"#,
+        r#"pkg::"\xe9""#,
+    ] {
         let result = OakParser.parse_binding(SourceId(0), &format!("f <- function() {name}"));
         assert!(result.is_err(), "{name}");
     }

@@ -303,7 +303,7 @@ fn translate_index(
         index,
         declarations: &declarations,
     };
-    let mut package_refs = namespace_access_facts(translation, &mut live_calls)?;
+    let mut package_refs = namespace_access_facts(translation, &mut live_calls);
     syntax_call_facts(translation, context, &mut references, &mut live_calls);
 
     deduplicate_calls(&mut live_calls);
