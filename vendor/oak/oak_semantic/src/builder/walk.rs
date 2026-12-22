@@ -157,6 +157,9 @@ impl<R: ImportsResolver> SemanticIndexBuilder<R> {
                 }
 
                 self.walk_semantic_call(call);
+                if self.call_ends_path(call) {
+                    self.walk.use_def_maps[self.current_scope].end_path();
+                }
             },
             AnyRExpression::RSubset(subset) => {
                 if let Ok(object) = subset.function() {
@@ -775,7 +778,10 @@ impl<R: ImportsResolver> SemanticIndexBuilder<R> {
         match (env, timing) {
             // Calls like `evalq()`
             (EvalEnv::Current, EvalTiming::Eager) => {
+                // `return()` leaves only the evaluation of `value` here.
+                self.walk.captured_depth += 1;
                 self.walk_expression(value);
+                self.walk.captured_depth -= 1;
             },
 
             // Calls like `local()`
@@ -841,6 +847,35 @@ impl<R: ImportsResolver> SemanticIndexBuilder<R> {
                 self.pop_scope(scope);
             },
         }
+    }
+
+    /// Whether `call` leaves the current function. No scope may bind the callee
+    /// anywhere, because a binding we can't order against the call could replace
+    /// the function that ends the path.
+    fn call_ends_path(&self, call: &RCall) -> bool {
+        let ends_path = self
+            .scan
+            .call_resolutions
+            .get(&call.syntax().text_trimmed_range())
+            .is_some_and(|resolution| resolution.ends_path);
+        if !ends_path ||
+            self.walk.captured_depth > 0 ||
+            !matches!(self.scopes[self.current_scope].kind, ScopeKind::Function)
+        {
+            return false;
+        }
+        let Ok(AnyRExpression::RIdentifier(callee)) = call.function() else {
+            return true;
+        };
+        let name = callee.name_text();
+        let mut scope = Some(self.current_scope);
+        while let Some(id) = scope {
+            if self.scope_binds_anywhere(id, &name) {
+                return false;
+            }
+            scope = self.scopes[id].parent;
+        }
+        true
     }
 
     fn argument_effects(&self, call: &RCall) -> Option<ResolvedArgumentEffects> {

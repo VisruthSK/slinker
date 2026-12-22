@@ -1169,6 +1169,7 @@ fn a_possibly_skipped_local_binding_does_not_hide_a_base_call() {
         "FALSE && { eval <- identity }",
         "try({ stop('skipped'); eval <- identity }, silent=TRUE)",
         "switch('other', chosen = eval <- identity)",
+        "try(if (FALSE) eval <- identity else stop('skipped'), silent=TRUE)",
     ] {
         blocked_observation(
             "skippedbinding",

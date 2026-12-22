@@ -183,7 +183,6 @@ Done when:
 
 Changes to Oak are patches in `vendor/oak/patches`, one per fix, each checked against R. `vendor/oak/update.py` applies them to the pinned Ark. Delete a patch when Ark fixes the same thing.
 
-- Teach Oak that base `stop`, `q`, `quit` and `return` end a path, so an `if` chain ending in `stop` keeps its binding facts.
 - Use a complete upstream callable-syntax view for ordinary calls, operators, extraction/subsetting, replacement calls, and language control forms. Delete the competing local call discovery and node census when that API covers the same occurrences and shadowing rules.
 - Put decoded literal/name values and full R argument matching in Air/Oak. Raw strings, escaped names, missing arguments, partial matching, dots, and explicit invalid/unknown outcomes belong to those APIs. The current convenience helpers are not equivalent replacements.
 - Delegate generic assignment alias provenance and required-true branch facts to Oak. Keep namespace retention, package availability/activation, declarations, resource policy, and supported-profile decisions in slinker.

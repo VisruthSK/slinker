@@ -1573,7 +1573,6 @@ The pin is Ark `f9c03a51e6eee989b4d28a29fc8a6172ed2b9cac` (2026-12-15). It has s
 - `SemanticIndex::semantic_calls` records selected cross-file semantic calls, not every ordinary/operator/subset/control occurrence slinker consumes. A complete typed callable-syntax view is still needed.
 - Air's `inner_string_text` strips ordinary and raw delimiters but does not decode R escapes, so slinker still decodes them.
 - `CallContext` argument binding is not a complete R matcher with partial matching, dots and explicit invalid outcomes. The 100-line local matcher cannot safely disappear against that API.
-- Oak does not treat base `stop`, `q`, `quit` or `return` as ending a path. After an `if` chain whose last branch calls `stop`, a variable bound in every other branch is reported as possibly unbound, so slinker keeps its namespace fallback.
 - Generic assignment provenance must preserve aliases, reassignment alternatives and producer identity; slinker then attaches namespace obligations to those producers.
 
 Binding, evaluation order and `<<-` targets now come from Oak through the patches in `vendor/oak/patches`, and slinker has no flow analysis of its own. The remaining items above should be patches too.

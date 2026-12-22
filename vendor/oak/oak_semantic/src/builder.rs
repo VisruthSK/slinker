@@ -206,6 +206,8 @@ struct WalkState {
     /// Flow states at each `break` and `next` of the enclosing loops.
     loop_jumps: Vec<(ScopeId, Vec<FlowSnapshot>)>,
     super_targets: FxHashMap<TextRange, SuperTarget>,
+    /// How many `evalq()`-like arguments enclose the current expression.
+    captured_depth: usize,
 }
 
 impl<R: ImportsResolver> SemanticIndexBuilder<R> {
@@ -267,6 +269,7 @@ impl<R: ImportsResolver> SemanticIndexBuilder<R> {
                 bindings_at_sources: BindingTimelineBuilder::default(),
                 loop_jumps: Vec::new(),
                 super_targets: FxHashMap::default(),
+                captured_depth: 0,
             },
         }
     }

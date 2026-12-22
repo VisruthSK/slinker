@@ -62,6 +62,7 @@ impl<R: ImportsResolver> SemanticIndexBuilder<R> {
             attach,
             source,
             assign,
+            ends_path: handlers.ends_path,
         })
     }
 

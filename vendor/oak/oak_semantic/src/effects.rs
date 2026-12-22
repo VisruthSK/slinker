@@ -68,6 +68,8 @@ pub struct Effects {
     /// vector so a multi-binding callee stays expressible; base `assign` and
     /// `delayedAssign` resolve to one.
     pub assign: Option<Vec<AssignBinding>>,
+    /// The call never returns to its caller
+    pub ends_path: bool,
 }
 
 /// One name an assign call binds, with the syntax handles its consumers need.
@@ -124,6 +126,9 @@ pub struct EffectsHandlers {
     pub attach: Option<&'static dyn EffectHandler<Output = String>>,
     pub source: Option<&'static dyn EffectHandler<Output = Vec<SourcePath>>>,
     pub assign: Option<&'static dyn AssignHandler>,
+    /// Whether a call never returns to its caller. This is not an effect that
+    /// needs an ambiguity diagnostic, because ignoring it is always safe.
+    pub ends_path: bool,
 }
 
 impl EffectsHandlers {
@@ -132,6 +137,7 @@ impl EffectsHandlers {
         attach: None,
         source: None,
         assign: None,
+        ends_path: false,
     };
 
     pub fn is_empty(&self) -> bool {

@@ -1,0 +1,277 @@
+Subject: [PATCH] End a path at base stop, return, q and quit
+
+---
+ crates/oak_semantic/src/builder.rs            |  3 ++
+ crates/oak_semantic/src/builder/effects.rs    |  1 +
+ crates/oak_semantic/src/builder/scan.rs       | 14 ++++++--
+ crates/oak_semantic/src/builder/walk.rs       | 35 +++++++++++++++++++
+ crates/oak_semantic/src/effects.rs            |  6 ++++
+ .../oak_semantic/src/effects/contrib/base.rs  | 15 ++++++++
+ crates/oak_semantic/src/use_def_map.rs        | 20 +++++++++++
+ 7 files changed, 92 insertions(+), 2 deletions(-)
+
+diff --git a/crates/oak_semantic/src/builder.rs b/crates/oak_semantic/src/builder.rs
+index 0ae0a06b..2f1fd5e6 100644
+--- a/crates/oak_semantic/src/builder.rs
++++ b/crates/oak_semantic/src/builder.rs
+@@ -206,6 +206,8 @@ struct WalkState {
+     /// Flow states at each `break` and `next` of the enclosing loops.
+     loop_jumps: Vec<(ScopeId, Vec<FlowSnapshot>)>,
+     super_targets: FxHashMap<TextRange, SuperTarget>,
++    /// How many `evalq()`-like arguments enclose the current expression.
++    captured_depth: usize,
+ }
+ 
+ impl<R: ImportsResolver> SemanticIndexBuilder<R> {
+@@ -267,6 +269,7 @@ impl<R: ImportsResolver> SemanticIndexBuilder<R> {
+                 bindings_at_sources: BindingTimelineBuilder::default(),
+                 loop_jumps: Vec::new(),
+                 super_targets: FxHashMap::default(),
++                captured_depth: 0,
+             },
+         }
+     }
+diff --git a/crates/oak_semantic/src/builder/effects.rs b/crates/oak_semantic/src/builder/effects.rs
+index acb87c23..50b30f8f 100644
+--- a/crates/oak_semantic/src/builder/effects.rs
++++ b/crates/oak_semantic/src/builder/effects.rs
+@@ -62,6 +62,7 @@ impl<R: ImportsResolver> SemanticIndexBuilder<R> {
+             attach,
+             source,
+             assign,
++            ends_path: handlers.ends_path,
+         })
+     }
+ 
+diff --git a/crates/oak_semantic/src/builder/scan.rs b/crates/oak_semantic/src/builder/scan.rs
+index 939e1c2a..a585130b 100644
+--- a/crates/oak_semantic/src/builder/scan.rs
++++ b/crates/oak_semantic/src/builder/scan.rs
+@@ -401,14 +401,15 @@ impl<R: ImportsResolver> SemanticIndexBuilder<R> {
+     /// record its decisions for the walk to reuse. The callee is resolved once
+     /// through [`resolve_effects`].
+     fn scan_call(&mut self, call: &RCall) {
+-        let (arg_effects, attach, source, assign) = match self.resolve_effects(call) {
++        let (arg_effects, attach, source, assign, ends_path) = match self.resolve_effects(call) {
+             Some(effects) => (
+                 effects.arguments,
+                 effects.attach,
+                 effects.source,
+                 effects.assign,
++                effects.ends_path,
+             ),
+-            None => (None, None, None, None),
++            None => (None, None, None, None, false),
+         };
+ 
+         // Eager argument bodies must not see the enclosing call's attach,
+@@ -416,6 +417,14 @@ impl<R: ImportsResolver> SemanticIndexBuilder<R> {
+         // `assign("local", local({ ... }))` resolves before the new binding.
+         self.scan_call_arguments(call, arg_effects);
+ 
++        if ends_path {
++            self.scan
++                .call_resolutions
++                .entry(call.syntax().text_trimmed_range())
++                .or_default()
++                .ends_path = true;
++        }
++
+         if let Some(package) = attach {
+             let call_range = call.syntax().text_trimmed_range();
+             if !self.resolver.package_exists(&package) {
+@@ -971,6 +980,7 @@ pub(super) struct CallResolution {
+     pub(super) attach: Option<String>,
+     pub(super) source: Vec<SourcedFile>,
+     pub(super) assign: Vec<AssignBinding>,
++    pub(super) ends_path: bool,
+ }
+ 
+ /// A single file a `source()` call brings in: its statically-extracted path and
+diff --git a/crates/oak_semantic/src/builder/walk.rs b/crates/oak_semantic/src/builder/walk.rs
+index e1f34ec0..de2a1b7e 100644
+--- a/crates/oak_semantic/src/builder/walk.rs
++++ b/crates/oak_semantic/src/builder/walk.rs
+@@ -157,6 +157,9 @@ impl<R: ImportsResolver> SemanticIndexBuilder<R> {
+                 }
+ 
+                 self.walk_semantic_call(call);
++                if self.call_ends_path(call) {
++                    self.walk.use_def_maps[self.current_scope].end_path();
++                }
+             },
+             AnyRExpression::RSubset(subset) => {
+                 if let Ok(object) = subset.function() {
+@@ -775,7 +778,10 @@ impl<R: ImportsResolver> SemanticIndexBuilder<R> {
+         match (env, timing) {
+             // Calls like `evalq()`
+             (EvalEnv::Current, EvalTiming::Eager) => {
++                // `return()` leaves only the evaluation of `value` here.
++                self.walk.captured_depth += 1;
+                 self.walk_expression(value);
++                self.walk.captured_depth -= 1;
+             },
+ 
+             // Calls like `local()`
+@@ -843,6 +849,35 @@ impl<R: ImportsResolver> SemanticIndexBuilder<R> {
+         }
+     }
+ 
++    /// Whether `call` leaves the current function. No scope may bind the callee
++    /// anywhere, because a binding we can't order against the call could replace
++    /// the function that ends the path.
++    fn call_ends_path(&self, call: &RCall) -> bool {
++        let ends_path = self
++            .scan
++            .call_resolutions
++            .get(&call.syntax().text_trimmed_range())
++            .is_some_and(|resolution| resolution.ends_path);
++        if !ends_path ||
++            self.walk.captured_depth > 0 ||
++            !matches!(self.scopes[self.current_scope].kind, ScopeKind::Function)
++        {
++            return false;
++        }
++        let Ok(AnyRExpression::RIdentifier(callee)) = call.function() else {
++            return true;
++        };
++        let name = callee.name_text();
++        let mut scope = Some(self.current_scope);
++        while let Some(id) = scope {
++            if self.scope_binds_anywhere(id, &name) {
++                return false;
++            }
++            scope = self.scopes[id].parent;
++        }
++        true
++    }
++
+     fn argument_effects(&self, call: &RCall) -> Option<ResolvedArgumentEffects> {
+         self.scan
+             .call_resolutions
+diff --git a/crates/oak_semantic/src/effects.rs b/crates/oak_semantic/src/effects.rs
+index eca5309c..30c29354 100644
+--- a/crates/oak_semantic/src/effects.rs
++++ b/crates/oak_semantic/src/effects.rs
+@@ -68,6 +68,8 @@ pub struct Effects {
+     /// vector so a multi-binding callee stays expressible; base `assign` and
+     /// `delayedAssign` resolve to one.
+     pub assign: Option<Vec<AssignBinding>>,
++    /// The call never returns to its caller
++    pub ends_path: bool,
+ }
+ 
+ /// One name an assign call binds, with the syntax handles its consumers need.
+@@ -124,6 +126,9 @@ pub struct EffectsHandlers {
+     pub attach: Option<&'static dyn EffectHandler<Output = String>>,
+     pub source: Option<&'static dyn EffectHandler<Output = Vec<SourcePath>>>,
+     pub assign: Option<&'static dyn AssignHandler>,
++    /// Whether a call never returns to its caller. This is not an effect that
++    /// needs an ambiguity diagnostic, because ignoring it is always safe.
++    pub ends_path: bool,
+ }
+ 
+ impl EffectsHandlers {
+@@ -132,6 +137,7 @@ impl EffectsHandlers {
+         attach: None,
+         source: None,
+         assign: None,
++        ends_path: false,
+     };
+ 
+     pub fn is_empty(&self) -> bool {
+diff --git a/crates/oak_semantic/src/effects/contrib/base.rs b/crates/oak_semantic/src/effects/contrib/base.rs
+index e923a8ff..6aae8fae 100644
+--- a/crates/oak_semantic/src/effects/contrib/base.rs
++++ b/crates/oak_semantic/src/effects/contrib/base.rs
+@@ -80,6 +80,10 @@ pub(crate) static ENTRIES: &[Entry] = &[
+         function: "c",
+         handlers: FunctionHandlers::with_value(&CHandler),
+     },
++    ending_entry("stop"),
++    ending_entry("return"),
++    ending_entry("q"),
++    ending_entry("quit"),
+ ];
+ 
+ /// Build the attach [`Entry`] for a base function served by [`LibraryHandler`].
+@@ -92,3 +96,14 @@ const fn attach_entry(function: &'static str) -> Entry {
+         }),
+     }
+ }
++
++/// Build the [`Entry`] for a base function that never returns to its caller.
++const fn ending_entry(function: &'static str) -> Entry {
++    Entry {
++        function,
++        handlers: FunctionHandlers::with_effects(EffectsHandlers {
++            ends_path: true,
++            ..EffectsHandlers::EMPTY
++        }),
++    }
++}
+diff --git a/crates/oak_semantic/src/use_def_map.rs b/crates/oak_semantic/src/use_def_map.rs
+index 72e9f76a..0577eec3 100644
+--- a/crates/oak_semantic/src/use_def_map.rs
++++ b/crates/oak_semantic/src/use_def_map.rs
+@@ -314,6 +314,9 @@ fn sorted_union(a: &[DefinitionId], b: &[DefinitionId]) -> SmallVec<[DefinitionI
+ /// builder is pushed onto a stack and a fresh one takes over.
+ #[derive(Debug)]
+ pub(crate) struct UseDefMapBuilder {
++    /// Whether the current path has ended, e.g. after `stop()`. Joining a
++    /// path that has ended contributes nothing.
++    ended: bool,
+     symbol_states: IndexVec<SymbolId, Bindings>,
+     bindings_by_use: IndexVec<UseId, Bindings>,
+     /// `Current + Lazy` assignments. They reach lazy snapshots and final
+@@ -329,6 +332,7 @@ pub(crate) struct UseDefMapBuilder {
+ impl UseDefMapBuilder {
+     pub(crate) fn new() -> Self {
+         Self {
++            ended: false,
+             symbol_states: IndexVec::new(),
+             bindings_by_use: IndexVec::new(),
+             lazy_defs: FxHashMap::default(),
+@@ -456,13 +460,20 @@ impl UseDefMapBuilder {
+     /// Take a snapshot of the current symbol states.
+     pub(crate) fn snapshot(&self) -> FlowSnapshot {
+         FlowSnapshot {
++            ended: self.ended,
+             symbol_states: self.symbol_states.clone(),
+         }
+     }
+ 
++    /// Record that the current path never reaches the code after it.
++    pub(crate) fn end_path(&mut self) {
++        self.ended = true;
++    }
++
+     /// Restore state to a previously taken snapshot.
+     pub(crate) fn restore(&mut self, snapshot: FlowSnapshot) {
+         let num_symbols = self.symbol_states.len();
++        self.ended = snapshot.ended;
+         self.symbol_states = snapshot.symbol_states;
+ 
+         // New symbols may have been interned between snapshot and restore.
+@@ -476,6 +487,14 @@ impl UseDefMapBuilder {
+     /// definition sets and OR the `may_be_unbound` flags. This reflects that
+     /// control flow could have taken either path to reach this point.
+     pub(crate) fn merge(&mut self, snapshot: FlowSnapshot) {
++        if snapshot.ended {
++            return;
++        }
++        if self.ended {
++            self.restore(snapshot);
++            return;
++        }
++
+         let mut snap_iter = snapshot.symbol_states.into_iter();
+ 
+         for i in 0..self.symbol_states.len() {
+@@ -608,5 +627,6 @@ impl UseDefMapBuilder {
+ /// A snapshot of all symbol states at a particular point in control flow.
+ #[derive(Clone, Debug)]
+ pub(crate) struct FlowSnapshot {
++    ended: bool,
+     symbol_states: IndexVec<SymbolId, Bindings>,
+ }
