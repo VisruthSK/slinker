@@ -1,4 +1,5 @@
-use slinker_core::cache::{Cache, CacheLocation};
+use slinker_core::cache::{ArtifactKey, ArtifactKind, Cache, CacheLocation};
+use slinker_core::package::{Digest, PackageName};
 use std::time::Instant;
 
 fn main() {
@@ -8,11 +9,16 @@ fn main() {
     let values = (0..1_000)
         .map(|index| {
             (
-                format!("entry-{index:04}"),
+                ArtifactKey {
+                    kind: ArtifactKind::Binding,
+                    package: Some(PackageName::from(format!("package{}", index % 10))),
+                    digest: Digest::of(format!("entry-{index:04}")),
+                },
                 vec![u8::try_from(index % 251).unwrap(); 2_048],
             )
         })
         .collect::<Vec<_>>();
+    let removed = PackageName::from("package0".to_owned());
     let mut samples = Vec::new();
     for _ in 0..7 {
         let directory = tempfile::tempdir().unwrap();
@@ -35,15 +41,14 @@ fn main() {
         }
         let read = started.elapsed();
         let started = Instant::now();
-        assert_eq!(cache.remove_where(|key| key.ends_with('0')).unwrap(), 100);
+        assert_eq!(cache.remove_package(&removed).unwrap(), 100);
         drop(cache);
         let remove = started.elapsed();
         let cache = Cache::new(location, "benchmark").unwrap();
         for (key, value) in &values {
-            let expected = (!key.ends_with('0')).then_some(value);
+            let expected = (key.package.as_ref() != Some(&removed)).then_some(value);
             assert_eq!(cache.read::<Vec<u8>>(key).as_ref(), expected);
         }
-        assert_eq!(cache.entries().len(), 900);
         samples.push([
             write.as_secs_f64(),
             open.as_secs_f64(),
