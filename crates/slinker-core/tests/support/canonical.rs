@@ -195,7 +195,7 @@ impl<'a> Canonical<'a> {
                 "activation {} on_load={:?} natives={:?} exports={:?} removed={:?}",
                 self.namespace(activation.namespace),
                 activation.on_load.map(|binding| self.binding(binding)),
-                activation.native_components,
+                activation.native_loads,
                 activation.exports.names(),
                 activation.removed_bindings,
             ));
@@ -205,7 +205,7 @@ impl<'a> Canonical<'a> {
             "root-artifact description={:?} exports={:?} natives={:?} on_load={:?}",
             root.description,
             root.exports.names(),
-            root.native_components,
+            root.dynlibs,
             root.on_load.map(|binding| self.binding(binding)),
         ));
         for (stage, load) in [

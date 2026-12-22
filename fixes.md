@@ -1533,7 +1533,7 @@ The scanner replacement is not completion of language-analysis ownership. Track 
 | Build/materialization | 1,657 | Execute checked IR, emit files, stage and publish output. Separate from Air/Oak ownership. |
 | Sessions/cache/metadata and other core entry points | 1,549 | Session boundaries, cache, target environment and metadata constraints; includes the 100-line generic argument matcher. |
 | Worker client/protocol | 1,239 | Process/epoch management and validated messages. Neither parser nor semantic analysis. |
-| Construction IR | 1,181 | Typed checked construction records. Its redundant tables are Track J, which is not the current task. |
+| Construction IR | 1,181 | Typed checked construction records. |
 | CLI | 971 | Arguments, diagnostics and presentation. |
 | Source snapshots | 365 | Frozen source inputs, exclusions and staged installation. |
 | Total | 27,435 | Whole source tree, with each production file counted once. |

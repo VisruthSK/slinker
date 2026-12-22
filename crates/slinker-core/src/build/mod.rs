@@ -119,7 +119,7 @@ impl BuildContext {
         let root_resources = directory.path().join("root-resources");
         fs::create_dir(&root_resources)?;
         copy_root_resources(self.staged_root.source_root(), &root_resources)?;
-        let native = if program.root_artifact().native_components.is_empty() {
+        let native = if program.root_artifact().dynlibs.is_empty() {
             None
         } else {
             let native = dunce::canonicalize(self.staged_root.package_root().join("libs"))?;

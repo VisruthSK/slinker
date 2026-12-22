@@ -94,8 +94,7 @@ acceptance cases here.
 ## Next up
 
 1. Track I: finish semantic ownership in Air/Oak. Replace the remaining local language-analysis mechanisms, not just the source scanner. The component inventory and API gaps are in `fixes.md` under "Air/Oak ownership inventory".
-2. Track J: lower checked native/load plans and remove remaining inspection records from execution IR. Preserve native linking and installation independence.
-3. Track H: measure worker phases and semantic coordination after the correctness oracles are fixed. Public explanation simplification is an independent optional schema change.
+2. Track H: measure worker phases and semantic coordination after the correctness oracles are fixed. Public explanation simplification is an independent optional schema change.
 
 ---
 
@@ -132,18 +131,6 @@ Done when:
 - the thin adapter retains no duplicate syntax tree or generic flow engine;
 - source and tarball behavior, blockers, and dependency installation independence remain covered, with every intended analysis-output change explained;
 - report net production deletions separately from code movement, tests, and upstream additions. Do not claim a thousands-line reduction before it is measured.
-
----
-
-## Track J: Checked native and load construction
-
-- Lower native observations into checked Root and Linked load operations. Preserve registration interface, R call form including `.External2`, forced-symbol behavior, argument validation, exact binding maps, callback obligations, and the declared installed native resource tree.
-- Remove remaining inspection/safety records from execution IR; native load plans must expose only checked operations. Keep metadata and output-layout validation in preflight, with `PureRStatic::check` as the sole buildable constructor.
-
-Done when:
-- direct source and built-tarball installations match the original across defaults, attributes, operators, sharing/cycles, payload patches, imports, hooks, S3, native calls/resources, and all relevant dependency load states;
-- `check` and `build` agree on semantic/representation rejection; publication never precedes validation;
-- the materializer executes checked construction with no alternative semantic authority.
 
 ---
 

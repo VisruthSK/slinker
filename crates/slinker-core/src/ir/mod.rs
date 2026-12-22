@@ -6,7 +6,7 @@ pub use crate::package::{
 };
 
 use crate::package::{DataSetId, Digest, SymbolName};
-use crate::package::{NativeComponent, NativeInterface};
+use crate::package::{NativeInterface, NativeRegistration, NativeSymbolBinding};
 use crate::syntax::TextRange;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -396,10 +396,25 @@ impl std::fmt::Display for InvalidRelocation {
 }
 
 #[derive(Clone, Debug)]
+pub struct LinkedNativeLoadIr {
+    pub component: ComponentName,
+    pub alias: String,
+    pub library: ResourcePath,
+    pub symbols: Vec<NativeSymbolBinding>,
+}
+
+#[derive(Clone, Debug)]
+pub struct RootDynLibIr {
+    pub component: ComponentName,
+    pub registration: Option<NativeRegistration>,
+    pub symbols: Vec<NativeSymbolBinding>,
+}
+
+#[derive(Clone, Debug)]
 pub struct NamespaceActivationIr {
     pub namespace: NamespaceId,
     pub on_load: Option<BindingId>,
-    pub native_components: Vec<NativeComponent>,
+    pub native_loads: Vec<LinkedNativeLoadIr>,
     pub exports: ExportTable,
     pub removed_bindings: Vec<BindingName>,
 }
@@ -408,7 +423,7 @@ pub struct NamespaceActivationIr {
 pub struct RootArtifactIr {
     pub description: Option<Arc<str>>,
     pub exports: ExportTable,
-    pub native_components: Vec<NativeComponent>,
+    pub dynlibs: Vec<RootDynLibIr>,
     pub on_load: Option<BindingId>,
     pub load: RootLoadIr,
 }
