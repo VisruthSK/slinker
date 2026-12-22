@@ -12,8 +12,8 @@ use crate::syntax::facts::{
 use crate::syntax::source::{SourceId, Span};
 use air_r_syntax::{AnyRExpression, RBinaryExpression, RRoot};
 use biome_rowan::{AstNode, AstSeparatedList};
-use oak_semantic::semantic_index::{DefinitionKind, NamespaceAccessKind, SemanticIndex};
-use std::collections::{BTreeMap, HashMap};
+use oak_semantic::semantic_index::{NamespaceAccessKind, SemanticIndex};
+use std::collections::HashMap;
 
 const NAMESPACE_INFO: &str = ".__NAMESPACE__.";
 
@@ -180,7 +180,9 @@ pub(super) fn collect_active_bindings(
     source: SourceId,
     context: &OakParseContext,
     calls: &[CallSite],
-    aliases: &BTreeMap<String, StaticEnvironment>,
+    index: &SemanticIndex,
+    scopes: &LexicalScopes,
+    aliases: &NamespaceAliases,
     if_regions: &[IfRegion],
 ) -> Vec<ActiveBindingDef> {
     let mut bindings = Vec::new();
@@ -199,7 +201,7 @@ pub(super) fn collect_active_bindings(
         let Some(target_argument) = call.arguments.get(2) else {
             continue;
         };
-        let target = environment_target(context, calls, target_argument, aliases);
+        let target = environment_target(context, index, scopes, calls, target_argument, aliases);
         let Some(target) = target else {
             continue;
         };
@@ -220,60 +222,29 @@ pub(super) fn collect_active_bindings(
     bindings
 }
 
-pub(super) fn collect_environment_aliases(
-    root: &RRoot,
-    context: &OakParseContext,
-    index: &SemanticIndex,
-    calls: &[CallSite],
-) -> BTreeMap<String, StaticEnvironment> {
-    let mut aliases = BTreeMap::new();
-    for scope in index.scope_ids() {
-        for (_definition_id, definition) in index.definitions(scope).iter() {
-            if !matches!(definition.kind(), DefinitionKind::Assignment(_)) {
-                continue;
-            }
-            let name = index.symbols(scope).symbol(definition.symbol()).name();
-            let Some(assignment) = assignment_of(root, definition.kind()) else {
-                continue;
-            };
-            let value = node_range(&assignment.value);
-            let Some(target) = calls
-                .iter()
-                .find(|call| {
-                    call.callee == "environment"
-                        && is_base_call(context, call)
-                        && value.contains_range(call.span.range())
-                })
-                .or_else(|| calls.iter().find(|call| call.span.range() == value))
-                .and_then(|call| static_environment(context, call))
-            else {
-                continue;
-            };
-            aliases.insert(name.to_owned(), target);
-        }
-    }
-    aliases
-}
-
 fn environment_target(
     context: &OakParseContext,
+    index: &SemanticIndex,
+    scopes: &LexicalScopes,
     calls: &[CallSite],
     argument: &CallArgument,
-    aliases: &BTreeMap<String, StaticEnvironment>,
+    aliases: &NamespaceAliases,
 ) -> Option<StaticEnvironment> {
-    if let Some(StaticArg::Symbol(name)) = &argument.value
-        && let Some(target) = aliases.get(name.as_str())
-    {
-        return Some(target.clone());
-    }
-
-    let nested = calls.iter().find(|call| {
-        argument
-            .span
-            .as_ref()
-            .is_some_and(|span| span.range().contains_range(call.span.range()))
-    })?;
-    static_environment(context, nested)
+    let producer = match &argument.binding {
+        Some(binding) => {
+            let [(_, producer)] = aliases.get(binding)?.as_slice() else {
+                return None;
+            };
+            if scopes.definition_count(index, binding) != 1 {
+                return None;
+            }
+            calls.iter().find(|call| call.id() == *producer)
+        }
+        None => calls
+            .iter()
+            .find(|call| argument.span.as_ref() == Some(&call.span)),
+    }?;
+    static_environment(context, producer)
 }
 
 fn static_environment(context: &OakParseContext, call: &CallSite) -> Option<StaticEnvironment> {
@@ -311,17 +282,16 @@ fn formal_argument<'a>(
     call.arguments.get(matched.argument(target)?)
 }
 
-pub(super) fn collect_namespace_uses(
-    source: SourceId,
-    census: &Census,
+pub(super) type NamespaceAliases =
+    HashMap<LexicalBindingId, Vec<(StaticEnvironment, crate::syntax::CallId)>>;
+
+pub(super) fn collect_namespace_aliases(
     root: &RRoot,
     index: &SemanticIndex,
     scopes: &LexicalScopes,
     calls: &[CallSite],
-    declarations: &Declarations,
-) -> Vec<NamespaceUse> {
-    let mut aliases =
-        HashMap::<LexicalBindingId, Vec<(StaticEnvironment, crate::syntax::CallId)>>::new();
+) -> NamespaceAliases {
+    let mut aliases = NamespaceAliases::new();
     loop {
         let mut changed = false;
         for scope in index.scope_ids() {
@@ -360,6 +330,18 @@ pub(super) fn collect_namespace_uses(
             break;
         }
     }
+    aliases
+}
+
+pub(super) fn collect_namespace_uses(
+    source: SourceId,
+    census: &Census,
+    index: &SemanticIndex,
+    scopes: &LexicalScopes,
+    calls: &[CallSite],
+    declarations: &Declarations,
+    aliases: &NamespaceAliases,
+) -> Vec<NamespaceUse> {
     let mut uses = Vec::new();
     for expression in &census.expressions {
         let span = ast_span(&source, expression);
