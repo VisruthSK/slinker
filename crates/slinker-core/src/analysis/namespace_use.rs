@@ -130,6 +130,31 @@ fn argument_action(call: &CallSite, index: usize, name: &str) -> NamespaceAction
 }
 
 impl<P: PackageProvider> AnalyzerState<P> {
+    pub(super) fn settle_skipped_values(&self) {
+        let uncertain = self.dynamic_names.lock().uncertain_values();
+        for value in uncertain {
+            let node = self.need_node(&Need::Activation {
+                package: value.package,
+            });
+            let reason = if value.is_imported {
+                "is imported"
+            } else {
+                "may be replaced by a function at run time"
+            };
+            self.diagnostic(
+                node,
+                value.package,
+                None,
+                RejectCode::SemanticAmbiguity,
+                format!(
+                    "`{0}` is a value and R calls the base function instead, but the value {reason}, so slinker cannot tell which function `{0}()` runs",
+                    value.name
+                ),
+                None,
+            );
+        }
+    }
+
     pub(super) fn settle_namespace_mutations(&self) -> Result<()> {
         let mutations = self.reflection.lock().take_unproved_mutations();
         for mutation in mutations {
@@ -271,6 +296,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
         }
         let written_callables = std::mem::take(&mut self.reflection.lock().written_callables);
         for (package, binding, span) in written_callables {
+            self.dynamic_names.lock().observe_store(binding.clone());
             if self.s3.lock().requires_stability(&super::s3::CallableId {
                 package,
                 binding: binding.clone(),

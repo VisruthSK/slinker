@@ -767,111 +767,13 @@ impl<P: PackageProvider> AnalyzerState<P> {
         Ok(())
     }
 
-    fn is_slinker_semantic_callee(name: &str) -> bool {
-        matches!(
-            name,
-            "library"
-                | "eval"
-                | "evalq"
-                | "require"
-                | "requireNamespace"
-                | "loadNamespace"
-                | "getNamespace"
-                | "asNamespace"
-                | "packageVersion"
-                | "find.package"
-                | "system.file"
-                | "getNamespaceImports"
-                | "getNamespaceInfo"
-                | ".Call"
-                | ".External"
-                | ".External2"
-                | ".C"
-                | ".Fortran"
-                | "deparse"
-                | "substitute"
-                | "match.call"
-                | "isNamespaceLoaded"
-                | "getNamespaceExports"
-                | "getNamespaceName"
-                | "getNamespaceVersion"
-                | "getExportedValue"
-                | "attachNamespace"
-                | "unloadNamespace"
-                | "path.package"
-                | "library.dynam"
-                | "setHook"
-                | "packageEvent"
-                | "makeActiveBinding"
-                | "environment"
-                | "UseMethod"
-                | "NextMethod"
-        )
-    }
-
-    pub(super) fn semantic_call(
-        &self,
-        site: ParsedSite<'_>,
-        parsed: &ParsedRFile,
-        expression: &ParsedExpression,
-        call: &CallSite,
-    ) -> Result<()> {
-        let fact = self.resolved_call(
-            site.source,
-            site.package,
-            site.image,
-            site.lexical_environment,
-            call,
-        )?;
-        let mut canonical = call.clone();
-        if let Some(name) = fact.name() {
-            canonical.callee = name.as_str().into();
-        }
-        let call = &canonical;
-        let caller = site.caller();
+    fn observe_base_effects(&self, site: ParsedSite<'_>, call: &CallSite) {
         let ParsedSite {
-            source: _,
             node: from,
             package: current,
-            image,
             binding,
-            lexical_environment,
+            ..
         } = site;
-        if matches!(
-            fact.callee(),
-            super::call::ResolvedCallee::Conditional(Resolution::Static(BindingTarget::Base))
-        ) && Self::is_slinker_semantic_callee(&call.callee)
-        {
-            self.diagnostic(from, current, Some(binding), RejectCode::SemanticAmbiguity,
-                format!("conditionally local callee `{}` can fall through to base; linker-specific effects are path-dependent", call.callee), Some(call.span.in_source(site.source)));
-        }
-        if !fact.base() {
-            if let super::call::ResolvedCallee::Established {
-                target:
-                    Resolution::Static(BindingTarget::External {
-                        package,
-                        binding: external_binding,
-                    }),
-                ..
-            } = fact.callee()
-            {
-                self.reject_external_caller_reflection(site, *package, external_binding, call)?;
-                match self.packages.name(*package).as_str() {
-                    "utils" => self.utils_call(caller, call)?,
-                    "rlang" => self.rlang_call(caller, call)?,
-                    _ => {}
-                }
-            } else if self.is_search_path_data_call(
-                site.source,
-                current,
-                image,
-                lexical_environment,
-                call,
-            )? {
-                self.data_call(caller, call)?;
-            }
-            return Ok(());
-        }
         if let Some((operation, name)) = created_name(call) {
             self.dynamic_names.lock().observe_creator(NameCreator {
                 node: site.node,
@@ -881,7 +783,6 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 name,
             });
         }
-        self.option_call(site, expression, call)?;
         if matches!(
             call.callee.as_str(),
             "assign" | "delayedAssign" | "makeActiveBinding" | "unlockBinding"
@@ -924,6 +825,132 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     span: call.span.in_source(site.source),
                 });
         }
+    }
+
+    fn is_slinker_semantic_callee(name: &str) -> bool {
+        reflective_name_formals(name).is_some()
+            || matches!(
+                name,
+                "as.function"
+                    | "as.name"
+                    | "as.symbol"
+                    | "body<-"
+                    | "call"
+                    | "environment<-"
+                    | "formals<-"
+                    | "getNativeSymbolInfo"
+                    | "list2env"
+                    | "loadedNamespaces"
+                    | "parent.env<-"
+                    | "reg.finalizer"
+                    | "registerNamespace"
+                    | "unregisterNamespace"
+                    | "library"
+                    | "eval"
+                    | "evalq"
+                    | "require"
+                    | "requireNamespace"
+                    | "loadNamespace"
+                    | "getNamespace"
+                    | "asNamespace"
+                    | "packageVersion"
+                    | "find.package"
+                    | "system.file"
+                    | "getNamespaceImports"
+                    | "getNamespaceInfo"
+                    | ".Call"
+                    | ".External"
+                    | ".External2"
+                    | ".C"
+                    | ".Fortran"
+                    | "deparse"
+                    | "substitute"
+                    | "match.call"
+                    | "isNamespaceLoaded"
+                    | "getNamespaceExports"
+                    | "getNamespaceName"
+                    | "getNamespaceVersion"
+                    | "getExportedValue"
+                    | "attachNamespace"
+                    | "unloadNamespace"
+                    | "path.package"
+                    | "library.dynam"
+                    | "setHook"
+                    | "packageEvent"
+                    | "makeActiveBinding"
+                    | "environment"
+                    | "UseMethod"
+                    | "NextMethod"
+            )
+    }
+
+    pub(super) fn semantic_call(
+        &self,
+        site: ParsedSite<'_>,
+        parsed: &ParsedRFile,
+        expression: &ParsedExpression,
+        call: &CallSite,
+    ) -> Result<()> {
+        let fact = self.resolved_call(
+            site.source,
+            site.package,
+            site.image,
+            site.lexical_environment,
+            call,
+        )?;
+        let mut canonical = call.clone();
+        if let Some(name) = fact.name() {
+            canonical.callee = name.as_str().into();
+        }
+        let call = &canonical;
+        let caller = site.caller();
+        let ParsedSite {
+            source: _,
+            node: from,
+            package: current,
+            image,
+            binding,
+            lexical_environment,
+        } = site;
+        if matches!(
+            fact.callee(),
+            super::call::ResolvedCallee::Conditional(Resolution::Static(BindingTarget::Base))
+        ) && Self::is_slinker_semantic_callee(&call.callee)
+        {
+            self.diagnostic(from, current, Some(binding), RejectCode::SemanticAmbiguity,
+                format!("conditionally local callee `{}` can fall through to base; linker-specific effects are path-dependent", call.callee), Some(call.span.in_source(site.source)));
+        }
+        if matches!(fact.target(), Some(Resolution::Static(BindingTarget::Base))) {
+            self.observe_base_effects(site, call);
+        }
+        if !fact.base() {
+            if let super::call::ResolvedCallee::Established {
+                target:
+                    Resolution::Static(BindingTarget::External {
+                        package,
+                        binding: external_binding,
+                    }),
+                ..
+            } = fact.callee()
+            {
+                self.reject_external_caller_reflection(site, *package, external_binding, call)?;
+                match self.packages.name(*package).as_str() {
+                    "utils" => self.utils_call(caller, call)?,
+                    "rlang" => self.rlang_call(caller, call)?,
+                    _ => {}
+                }
+            } else if self.is_search_path_data_call(
+                site.source,
+                current,
+                image,
+                lexical_environment,
+                call,
+            )? {
+                self.data_call(caller, call)?;
+            }
+            return Ok(());
+        }
+        self.option_call(site, expression, call)?;
         if let Some((formals, target)) = reflective_name_formals(&call.callee) {
             return self.reflective_lookup(site, parsed, expression, call, formals, target);
         }

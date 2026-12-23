@@ -963,12 +963,36 @@ impl<P: PackageProvider> AnalyzerState<P> {
             }) {
                 continue;
             }
-            let resolved = self.resolve_lexical_name(
+            let is_called = expression
+                .calls
+                .starting_at(reference.span.start)
+                .any(|call| call.callee == reference.name.as_str());
+            let named = self.resolve_lexical_name(
                 site.package,
                 site.image,
                 site.lexical_environment,
                 &reference.name,
             )?;
+            let resolved = if is_called {
+                self.resolve_function_name(
+                    site.package,
+                    site.image,
+                    site.lexical_environment,
+                    &reference.name,
+                )?
+            } else {
+                named.clone()
+            };
+            if resolved != named {
+                self.require_resolved(
+                    site.node,
+                    site.package,
+                    Some(site.binding),
+                    named,
+                    reference.span.in_source(site.source),
+                    ReferenceUse::Unrecorded,
+                );
+            }
             if matches!(resolved, Resolution::Static(BindingTarget::Base)) {
                 self.observe_enclosure_use(site, expression, &reference.name, reference.span);
             }
@@ -1521,6 +1545,9 @@ impl<P: PackageProvider> AnalyzerState<P> {
             return Ok(());
         };
 
+        self.dynamic_names
+            .lock()
+            .observe_store(target.as_str().into());
         match self.resolve_lexical_name(package, image, lexical_environment, target)? {
             Resolution::Static(BindingTarget::Namespace {
                 package: owner,

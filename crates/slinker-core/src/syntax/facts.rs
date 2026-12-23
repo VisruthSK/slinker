@@ -88,6 +88,7 @@ impl QualifiedCall {
 pub struct CallSite {
     pub callee: Atom,
     pub callee_kind: CalleeKind,
+    pub callee_may_be_value: bool,
     pub qualification: Option<QualifiedCall>,
     pub arguments: Box<[CallArgument]>,
     pub scope: LexicalScopeId,
