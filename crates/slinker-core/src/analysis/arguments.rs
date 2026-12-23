@@ -129,6 +129,11 @@ pub(super) fn reflective_name_formals(
         "match.fun" => Some((&["FUN", "descend"], "FUN")),
         "mget" => Some((&["x", "envir", "mode", "ifnotfound", "inherits"], "x")),
         "do.call" => Some((&["what", "args", "quote", "envir"], "what")),
+        "args" => Some((&["name"], "name")),
+        "body" => Some((&["fun"], "fun")),
+        "formals" => Some((&["fun", "envir"], "fun")),
+        "registerS3method" => Some((&["genname", "class", "method", "envir"], "method")),
+        ".S3method" => Some((&["generic", "class", "method"], "method")),
         _ => matched_function_formals(callee),
     }
 }
@@ -151,11 +156,37 @@ fn matched_function_formals(callee: &str) -> Option<(&'static [&'static str], &'
 }
 
 pub(super) fn default_function(callee: &str) -> bool {
-    matches!(callee, "outer" | "sweep" | "tapply")
+    matches!(callee, "body" | "formals" | "outer" | "sweep" | "tapply")
 }
 
 pub(super) fn looks_up_functions(callee: &str) -> bool {
     matches!(callee, "do.call" | "match.fun") || matched_function_formals(callee).is_some()
+}
+
+pub(super) fn takes_a_function(callee: &str) -> bool {
+    looks_up_functions(callee)
+        || matches!(
+            callee,
+            ".S3method" | "args" | "body" | "formals" | "registerS3method"
+        )
+}
+
+pub(super) fn builds_code(call: &CallSite) -> bool {
+    matches!(
+        call.callee.as_str(),
+        "alist"
+            | "as.call"
+            | "as.name"
+            | "as.symbol"
+            | "bquote"
+            | "call"
+            | "expression"
+            | "parse"
+            | "quote"
+            | "str2expression"
+            | "str2lang"
+            | "substitute"
+    )
 }
 
 pub(super) fn affects_or_reads_the_session(package: &str, name: &str) -> bool {
@@ -374,6 +405,14 @@ pub(super) fn evaluates_its_arguments(name: &str) -> bool {
             | "exists"
             | "match.fun"
             | "do.call"
+            | "delayedAssign"
+            | "local"
+            | "sys.function"
+            | "args"
+            | "body"
+            | "formals"
+            | "registerS3method"
+            | ".S3method"
             | "as.function"
             | "body<-"
             | "formals<-"

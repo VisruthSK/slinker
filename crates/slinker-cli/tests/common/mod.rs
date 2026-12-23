@@ -163,6 +163,7 @@ pub struct LinkedFixture {
     linked: PathBuf,
     external: Option<PathBuf>,
     root: PathBuf,
+    external_needs_linked: bool,
 }
 
 impl LinkedFixture {
@@ -172,6 +173,7 @@ impl LinkedFixture {
             r_home: discover_r_home(),
             linked: directory.path().join("linkdep"),
             external: None,
+            external_needs_linked: false,
             root: directory.path().join("linkroot"),
             directory,
         };
@@ -195,16 +197,31 @@ impl LinkedFixture {
         fs::write(path, description.replace("Imports: linkdep", fields)).expect("DESCRIPTION");
     }
 
+    pub fn make_external_depend_on_linked(&mut self) {
+        let external = self.external.as_ref().expect("an External package");
+        let path = external.join("DESCRIPTION");
+        let description = fs::read_to_string(&path).expect("DESCRIPTION");
+        fs::write(
+            path,
+            description.replace("Imports: tools", "Imports: linkdep"),
+        )
+        .expect("DESCRIPTION");
+        self.external_needs_linked = true;
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
     fn library(&self, name: &str, packages: &[&Path]) -> PathBuf {
         let library = self.directory.path().join(name);
         if !library.exists() {
             fs::create_dir(&library).expect("library");
-            let packages = self
-                .external
-                .iter()
-                .map(PathBuf::as_path)
-                .chain(packages.iter().copied())
-                .collect::<Vec<_>>();
+            let mut packages = packages.to_vec();
+            if let Some(external) = &self.external {
+                let position = usize::from(self.external_needs_linked);
+                packages.insert(position, external);
+            }
             install_packages(&self.r_home, &packages, &library);
         }
         library
