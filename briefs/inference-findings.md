@@ -31,7 +31,8 @@ and testthat have the most, at 1,336 to 1,969 each. These packages are the close
 | askpass | The same for sys, and `$` in one object, whose deparsed defaults differ. |
 | here | Three `eval()` calls, and a `warning()` and a print method slinker counts in its load hook. |
 | prettyunits | Three `eval()` calls. |
-| generics, whisker | A check for an optional package, and one use of a namespace as a value. |
+| generics | A check for an optional package, and one use of a namespace as a value. A package that imports only `tidy()` has neither, and builds. |
+| whisker | A check for an optional package. It has none with `--external markdown`. |
 
 All of the `eval()` calls behind here are in rprojroot, which builds functions from templates:
 `eval(bquote(function(path) { ... .(x) ... }))`. With no `envir` argument, this makes an
