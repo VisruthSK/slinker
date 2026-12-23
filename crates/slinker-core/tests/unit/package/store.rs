@@ -1,6 +1,8 @@
 use super::*;
 use crate::Description;
-use crate::package::{BindingNames, Digest, LifecycleMetadata, NativeComponent, NativeLibrary};
+use crate::package::{
+    BindingName, BindingNames, Digest, LifecycleMetadata, NativeComponent, NativeLibrary,
+};
 
 #[test]
 fn saved_parses_replay_only_names_used_by_the_parser() {
@@ -181,8 +183,35 @@ fn exact_image_native_manifest_attaches_routine_callbacks() {
             if routines == &[NativeRoutineSummary {
                 selector: "fixture_call".into(),
                 callback_arguments: vec![2],
+                returned_classes: None,
             }]
     ));
+}
+
+#[test]
+fn native_manifest_distinguishes_no_returned_classes_from_undeclared_ones() {
+    let declared = |field: &str| {
+        let safe: NativeSummarySafety =
+            serde_json::from_str(&format!(r#"{{"safety": "safe"{field}}}"#)).expect("safe");
+        let summarized: NativeSummarySafety = serde_json::from_str(&format!(
+            r#"{{"safety": "summarized", "routines": [{{"selector": "make"{field}}}]}}"#
+        ))
+        .expect("summarized");
+        let (NativeSummarySafety::Safe(facts), NativeSummarySafety::Summarized { routines }) =
+            (safe, summarized)
+        else {
+            panic!("unexpected safety");
+        };
+        assert_eq!(facts.returned_classes, routines[0].returned_classes);
+        facts.returned_classes
+    };
+
+    assert_eq!(declared(""), None);
+    assert_eq!(declared(r#", "returned_classes": []"#), Some(vec![]));
+    assert_eq!(
+        declared(r#", "returned_classes": ["bar"]"#),
+        Some(vec!["bar".into()])
+    );
 }
 
 #[test]
