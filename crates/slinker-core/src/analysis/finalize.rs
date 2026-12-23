@@ -371,7 +371,8 @@ impl<P: PackageProvider> AnalyzerState<P> {
                         match (binding.object.definition(), parses.shape(&key)) {
                             (Some(definition), Some(shape))
                                 if definition.source.environment == namespace_label
-                                    && !binding.object.has_attributes =>
+                                    && !binding.object.has_attributes
+                                    && !binding.object.source_alters_body =>
                             {
                                 MaterializedSlot::Source(CodeIr::new(
                                     definition.form,
@@ -758,7 +759,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
             )
         };
         let bundle = builder.payload_bundle(namespace_ids[origin.package.as_str()].namespace)?;
-        let (home, binding, closure) = match &origin.key {
+        let (home, binding, object) = match &origin.key {
             SourceKey::Binding(name) => {
                 let binding = *namespace_ids[origin.package.as_str()]
                     .bindings
@@ -769,7 +770,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 (
                     ClosureHome::Namespace,
                     BindingName::from(name.as_str()),
-                    image.binding(name)?.object.closure.as_ref()?,
+                    &image.binding(name)?.object,
                 )
             }
             SourceKey::Private {
@@ -786,15 +787,15 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 (
                     ClosureHome::Reached { root, steps },
                     BindingName::from(binding.as_str()),
-                    image
-                        .private_binding(environment, binding)?
-                        .object
-                        .closure
-                        .as_ref()?,
+                    &image.private_binding(environment, binding)?.object,
                 )
             }
             SourceKey::Closure { .. } => return None,
         };
+        if object.source_alters_body {
+            return None;
+        }
+        let closure = object.closure.as_ref()?;
         Some(builder.add_payload_closure(
             bundle,
             home,

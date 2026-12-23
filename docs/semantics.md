@@ -109,7 +109,7 @@ A function passed to `do.call`, `match.fun`, `lapply`, `sapply`, `vapply`, `mapp
 
 Closure attributes are retained through serialized payloads. A namespace-enclosed closure with attributes is never regenerated from its body alone. The Root's `.onLoad` still requires relocatable source; an attributed hook blocks. Root names defined, imported, or declared by lifecycle code as `.slinker_runtime` or `.slinker_original_on_load` block before publication because those names belong to generated support.
 
-Target R checks deparsed defaults against the installed function's actual formals. A function whose defaults cannot be represented faithfully blocks, including attributed default values. This check does not establish equivalence of the entire function body; replacing the remaining source restoration path is separate work.
+Target R checks deparsed defaults against the installed function's actual formals. A function whose defaults cannot be represented faithfully blocks, including attributed default values. A function whose deparsed body differs from the installed one, such as a body with an attributed value embedded in it, is carried as a serialized object. It blocks if it also needs a rewrite.
 
 Root and Linked namespace objects hidden in retained payloads block without an established consumer. A retained closure's foreign namespace enclosure instead creates an activation obligation, and its lexical references retain the bindings they require. External namespace references remain installed requirements.
 

@@ -302,7 +302,9 @@ impl<'a> ObjectScanner<'a> {
         let mut parsed_code = false;
         match kind {
             libr::CLOSXP => {
-                parsed_code = self.scan_closure(&mut image, value, path, site)? == Reparsed::Exact;
+                let reparsed = self.scan_closure(&mut image, value, path, site)?;
+                parsed_code = reparsed == Reparsed::Exact;
+                image.source_alters_body = reparsed == Reparsed::BodyDiffers;
             }
             libr::BUILTINSXP | libr::SPECIALSXP => {
                 image

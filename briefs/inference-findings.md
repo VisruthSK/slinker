@@ -1,6 +1,6 @@
 # Inference findings
 
-Results of the [inference audit](inference-audit.md) at `36f1abc` with R 4.6.2 on
+Results of the inference audit at `36f1abc` with R 4.6.2 on
 Windows, updated after the first fixes. Delayed bindings now stay delayed, functions passed
 by name are resolved, and names slinker cannot see block. What remains open is below.
 
