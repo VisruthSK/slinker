@@ -30,7 +30,6 @@ The first release can support a narrow subset of R. It has no CRAN coverage quot
 
 ## After 0.1.0
 
-- [Faster development loop](briefs/development-loop.md). Link fewer test programs.
 - [Link cli](briefs/cli.md). Three causes in its load hook have to be fixed together.
 - [Object systems and dispatch](briefs/object-systems.md) covers S4, declarations
   for generics and third-party code, R6 and S7. [Voucher](briefs/voucher.md) is a test case.
