@@ -25,7 +25,6 @@ fn rslurm_blocks_on_escaping_namespaces() {
     }
     .assert_blocks(&[
         "UnsupportedRootTransformation in rslurm::slurm_call: namespace value escapes",
-        "UnsupportedRootTransformation in whisker::partial: namespace-value target",
     ]);
 }
 
@@ -41,7 +40,6 @@ fn represtools_blocks_on_evaluated_code() {
         "SemanticAmbiguity in represtools::Analyze: eval()",
         "SemanticAmbiguity in represtools::Cook: eval()",
         "SemanticAmbiguity in represtools::Present: eval()",
-        "UnsupportedRootTransformation in whisker::partial: namespace-value target",
     ]);
 }
 

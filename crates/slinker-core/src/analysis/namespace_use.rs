@@ -1,16 +1,24 @@
 use super::arguments::{matched_arg_index, matched_static_arg};
+use super::call::{ResolvedCall, ResolvedCallee};
+use super::parse_cache::ParseState;
 use super::reflection::NamespaceUseObservation;
 use super::resolution::{BindingTarget, ReferenceUse, Resolution};
 use super::state::AnalyzerState;
 use crate::Result;
 use crate::analysis::{EdgeKind, Need, RejectCode};
-use crate::package::{EnvironmentLabel, PackageId, PackageProvider, PackageRole};
-use crate::syntax::{CallSite, NamespaceUseKind, StaticArg, StaticEnvironment};
+use crate::package::{
+    Atom, BindingName, EnvironmentLabel, PackageId, PackageProvider, PackageRole,
+};
+use crate::syntax::{
+    CallId, CallSite, CallableName, FunctionSource, NamespaceUseKind, SourceKey, StaticArg,
+    StaticEnvironment,
+};
 
 enum NamespaceTarget {
     Package(PackageId),
     Base,
     Complete,
+    Frame(Vec<Atom>),
     Unproved,
 }
 pub(super) fn changed_root_binding(name: &str) -> bool {
@@ -18,6 +26,22 @@ pub(super) fn changed_root_binding(name: &str) -> bool {
         name,
         crate::ir::ROOT_RUNTIME_BINDING | crate::ir::ROOT_ON_LOAD_BINDING | ".onLoad"
     )
+}
+
+fn fetched_function(fact: &ResolvedCall, provider: &str) -> Option<CallableName> {
+    let (formals, binding): (&[&str], _) = match (provider, fact.name()?.as_str()) {
+        ("base", "getExportedValue") => (&["ns", "name"], "name"),
+        ("utils", "getFromNamespace") => (&["x", "ns", "pos", "envir"], "x"),
+        _ => return None,
+    };
+    let text = |formal| match matched_static_arg(fact.syntax(), formals, formal)? {
+        StaticArg::String(text) => Some(text.clone()),
+        _ => None,
+    };
+    Some(CallableName {
+        package: Some(text("ns")?.as_str().into()),
+        name: text(binding)?.as_str().into(),
+    })
 }
 
 enum NamespaceAction {
@@ -259,7 +283,6 @@ impl<P: PackageProvider> AnalyzerState<P> {
     }
 
     fn namespace_target(&self, observation: &NamespaceUseObservation) -> Result<NamespaceTarget> {
-        let owner = observation.owner;
         Ok(match &observation.usage.target {
             StaticEnvironment::Unproved => {
                 if observation.declared_names.as_ref().is_some_and(|names| {
@@ -278,55 +301,246 @@ impl<P: PackageProvider> AnalyzerState<P> {
             StaticEnvironment::Namespace(name) => self
                 .known_package(name)
                 .map_or(NamespaceTarget::Unproved, NamespaceTarget::Package),
-            StaticEnvironment::ClosureBinding(binding) => {
-                let image = self.image(owner)?;
-                let resolved =
-                    self.resolve_lexical_name(owner, &image, &observation.environment, binding)?;
-                if matches!(&resolved, Resolution::Static(BindingTarget::Base))
-                    || matches!(&resolved, Resolution::Static(BindingTarget::External { package, .. }) if self.packages.name(*package) == "base")
-                {
-                    return Ok(NamespaceTarget::Base);
-                }
-                let closure = match resolved {
-                    Resolution::Static(
-                        BindingTarget::Namespace { package, binding }
-                        | BindingTarget::Imported { package, binding }
-                        | BindingTarget::External { package, binding },
-                    ) => self
-                        .image(package)?
-                        .bindings
-                        .get(binding.as_str())
-                        .and_then(|binding| binding.object.closure.as_ref())
-                        .cloned(),
-                    Resolution::Static(BindingTarget::Private {
-                        package,
-                        environment,
-                        binding,
-                    }) => self
-                        .image(package)?
-                        .private_binding(&environment, &binding)
-                        .and_then(|binding| binding.object.closure.as_ref())
-                        .cloned(),
-                    _ => None,
-                };
-                match closure.map(|closure| closure.environment) {
-                    Some(environment) => match environment {
-                        EnvironmentLabel::Namespace(name) if name == "base" => {
-                            NamespaceTarget::Base
+            StaticEnvironment::Enclosure(sources) => {
+                let mut targets = sources
+                    .iter()
+                    .map(|source| match source {
+                        FunctionSource::Named(callable) => {
+                            self.named_function_target(observation, callable)
                         }
-                        EnvironmentLabel::Namespace(name) => self
-                            .known_package(&name)
-                            .map_or(NamespaceTarget::Unproved, NamespaceTarget::Package),
-                        EnvironmentLabel::Base => NamespaceTarget::Base,
-                        EnvironmentLabel::InstalledPrivate(_) | EnvironmentLabel::Empty => {
-                            NamespaceTarget::Complete
+                        FunctionSource::Returned(call) => {
+                            self.returned_function_target(observation, call)
                         }
-                        _ => NamespaceTarget::Unproved,
-                    },
-                    None => NamespaceTarget::Unproved,
-                }
+                        FunctionSource::TopLevel => {
+                            Ok(self.environment_target(observation.environment.clone()))
+                        }
+                    })
+                    .collect::<Result<Vec<_>>>()?
+                    .into_iter();
+                let first = targets.next().unwrap_or(NamespaceTarget::Unproved);
+                targets.fold(first, |known, target| match (known, target) {
+                    (NamespaceTarget::Frame(mut names), NamespaceTarget::Frame(other)) => {
+                        names.retain(|name| other.contains(name));
+                        NamespaceTarget::Frame(names)
+                    }
+                    (NamespaceTarget::Package(known), NamespaceTarget::Package(other))
+                        if known == other =>
+                    {
+                        NamespaceTarget::Package(known)
+                    }
+                    (NamespaceTarget::Base, NamespaceTarget::Base) => NamespaceTarget::Base,
+                    (NamespaceTarget::Complete, NamespaceTarget::Complete) => {
+                        NamespaceTarget::Complete
+                    }
+                    _ => NamespaceTarget::Unproved,
+                })
             }
         })
+    }
+
+    fn peer_target(
+        &self,
+        observation: &NamespaceUseObservation,
+        peer: Option<&CallId>,
+        observations: &[NamespaceUseObservation],
+    ) -> Result<NamespaceTarget> {
+        let Some(peer) = peer else {
+            return Ok(NamespaceTarget::Unproved);
+        };
+        let Some(fact) = self
+            .calls
+            .lock()
+            .get(&(observation.source, peer.clone()))
+            .cloned()
+            .filter(|fact| fact.base())
+        else {
+            return Ok(NamespaceTarget::Unproved);
+        };
+        if fact.name().is_some_and(|name| name == "topenv") && fact.syntax().arg_count() == 0 {
+            return self.enclosing_namespace(observation);
+        }
+        observations
+            .iter()
+            .find(|other| other.source == observation.source && &other.usage.producer == peer)
+            .map_or(Ok(NamespaceTarget::Unproved), |other| {
+                self.namespace_target(other)
+            })
+    }
+
+    fn is_known_namespace(
+        &self,
+        observation: &NamespaceUseObservation,
+        peer: Option<&CallId>,
+        observations: &[NamespaceUseObservation],
+    ) -> Result<bool> {
+        Ok(matches!(
+            self.peer_target(observation, peer, observations)?,
+            NamespaceTarget::Package(_)
+        ))
+    }
+
+    fn is_external_namespace(
+        &self,
+        observation: &NamespaceUseObservation,
+        peer: Option<&CallId>,
+        observations: &[NamespaceUseObservation],
+    ) -> Result<bool> {
+        Ok(match self.peer_target(observation, peer, observations)? {
+            NamespaceTarget::Base => true,
+            NamespaceTarget::Package(package) => self.packages.is_external(package),
+            _ => false,
+        })
+    }
+
+    fn enclosing_namespace(
+        &self,
+        observation: &NamespaceUseObservation,
+    ) -> Result<NamespaceTarget> {
+        let image = self.image(observation.owner)?;
+        let mut environment = observation.environment.clone();
+        let mut seen = std::collections::HashSet::new();
+        while seen.insert(environment.clone()) {
+            if matches!(environment, EnvironmentLabel::Namespace(_)) {
+                return Ok(self.environment_target(environment));
+            }
+            let Some(private) = image.private_environment(&environment) else {
+                break;
+            };
+            environment = private.parent.clone();
+        }
+        Ok(NamespaceTarget::Unproved)
+    }
+
+    fn environment_target(&self, environment: EnvironmentLabel) -> NamespaceTarget {
+        match environment {
+            EnvironmentLabel::Namespace(name) if name == "base" => NamespaceTarget::Base,
+            EnvironmentLabel::Namespace(name) => self
+                .known_package(&name)
+                .map_or(NamespaceTarget::Unproved, NamespaceTarget::Package),
+            EnvironmentLabel::Base => NamespaceTarget::Base,
+            EnvironmentLabel::InstalledPrivate(_) | EnvironmentLabel::Empty => {
+                NamespaceTarget::Complete
+            }
+            _ => NamespaceTarget::Unproved,
+        }
+    }
+
+    fn named_function_target(
+        &self,
+        observation: &NamespaceUseObservation,
+        callable: &CallableName,
+    ) -> Result<NamespaceTarget> {
+        let owner = observation.owner;
+        let image = self.image(owner)?;
+        let resolved =
+            self.declared_callable_resolution(owner, &image, &observation.environment, callable)?;
+        if matches!(&resolved, Resolution::Static(BindingTarget::Base))
+            || matches!(&resolved, Resolution::Static(BindingTarget::External { package, .. }) if self.packages.name(*package) == "base")
+        {
+            return Ok(NamespaceTarget::Base);
+        }
+        let closure = match resolved {
+            Resolution::Static(
+                BindingTarget::Namespace { package, binding }
+                | BindingTarget::Imported { package, binding }
+                | BindingTarget::External { package, binding },
+            ) => self
+                .image(package)?
+                .bindings
+                .get(binding.as_str())
+                .and_then(|binding| binding.object.closure.as_ref())
+                .cloned(),
+            Resolution::Static(BindingTarget::Private {
+                package,
+                environment,
+                binding,
+            }) => self
+                .image(package)?
+                .private_binding(&environment, &binding)
+                .and_then(|binding| binding.object.closure.as_ref())
+                .cloned(),
+            _ => None,
+        };
+        Ok(closure.map_or(NamespaceTarget::Unproved, |closure| {
+            self.environment_target(closure.environment)
+        }))
+    }
+
+    fn returned_function_target(
+        &self,
+        observation: &NamespaceUseObservation,
+        call: &CallId,
+    ) -> Result<NamespaceTarget> {
+        let fact = self
+            .calls
+            .lock()
+            .get(&(observation.source, call.clone()))
+            .cloned();
+        let Some(ResolvedCallee::Established {
+            target: Resolution::Static(target),
+            ..
+        }) = fact.as_ref().map(|fact| fact.callee())
+        else {
+            return Ok(NamespaceTarget::Unproved);
+        };
+        let provider = match target {
+            BindingTarget::Base => Some("base".into()),
+            BindingTarget::External { package, .. } => Some(self.packages.name(*package)),
+            _ => None,
+        };
+        if let Some(provider) = provider
+            && let Some(callable) = fact
+                .as_ref()
+                .and_then(|fact| fetched_function(fact, &provider))
+        {
+            return self.named_function_target(observation, &callable);
+        }
+        let key = match target {
+            BindingTarget::Namespace { package, binding }
+            | BindingTarget::Imported { package, binding } => {
+                (*package, SourceKey::Binding(binding.clone()))
+            }
+            BindingTarget::Private {
+                package,
+                environment,
+                binding,
+            } => (
+                *package,
+                SourceKey::private(environment.clone(), binding.clone()),
+            ),
+            _ => return Ok(NamespaceTarget::Unproved),
+        };
+        Ok(match self.parses.lock().state(&key) {
+            Some(ParseState::Parsed(parsed)) => parsed
+                .expressions
+                .first()
+                .and_then(|expression| expression.returned_frame.as_ref())
+                .map_or(NamespaceTarget::Unproved, |frame| {
+                    NamespaceTarget::Frame(frame.writable.clone())
+                }),
+            Some(ParseState::Blocked) | None => NamespaceTarget::Unproved,
+        })
+    }
+
+    fn use_active_binding(
+        &self,
+        observation: &NamespaceUseObservation,
+        package: PackageId,
+        name: &str,
+    ) -> bool {
+        let binding = BindingName::from(name);
+        if !self.dependencies.lock().is_active(package, &binding) {
+            return false;
+        }
+        self.require_binding_at(
+            observation.node,
+            Need::Binding { package, binding },
+            EdgeKind::Lexical,
+            "namespace value uses this active binding".into(),
+            Some(observation.usage.span.in_source(observation.source)),
+            ReferenceUse::Unrecorded,
+        );
+        true
     }
 
     pub(super) fn settle_namespace_uses(&self) -> Result<bool> {
@@ -363,7 +577,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 }
                 NamespaceUseKind::Metadata | NamespaceUseKind::Alias => NamespaceAction::Supported,
                 NamespaceUseKind::Escape => NamespaceAction::Escape,
-                NamespaceUseKind::Argument { call, index } => {
+                NamespaceUseKind::Argument { call, index, peer } => {
                     let Some(consumer) = self
                         .calls
                         .lock()
@@ -376,59 +590,22 @@ impl<P: PackageProvider> AnalyzerState<P> {
                         NamespaceAction::Escape
                     } else if consumer.name().is_some_and(|name| name == "identical") && *index < 2
                     {
-                        let peer = consumer.syntax().arg_span(1 - index);
-                        let other = peer.and_then(|span| {
-                            observations.iter().find(|other| {
-                                other.source == observation.source && &other.usage.span == span
-                            })
-                        });
-                        let paired = match other {
-                            Some(other) => matches!(
-                                (
-                                    self.namespace_target(observation)?,
-                                    self.namespace_target(other)?
-                                ),
-                                (NamespaceTarget::Package(_), NamespaceTarget::Package(_))
-                            ),
-                            None => {
-                                let top = peer.and_then(|span| {
-                                    self.calls
-                                        .lock()
-                                        .values()
-                                        .find(|fact| {
-                                            fact.source == observation.source
-                                                && &fact.syntax().span == span
-                                                && fact.base()
-                                                && fact.name().is_some_and(|name| name == "topenv")
-                                                && fact.syntax().arg_count() == 0
-                                        })
-                                        .cloned()
-                                });
-                                if top.is_some() {
-                                    let mut environment = observation.environment.clone();
-                                    let image = self.image(observation.owner)?;
-                                    let mut seen = std::collections::HashSet::new();
-                                    let namespace = loop {
-                                        if !seen.insert(environment.clone()) {
-                                            break None;
-                                        }
-                                        if let EnvironmentLabel::Namespace(name) = &environment {
-                                            break self.known_package(name);
-                                        }
-                                        let Some(private) = image.private_environment(&environment)
-                                        else {
-                                            break None;
-                                        };
-                                        environment = private.parent.clone();
-                                    };
-                                    matches!(
-                                        (self.namespace_target(observation)?, namespace),
-                                        (NamespaceTarget::Package(_), Some(_))
-                                    )
-                                } else {
-                                    false
-                                }
+                        let paired = match self.namespace_target(observation)? {
+                            NamespaceTarget::Base => true,
+                            NamespaceTarget::Package(package)
+                                if self.packages.is_external(package) =>
+                            {
+                                true
                             }
+                            NamespaceTarget::Package(_) => {
+                                self.is_known_namespace(observation, peer.as_ref(), &observations)?
+                            }
+                            NamespaceTarget::Unproved => self.is_external_namespace(
+                                observation,
+                                peer.as_ref(),
+                                &observations,
+                            )?,
+                            NamespaceTarget::Complete | NamespaceTarget::Frame(_) => false,
                         };
                         if paired {
                             NamespaceAction::Supported
@@ -452,6 +629,21 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     .prove_mutation(call.span.in_source(observation.source));
             }
             let target = self.namespace_target(observation)?;
+            if let (NamespaceTarget::Package(package), NamespaceAction::Write(Some(name))) =
+                (&target, &action)
+            {
+                let assigns = match &usage.operation {
+                    NamespaceUseKind::Argument { call, .. } => self
+                        .calls
+                        .lock()
+                        .get(&(observation.source, call.clone()))
+                        .is_some_and(|call| call.name().is_some_and(|name| name == "assign")),
+                    _ => true,
+                };
+                if assigns && self.use_active_binding(observation, *package, name) {
+                    added = true;
+                }
+            }
             let mut problem: Option<String> = None;
             match (target, action) {
                 (NamespaceTarget::Base, NamespaceAction::Write(_)) => {
@@ -481,6 +673,24 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 (NamespaceTarget::Package(package), _)
                     if self.packages.role(package) == PackageRole::External => {}
                 (_, NamespaceAction::Supported) => {}
+                (NamespaceTarget::Frame(_), NamespaceAction::Read(_))
+                    if matches!(&usage.operation, NamespaceUseKind::Read { .. }) => {}
+                (NamespaceTarget::Frame(writable), NamespaceAction::Write(Some(name)))
+                    if matches!(&usage.operation, NamespaceUseKind::Write(_))
+                        && writable.iter().any(|known| known.as_str() == name) => {}
+                (NamespaceTarget::Frame(_), NamespaceAction::Write(_)) => {
+                    problem = Some(
+                        "changes a variable of a function call whose value slinker relies on"
+                            .into(),
+                    );
+                }
+                (
+                    NamespaceTarget::Frame(_),
+                    NamespaceAction::Read(_) | NamespaceAction::Exists(_),
+                ) => {
+                    problem =
+                        Some("looks up a name from the environment of a function call".into());
+                }
                 (NamespaceTarget::Unproved, NamespaceAction::Exists(name))
                     if !self
                         .encountered
@@ -511,6 +721,8 @@ impl<P: PackageProvider> AnalyzerState<P> {
                                 Some(usage.span.in_source(observation.source)),
                                 ReferenceUse::Unrecorded,
                             );
+                            added = true;
+                        } else if self.use_active_binding(observation, package, &name) {
                             added = true;
                         }
                     }

@@ -81,13 +81,6 @@ pub enum Need {
 }
 
 impl Need {
-    pub(super) fn on_load_binding(package: PackageId) -> Self {
-        Self::Binding {
-            package,
-            binding: LifecycleHook::OnLoad.binding(),
-        }
-    }
-
     pub fn package(&self) -> PackageId {
         match self {
             Self::Binding { package, .. }

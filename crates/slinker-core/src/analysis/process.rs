@@ -17,9 +17,9 @@ use crate::package::{
 };
 use crate::profile::{self, Counter, Probe};
 use crate::syntax::{
-    ActiveBindingDef, CallSite, NameRefKind, NamespaceInfoReceiver, ParsedExpression, ParsedRFile,
-    SemanticIssueKind, SourceId, SourceKey, Span, StaticArg, StaticEnvironment, SyntaxEffect,
-    SyntaxEffectKind,
+    ActiveBindingDef, CallSite, FunctionSource, NameRefKind, NamespaceInfoReceiver,
+    ParsedExpression, ParsedRFile, SemanticIssueKind, SourceId, SourceKey, Span, StaticArg,
+    StaticEnvironment, SyntaxEffect, SyntaxEffectKind,
 };
 use crate::{Error, Result};
 use std::sync::Arc;
@@ -969,6 +969,9 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 site.lexical_environment,
                 &reference.name,
             )?;
+            if matches!(resolved, Resolution::Static(BindingTarget::Base)) {
+                self.observe_enclosure_use(site, expression, &reference.name, reference.span);
+            }
             if reference.name == "environment<-"
                 && matches!(resolved, Resolution::Static(BindingTarget::Base))
             {
@@ -1029,6 +1032,30 @@ impl<P: PackageProvider> AnalyzerState<P> {
         Ok(())
     }
 
+    fn observe_enclosure_use(
+        &self,
+        site: ParsedSite<'_>,
+        expression: &ParsedExpression,
+        name: &str,
+        span: crate::syntax::TextRange,
+    ) {
+        let uses = match name {
+            "topenv" | "parent.env" => true,
+            "assign" => !expression
+                .calls
+                .starting_at(span.start)
+                .any(|call| call.callee == "assign" && writes_only_its_environment(call)),
+            _ => false,
+        };
+        if uses {
+            self.dependencies.lock().read_enclosure(
+                site.node,
+                site.package,
+                &span.in_source(site.source),
+            );
+        }
+    }
+
     fn process_package_refs(
         &self,
         site: ParsedSite<'_>,
@@ -1041,6 +1068,14 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 &reference.span.in_source(site.source),
             )? {
                 continue;
+            }
+            if reference.package.as_str() == "base" {
+                self.observe_enclosure_use(
+                    site,
+                    expression,
+                    reference.symbol.as_str(),
+                    reference.span,
+                );
             }
             let direct = expression
                 .calls
@@ -1373,7 +1408,11 @@ impl<P: PackageProvider> AnalyzerState<P> {
             package: id,
             hook: LifecycleHook::OnLoad,
         };
-        for need in [lifecycle, Need::on_load_binding(id)] {
+        let hook = Need::Binding {
+            package: id,
+            binding: ".onLoad".into(),
+        };
+        for need in [lifecycle, hook] {
             let key = WorkKey::Need(need.clone());
             match self.work.claim(&key) {
                 Claim::Mine => {
@@ -1410,8 +1449,16 @@ impl<P: PackageProvider> AnalyzerState<P> {
             StaticEnvironment::Namespace(name) => {
                 name.as_str() == self.packages.name(package).as_str()
             }
-            StaticEnvironment::ClosureBinding(name) => {
-                match self.resolve_lexical_name(package, image, lexical_environment, name)? {
+            StaticEnvironment::Enclosure(sources) => {
+                let [FunctionSource::Named(callable)] = &**sources else {
+                    return Ok(false);
+                };
+                match self.declared_callable_resolution(
+                    package,
+                    image,
+                    lexical_environment,
+                    callable,
+                )? {
                     Resolution::Static(BindingTarget::Namespace {
                         package: owner,
                         binding,
@@ -1619,4 +1666,16 @@ fn uses_own_frame(expression: &ParsedExpression) -> bool {
                     )
             })
     })
+}
+
+fn writes_only_its_environment(call: &CallSite) -> bool {
+    const FORMALS: &[&str] = &["x", "value", "pos", "envir", "inherits", "immediate"];
+    let passes_dots = call.arguments.iter().any(|argument| {
+        matches!(&argument.value, Some(StaticArg::Symbol(name)) if name.as_str() == "...")
+    });
+    !passes_dots
+        && match matched_arg_index(call, FORMALS, "inherits") {
+            Some(index) => matches!(call.static_arg(index), Some(StaticArg::Logical(false))),
+            None => call.arguments.len() < 5,
+        }
 }

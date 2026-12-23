@@ -345,10 +345,11 @@ impl<P: PackageProvider> AnalyzerState<P> {
         if loaded.sealed.load(Ordering::Acquire) {
             return Ok(());
         }
-        if self
-            .work
-            .is_running_here(&WorkKey::Need(Need::on_load_binding(package)))
-        {
+        let hook = Need::Binding {
+            package,
+            binding: ".onLoad".into(),
+        };
+        if self.work.is_running_here(&WorkKey::Need(hook)) {
             return Ok(());
         }
         let key = WorkKey::Seal(package);
