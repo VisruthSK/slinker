@@ -11,6 +11,7 @@ description = "Program IR, analysis, and Air/Oak syntax for linking R package de
 blake3.workspace = true
 
 [dependencies]
+aho-corasick.workspace = true
 air_r_parser.workspace = true
 air_r_syntax.workspace = true
 biome_rowan.workspace = true

@@ -1,8 +1,11 @@
 mod library;
 mod r_functions;
 
-use crate::package::{NativeFacts, NativeObstacle, NativeSafety, SymbolName};
-use crate::{Target, TargetEnvironment};
+use crate::package::{
+    BindingName, NativeFacts, NativeObstacle, NativeSafety, PackageName, SymbolName,
+};
+use crate::{Error, Result, Target, TargetEnvironment};
+use aho_corasick::AhoCorasick;
 use library::{CompiledLibrary, Import, ImportedSymbol};
 use object::BinaryFormat;
 use r_functions::{AuditedFunctions, Behavior};
@@ -36,12 +39,51 @@ const LOOKUP_FUNCTIONS: &[&str] = &[
     "dlvsym",
 ];
 
+const PACKAGE_LOOKUPS: &[&str] = &[
+    ".__NAMESPACE__.",
+    "R_FindNamespace",
+    "R_GetCCallable",
+    "R_IsNamespaceEnv",
+    "R_NamespaceEnvSpec",
+    "R_NamespaceRegistry",
+    "R_getRegisteredNamespace",
+    "asNamespace",
+    "assignInMyNamespace",
+    "assignInNamespace",
+    "attachNamespace",
+    "find.package",
+    "fixInNamespace",
+    "getExportedValue",
+    "getFromNamespace",
+    "getLoadedDLLs",
+    "getNamespace",
+    "isNamespace",
+    "library(",
+    "library.dynam",
+    "library\0",
+    "loadNamespace",
+    "loadedNamespaces",
+    "packageDescription",
+    "packageVersion",
+    "path.package",
+    "require(",
+    "require\0",
+    "requireNamespace",
+    "system.file",
+    "unloadNamespace",
+];
+
 const LOADER_LIBRARIES: &[&str] = &["kernel32.dll", "kernelbase.dll", "ntdll.dll"];
 
 pub(crate) struct NativeInspector {
     r_home: PathBuf,
     target: Target,
-    runtime: OnceLock<Result<Runtime, NativeObstacle>>,
+    runtime: OnceLock<std::result::Result<Runtime, NativeObstacle>>,
+}
+
+pub(crate) struct VisibleNames {
+    pub(crate) bindings: BTreeSet<BindingName>,
+    pub(crate) packages: BTreeSet<PackageName>,
 }
 
 struct Runtime {
@@ -66,35 +108,46 @@ impl NativeInspector {
         }
     }
 
-    pub(crate) fn inspect(&self, library: &Path) -> NativeSafety {
+    pub(crate) fn inspect(
+        &self,
+        library: &Path,
+        visible: impl FnOnce() -> Result<VisibleNames>,
+    ) -> Result<NativeSafety> {
         let runtime = self
             .runtime
             .get_or_init(|| Runtime::open(&self.r_home, &self.target));
         let runtime = match runtime {
             Ok(runtime) => runtime,
-            Err(obstacle) => return NativeSafety::Unproven(vec![obstacle.clone()]),
+            Err(obstacle) => return Ok(NativeSafety::Unproven(vec![obstacle.clone()])),
         };
         let mut inspection = Inspection {
             runtime,
             obstacles: Vec::new(),
             session_effects: BTreeSet::new(),
             sets_classes: false,
+            runs_r: false,
+            loaded_data: Vec::new(),
         };
         inspection.follow(library);
-        if inspection.obstacles.is_empty() {
+        let callbacks = if inspection.runs_r {
+            inspection.named(&visible()?)?
+        } else {
+            Vec::new()
+        };
+        Ok(if inspection.obstacles.is_empty() {
             NativeSafety::Safe(NativeFacts {
-                callbacks: Vec::new(),
-                returned_classes: (!inspection.sets_classes).then(Vec::new),
+                callbacks,
+                returned_classes: (!inspection.sets_classes && !inspection.runs_r).then(Vec::new),
                 session_effects: inspection.session_effects.into_iter().collect(),
             })
         } else {
             NativeSafety::Unproven(inspection.obstacles)
-        }
+        })
     }
 }
 
 impl Runtime {
-    fn open(r_home: &Path, target: &Target) -> Result<Self, NativeObstacle> {
+    fn open(r_home: &Path, target: &Target) -> std::result::Result<Self, NativeObstacle> {
         let functions = AuditedFunctions::for_r(&target.r_version).ok_or_else(|| {
             NativeObstacle::UnauditedR {
                 version: target.r_version.clone(),
@@ -239,7 +292,7 @@ fn file_name(path: &Path) -> String {
         .into_owned()
 }
 
-fn read(path: &Path) -> Result<CompiledLibrary, NativeObstacle> {
+fn read(path: &Path) -> std::result::Result<CompiledLibrary, NativeObstacle> {
     std::fs::read(path)
         .map_err(|error| error.to_string())
         .and_then(|data| CompiledLibrary::parse(&data))
@@ -249,11 +302,18 @@ fn read(path: &Path) -> Result<CompiledLibrary, NativeObstacle> {
         })
 }
 
+fn search_for<T: AsRef<str>>(texts: &[T]) -> Result<AhoCorasick> {
+    AhoCorasick::new(texts.iter().map(|text| text.as_ref().as_bytes()))
+        .map_err(|error| Error::Analysis(format!("search compiled code for names: {error}")))
+}
+
 struct Inspection<'a> {
     runtime: &'a Runtime,
     obstacles: Vec<NativeObstacle>,
     session_effects: BTreeSet<SymbolName>,
     sets_classes: bool,
+    runs_r: bool,
+    loaded_data: Vec<(String, Vec<Vec<u8>>)>,
 }
 
 impl Inspection<'_> {
@@ -286,7 +346,50 @@ impl Inspection<'_> {
                     }),
                 }
             }
+            self.loaded_data.push((name, library.loaded_data));
         }
+    }
+
+    fn named(&mut self, visible: &VisibleNames) -> Result<Vec<BindingName>> {
+        let lookups = PACKAGE_LOOKUPS
+            .iter()
+            .map(|text| (*text).to_owned())
+            .chain(
+                visible
+                    .packages
+                    .iter()
+                    .map(|package| format!("{package}::")),
+            )
+            .collect::<Vec<_>>();
+        let bindings = visible
+            .bindings
+            .iter()
+            .filter(|binding| !binding.is_empty())
+            .collect::<Vec<_>>();
+        let lookup_search = search_for(&lookups)?;
+        let binding_search = search_for(&bindings)?;
+        let mut named = BTreeSet::new();
+        for (library, segments) in &self.loaded_data {
+            let mut found = BTreeSet::new();
+            for segment in segments {
+                for matched in lookup_search.find_overlapping_iter(segment) {
+                    found.insert(matched.pattern().as_usize());
+                }
+                for matched in binding_search.find_overlapping_iter(segment) {
+                    named.insert(matched.pattern().as_usize());
+                }
+            }
+            for index in found {
+                self.obstacles.push(NativeObstacle::PackageLookup {
+                    library: library.clone(),
+                    text: lookups[index].trim_end_matches('\0').to_owned(),
+                });
+            }
+        }
+        Ok(named
+            .into_iter()
+            .map(|index| bindings[index].clone())
+            .collect())
     }
 
     fn imports(&mut self, library: &str, compiled: &CompiledLibrary) {
@@ -330,10 +433,10 @@ impl Inspection<'_> {
                     Some(Behavior::SessionEffect) => {
                         self.session_effects.insert(symbol.into());
                     }
-                    None => self.obstacles.push(NativeObstacle::UnauditedFunction {
-                        library: library.to_owned(),
-                        symbol: symbol.into(),
-                    }),
+                    None => {
+                        self.runs_r = true;
+                        self.session_effects.insert(symbol.into());
+                    }
                 }
             }
         }

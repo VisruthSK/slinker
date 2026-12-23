@@ -78,7 +78,8 @@ edges are followed only when the hook reaches its namespace.
 ## The other blockers
 
 - `Sys.time()` and the timer thread in the load hook.
-- C code without a `SLINKER_NATIVE_SUMMARIES` entry.
+- C code that uses `R_GetCCallable` and `GetProcAddress`, and has no
+  `SLINKER_NATIVE_SUMMARIES` entry.
 - S4 class definitions for `cli_boxx`, `cli_rule` and `cli_tree`.
 - `do.call()` and `exists()` with computed names.
 - cli's own namespace used as a value.

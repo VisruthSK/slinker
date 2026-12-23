@@ -82,12 +82,33 @@ impl Fixture {
     }
 
     fn with_files(code: &str, source: &str, libraries: &str, files: &[(&str, &str)]) -> Self {
+        Self::assemble(code, source, libraries, files, None)
+    }
+
+    fn with_helper(code: &str, source: &str, import: &str, helper: &str) -> Self {
+        Self::assemble(code, source, &format!("{import}\n"), &[], Some(helper))
+    }
+
+    fn assemble(
+        code: &str,
+        source: &str,
+        libraries: &str,
+        files: &[(&str, &str)],
+        helper: Option<&str>,
+    ) -> Self {
         let directory = tempfile::tempdir().unwrap();
         let r = discover_r_home();
         let library = directory.path().join("original");
         fs::create_dir(&library).unwrap();
+        if let Some(code) = helper {
+            let path = directory.path().join("nativehelper");
+            package(&path, "nativehelper", "", code);
+            fs::write(path.join("NAMESPACE"), "export(imported)\n").unwrap();
+            install_package(&r, &path, &library);
+        }
         let dep = directory.path().join("nativedep");
-        package(&dep, "nativedep", "", code);
+        let imports = helper.map_or("", |_| "Imports: nativehelper\n");
+        package(&dep, "nativedep", imports, code);
         fs::write(
             dep.join("NAMESPACE"),
             format!(
@@ -149,6 +170,36 @@ impl Fixture {
             "original native oracle",
         );
         assert_success(&self.build(), "build native regression");
+        self.compare_generated(oracle, after_load);
+    }
+
+    fn compare_calling_r(&self, oracle: &str) {
+        assert_success(
+            &run_r_output(&self.r, &self.library, oracle),
+            "original native oracle",
+        );
+        if self.builds_without_audit() {
+            self.compare_generated(oracle, "");
+        }
+    }
+
+    fn builds_without_audit(&self) -> bool {
+        let result = self
+            .command()
+            .env_remove("SLINKER_NATIVE_SUMMARIES")
+            .output()
+            .unwrap();
+        let audited = !String::from_utf8_lossy(&result.stderr).contains(UNAUDITED_R);
+        if audited {
+            assert_success(&result, "build library that calls R");
+        } else {
+            assert!(!result.status.success(), "unlisted R was accepted");
+            assert!(!self.output.exists());
+        }
+        audited
+    }
+
+    fn compare_generated(&self, oracle: &str, after_load: &str) {
         let generated = self.directory.path().join("generated-library");
         fs::create_dir(&generated).unwrap();
         install_package(&self.r, &self.output, &generated);
@@ -273,30 +324,6 @@ fn library_that_cannot_call_r_needs_no_audit() {
 }
 
 #[test]
-fn library_that_evaluates_a_call_blocks() {
-    let source = routine(
-        "",
-        "return Rf_eval(PROTECT(Rf_lang2(Rf_install(\"helper\"), x)), R_GlobalEnv);",
-    );
-    rejection(
-        &Fixture::with_source("run <- function() .Call(C_run, 41L)\n", &source),
-        "`Rf_eval`",
-    );
-}
-
-#[test]
-fn library_that_builds_a_function_blocks() {
-    let source = routine(
-        "",
-        "return R_mkClosure(R_NilValue, Rf_install(\"helper\"), R_GlobalEnv);",
-    );
-    rejection(
-        &Fixture::with_source("run <- function() .Call(C_run, 41L)\n", &source),
-        "`R_mkClosure`",
-    );
-}
-
-#[test]
 fn library_that_looks_up_functions_while_running_blocks() {
     let source = routine(
         "#ifdef _WIN32\n#include <windows.h>\n#else\n#include <dlfcn.h>\n#endif",
@@ -309,11 +336,11 @@ fn library_that_looks_up_functions_while_running_blocks() {
 }
 
 #[test]
-fn library_that_calls_r_through_a_second_library_blocks() {
+fn second_library_calls_the_function_it_names() {
     let helpers = tempfile::tempdir().unwrap();
     fs::write(
         helpers.path().join("helper.c"),
-        "#include <R.h>\n#include <Rinternals.h>\nSEXP helper_call(SEXP x) { return Rf_eval(PROTECT(Rf_lang2(Rf_install(\"helper\"), x)), R_GlobalEnv); }\n",
+        "#include <R.h>\n#include <Rinternals.h>\nSEXP helper_call(SEXP x) { SEXP result = PROTECT(Rf_eval(PROTECT(Rf_lang2(Rf_install(\"addone\"), PROTECT(Rf_ScalarInteger(41)))), x)); UNPROTECT(3); return result; }\n",
     )
     .unwrap();
     let name = if cfg!(windows) {
@@ -353,7 +380,7 @@ fn library_that_calls_r_through_a_second_library_blocks() {
         "return helper_call(x);",
     );
     let fixture = Fixture::with_files(
-        "run <- function() .Call(C_run, 41L)\n",
+        "addone <- function(x) x + 1L\nrun <- function() .Call(C_run, environment())\n",
         &source,
         "useDynLib(helper)\n",
         &[
@@ -366,7 +393,7 @@ fn library_that_calls_r_through_a_second_library_blocks() {
             ),
         ],
     );
-    rejection(&fixture, &format!("`{name}` uses `Rf_eval`"));
+    fixture.compare_calling_r("stopifnot(identical(nativeroot::run(), 42L))");
 }
 
 #[test]
@@ -417,26 +444,134 @@ fn library_that_draws_random_numbers_follows_the_seed() {
     );
 }
 
+const CALL_NAMED: &str = "SEXP call = PROTECT(Rf_lang2(Rf_install(NAME), PROTECT(Rf_ScalarInteger(41))));\n    SEXP result = PROTECT(Rf_eval(call, x));\n    UNPROTECT(3);\n    return result;";
+
+fn call_named(name: &str) -> String {
+    routine("", &CALL_NAMED.replace("NAME", name))
+}
+
 #[test]
-fn library_that_builds_a_function_name_blocks() {
-    let source = routine(
-        "#include <stdio.h>",
-        "char name[16];\n    snprintf(name, sizeof(name), \"hel%s\", \"per\");\n    return Rf_eval(PROTECT(Rf_lang2(Rf_install(name), x)), R_GlobalEnv);",
+fn compiled_code_calls_the_function_it_names() {
+    let fixture = Fixture::with_source(
+        "nested <- function(x) x + 1L\naddone <- function(x) nested(x)\nrun <- function() .Call(C_run, environment())\n",
+        &call_named("\"addone\""),
     );
-    rejection(
-        &Fixture::with_source("run <- function() .Call(C_run, 41L)\n", &source),
-        "`Rf_eval`",
+    fixture.compare_calling_r("stopifnot(identical(nativeroot::run(), 42L))");
+}
+
+#[test]
+fn compiled_code_calls_the_function_named_by_the_end_of_a_longer_string() {
+    let fixture = Fixture::with_source(
+        "addone <- function(x) x + 1L\nrun <- function() .Call(C_run, environment())\n",
+        &call_named("\"never_addone\" + 6"),
+    );
+    fixture.compare_calling_r("stopifnot(identical(nativeroot::run(), 42L))");
+}
+
+#[test]
+fn compiled_code_calls_a_function_it_names_in_a_private_environment() {
+    let source = routine(
+        "",
+        &CALL_NAMED
+            .replace("NAME", "\"addone\"")
+            .replace("Rf_eval(call, x)", "Rf_eval(call, R_ClosureEnv(x))"),
+    );
+    let fixture = Fixture::with_source(
+        "run <- local({\n  addone <- function(x) x + 1L\n  probe <- function() NULL\n  function() .Call(C_run, probe)\n})\n",
+        &source,
+    );
+    fixture.compare_calling_r(
+        "assign('addone', function(x) 'wrong', envir = globalenv()); stopifnot(identical(nativeroot::run(), 42L))",
     );
 }
 
 #[test]
-fn library_that_finds_a_namespace_blocks() {
-    let source = routine("", "return R_FindNamespace(Rf_mkString(\"nativedep\"));");
-    rejection(
-        &Fixture::with_source(
-            "run <- function() environmentName(.Call(C_run, 41L))\n",
+fn compiled_code_calls_an_imported_function_it_names() {
+    let source = call_named("\"imported\"");
+    for import in ["importFrom(nativehelper, imported)", "import(nativehelper)"] {
+        let fixture = Fixture::with_helper(
+            "run <- function() .Call(C_run, environment())\n",
             &source,
-        ),
-        "`R_FindNamespace`",
+            import,
+            "imported <- function(x) x + 1L\n",
+        );
+        fixture.compare_calling_r("stopifnot(identical(nativeroot::run(), 42L))");
+    }
+}
+
+#[test]
+fn compiled_code_that_gets_a_classed_result_from_r_dispatches_as_the_original() {
+    let fixture = Fixture::with_source(
+        "make_thing <- function(x) structure(x, class = 'nativething')\nformat.nativething <- function(x, ...) paste('thing', unclass(x))\nrun <- function() { result <- .Call(C_run, environment()); c(class(result), format(result)) }\n",
+        &call_named("\"make_thing\""),
     );
+    fixture
+        .compare_calling_r("stopifnot(identical(nativeroot::run(), c('nativething', 'thing 41')))");
+}
+
+#[test]
+fn function_name_built_while_running_reports_what_slinker_removed() {
+    let source = routine(
+        "#include <stdio.h>",
+        &format!(
+            "char name[16];\n    snprintf(name, sizeof(name), \"add%s\", \"one\");\n    {}",
+            CALL_NAMED.replace("NAME", "name")
+        ),
+    );
+    let fixture = Fixture::with_source(
+        "addone <- function(x) x + 1L\nrun <- function() .Call(C_run, environment())\n",
+        &source,
+    );
+    run_r(
+        &fixture.r,
+        &fixture.library,
+        "stopifnot(identical(nativeroot::run(), 42L))",
+    );
+    if fixture.builds_without_audit() {
+        fixture.compare_generated(
+            "message <- tryCatch(nativeroot::run(), error = conditionMessage); stopifnot(grepl('`nativedep::addone` was removed by slinker', message, fixed = TRUE))",
+            "",
+        );
+    }
+}
+
+#[test]
+fn compiled_code_that_can_find_a_package_by_name_blocks() {
+    for (body, lookup) in [
+        (
+            "return R_FindNamespace(Rf_mkString(\"nativedep\"));",
+            "`R_FindNamespace`",
+        ),
+        (
+            "return Rf_eval(PROTECT(Rf_lang2(Rf_install(\"asNamespace\"), PROTECT(Rf_mkString(\"nativedep\")))), R_BaseEnv);",
+            "`asNamespace`",
+        ),
+        (
+            "return R_ParseEvalString(\"nativedep::run\", R_BaseEnv);",
+            "`nativedep::`",
+        ),
+    ] {
+        rejection(
+            &Fixture::with_source("run <- function() .Call(C_run, 41L)\n", &routine("", body)),
+            lookup,
+        );
+    }
+}
+
+#[test]
+fn load_hook_that_enters_compiled_code_able_to_run_r_blocks() {
+    let fixture = Fixture::with_source(
+        "addone <- function(x) x + 1L\nrun <- function() 1L\n.onLoad <- function(libname, pkgname) .Call(C_run, environment())\n",
+        &call_named("\"addone\""),
+    );
+    let result = fixture.command().output().unwrap();
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(
+        !result.status.success(),
+        "load hook that runs R was accepted"
+    );
+    if !stderr.contains(UNAUDITED_R) {
+        assert!(stderr.contains("Linked load hook runs"), "{stderr}");
+        assert!(stderr.contains("Rf_eval"), "{stderr}");
+    }
 }

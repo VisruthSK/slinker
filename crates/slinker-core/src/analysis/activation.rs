@@ -1,3 +1,4 @@
+use super::NodeId;
 use super::namespace::OptionalRegistration;
 use super::resolution::{BindingTarget, Resolution};
 use super::state::AnalyzerState;
@@ -5,7 +6,7 @@ use crate::Result;
 use crate::analysis::{EdgeKind, GenericId, LifecycleHook, Need, RejectCode, S3Id};
 use crate::ir::ExternalBindingAccess;
 use crate::package::{
-    ComponentName, DatasetName, ImportSpec, NativeLibrary, NativeSafety, PackageId,
+    BindingName, ComponentName, DatasetName, ImportSpec, NativeLibrary, NativeSafety, PackageId,
     PackageProvider, ResourcePath,
 };
 use std::sync::Arc;
@@ -263,6 +264,45 @@ impl<P: PackageProvider> AnalyzerState<P> {
         Ok(())
     }
 
+    fn retain_native_callback(
+        &self,
+        node: NodeId,
+        id: PackageId,
+        component: &ComponentName,
+        callback: &BindingName,
+    ) -> Result<()> {
+        let reason = format!("native component `{component}` calls R binding `{callback}`");
+        let image = self.image(id)?;
+        let (package, binding) = match self.resolve_name(id, &image, callback)? {
+            Resolution::Static(BindingTarget::Metadata { .. } | BindingTarget::Native { .. }) => {
+                return Ok(());
+            }
+            Resolution::Static(BindingTarget::External { package, binding }) => {
+                let external =
+                    self.external_binding(package, &binding, ExternalBindingAccess::Exported, None);
+                self.depend(node, external, EdgeKind::Callback, reason, None);
+                return Ok(());
+            }
+            Resolution::Static(BindingTarget::Imported { package, binding }) => {
+                self.require(
+                    node,
+                    Need::Activation { package },
+                    EdgeKind::Callback,
+                    reason.clone(),
+                );
+                (package, binding)
+            }
+            _ => (id, callback.clone()),
+        };
+        self.require(
+            node,
+            Need::Binding { package, binding },
+            EdgeKind::Callback,
+            reason,
+        );
+        Ok(())
+    }
+
     pub(super) fn process_native(&self, id: PackageId, component: &ComponentName) -> Result<()> {
         if self.packages.is_external(id) {
             self.external.lock().insert(id);
@@ -342,15 +382,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 }
                 NativeSafety::Safe(facts) => {
                     for callback in &facts.callbacks {
-                        self.require(
-                            node,
-                            Need::Binding {
-                                package: id,
-                                binding: callback.clone(),
-                            },
-                            EdgeKind::Callback,
-                            format!("native component `{component}` calls R binding `{callback}`"),
-                        );
+                        self.retain_native_callback(node, id, component, callback)?;
                     }
                 }
                 NativeSafety::Summarized(_) => {}

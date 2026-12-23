@@ -76,9 +76,9 @@ pub enum NativeObstacle {
         library: String,
         symbol: SymbolName,
     },
-    UnauditedFunction {
+    PackageLookup {
         library: String,
-        symbol: SymbolName,
+        text: String,
     },
     UnknownOrdinal {
         library: String,
@@ -108,9 +108,9 @@ impl std::fmt::Display for NativeObstacle {
                 formatter,
                 "`{library}` can look up functions while running with `{symbol}`"
             ),
-            Self::UnauditedFunction { library, symbol } => write!(
+            Self::PackageLookup { library, text } => write!(
                 formatter,
-                "`{library}` uses `{symbol}`, which may run R code"
+                "`{library}` can run R code and contains `{text}`, which can find a package by name"
             ),
             Self::UnknownOrdinal {
                 library,
