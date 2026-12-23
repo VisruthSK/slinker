@@ -46,6 +46,12 @@ enum Task {
         /// Ignore these edges: 'cli::err>*'
         #[arg(long = "cut", value_name = "FROM>TO")]
         cuts: Vec<load::Cut>,
+        /// List every node still reached after all cuts
+        #[arg(long)]
+        nodes: bool,
+        /// Show a shortest path from a load hook to this node after all cuts
+        #[arg(long = "why", value_name = "NODE")]
+        why: Vec<String>,
     },
     /// Compare original and generated behavior with the dependency absent, and with a decoy of it installed or loaded
     Probe {
@@ -148,7 +154,12 @@ fn run(task: Task) -> Result<bool> {
                 .args(arguments),
         ),
         Task::Blockers(targets) => blockers(&targets),
-        Task::Load { target, cuts } => load(&target, &cuts),
+        Task::Load {
+            target,
+            cuts,
+            nodes,
+            why,
+        } => load(&target, &cuts, nodes, &why),
         Task::Probe {
             dep,
             dep2,
@@ -381,11 +392,23 @@ fn blockers(targets: &Targets) -> Result<bool> {
     Ok(all_finished)
 }
 
-fn load(target: &Target, cuts: &[load::Cut]) -> Result<bool> {
+fn load(target: &Target, cuts: &[load::Cut], nodes: bool, why: &[String]) -> Result<bool> {
     let checked = check_use(&slinker()?, &target.target, &target.flags, None)?;
     found_blockers(&checked)?;
     let graph = load::LoadGraph::read(&checked.graph).ok_or("slinker wrote no load graph")?;
     load::report(&graph, cuts);
+    if nodes {
+        println!("\nreached after all cuts:");
+        for label in graph.reached_labels(cuts) {
+            println!("  {label}");
+        }
+    }
+    for label in why {
+        match graph.path_to(cuts, label) {
+            Some(path) => println!("\n{}", path.join(" > ")),
+            None => println!("\n{label} is not reached"),
+        }
+    }
     Ok(true)
 }
 
