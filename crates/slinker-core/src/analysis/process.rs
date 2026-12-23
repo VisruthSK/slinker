@@ -1232,9 +1232,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 self.record_use(callable, Some(invocation))?;
             }
             self.observe_call_classes(site, expression, call)?;
-            if !expression.calls_own_closure(call) {
-                self.retain_lexical_s3_methods(site, call)?;
-            }
+            self.retain_lexical_s3_methods(site, expression, call)?;
             if matches!(call.callee.as_str(), "UseMethod" | "NextMethod")
                 && self
                     .resolved_call(

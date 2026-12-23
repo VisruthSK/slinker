@@ -378,16 +378,6 @@ pub struct ParsedExpression {
 }
 
 impl ParsedExpression {
-    pub(crate) fn calls_own_closure(&self, call: &CallSite) -> bool {
-        call.callee_kind == CalleeKind::DefinitelyLexical
-            && self.fixed_names.contains(&call.callee)
-            && call.callee_functions.as_deref().is_some_and(|functions| {
-                functions
-                    .iter()
-                    .all(|function| matches!(function, FunctionOrigin::Literal))
-            })
-    }
-
     pub(crate) fn split_off(&mut self, range: TextRange) -> Self {
         fn split<T>(facts: &mut Vec<T>, inside: impl Fn(&T) -> bool) -> Vec<T> {
             let (taken, left) = std::mem::take(facts).into_iter().partition(inside);
