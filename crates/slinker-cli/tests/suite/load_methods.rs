@@ -104,6 +104,31 @@ fn assigning_the_class_runs_the_method() {
 }
 
 #[test]
+fn assigning_another_class_does_not_run_the_method() {
+    for assignment in [
+        "class(x) <- 'other'",
+        "class(x) <- c('other', 'another')",
+        "attr(x, 'class') <- 'other'",
+        "attr(x, 'units') <- 'other'",
+        "x <- `class<-`(x, 'other')",
+        "x <- `attr<-`(x, 'class', 'other')",
+    ] {
+        assert_accepts(
+            "",
+            &format!("x <- list(1); {assignment}; sapply(x, identity)"),
+        );
+    }
+}
+
+#[test]
+fn assigning_part_of_a_class_runs_the_method() {
+    assert_blocks(
+        "",
+        "x <- structure(list(1), class = 'other'); class(x)[1] <- 'noisy'; sapply(x, identity)",
+    );
+}
+
+#[test]
 fn a_computed_class_runs_the_method() {
     assert_blocks(
         "",

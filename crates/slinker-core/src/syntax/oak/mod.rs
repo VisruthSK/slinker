@@ -3,8 +3,8 @@ use crate::profile::{self, Probe};
 use crate::syntax::facts::{
     CallArgument, CallSite, CallableName, CalleeKind, Calls, EvalPhase, FixedNames, FunctionFrame,
     FunctionOrigin, LexicalBindingId, LexicalScopeId, NameRef, NameRefKind, ParsedExpression,
-    ParsedRFile, PinnedDefault, QuotedName, ResourceArguments, ResourcePackage, ResourceRef,
-    SemanticIssue, SemanticIssueKind, StaticArg, SyntaxEffect, SyntaxEffectKind,
+    ParsedRFile, PinnedDefault, QuotedName, ReplacementValue, ResourceArguments, ResourcePackage,
+    ResourceRef, SemanticIssue, SemanticIssueKind, StaticArg, SyntaxEffect, SyntaxEffectKind,
 };
 use crate::syntax::source::{SourceId, TextRange};
 use air_r_parser::{RParserOptions, parse};
@@ -336,6 +336,7 @@ fn translate_index(
         &if_regions,
     );
     let option_settings = collect_option_settings(root, context, &calls);
+    let replacement_values = collect_replacement_values(&expressions);
     let option_reads = collect_option_reads(&expressions, context, index, &calls);
     let namespace_uses =
         collect_namespace_uses(&expressions, &function_sources, &calls, &declarations);
@@ -400,6 +401,7 @@ fn translate_index(
                 active_bindings,
                 option_settings,
                 option_reads,
+                replacement_values,
                 effects: exact(effects),
                 namespace_info_reads,
                 namespace_uses,
@@ -544,6 +546,28 @@ fn name_references(
                 phase: live_use.phase,
                 guards: Vec::new(),
                 span: TextRange::new(live_use.start, live_use.end),
+            })
+        })
+        .collect()
+}
+
+fn collect_replacement_values(expressions: &[AnyRExpression]) -> Vec<ReplacementValue> {
+    expressions
+        .iter()
+        .filter_map(|expression| {
+            let AnyRExpression::RBinaryExpression(assignment) = expression else {
+                return None;
+            };
+            let (left, right) = (assignment.left().ok()?, assignment.right().ok()?);
+            let (target, value) = match assignment.operator().ok()?.text_trimmed() {
+                "<-" | "=" | "<<-" => (left, right),
+                "->" | "->>" => (right, left),
+                _ => return None,
+            };
+            matches!(target, AnyRExpression::RCall(_)).then(|| ReplacementValue {
+                target: ast_span(&target),
+                span: ast_span(&value),
+                value: static_arg_of(&value),
             })
         })
         .collect()

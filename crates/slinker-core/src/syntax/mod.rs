@@ -8,8 +8,8 @@ pub use facts::{
     LexicalBindingId, LexicalScopeId, MemberCall, NameRef, NameRefKind, NamespaceInfoRead,
     NamespaceInfoReceiver, NamespaceUse, NamespaceUseKind, OptionRead, OptionSetting, OptionUses,
     PackageGuard, PackageRef, ParsedExpression, ParsedRFile, PinnedDefault, QualifiedCall,
-    ResourceArguments, ResourcePackage, ResourceRef, ReturnedFrame, SemanticIssue,
-    SemanticIssueKind, StaticArg, StaticEnvironment, SyntaxEffect, SyntaxEffectKind,
+    ReplacementValue, ResourceArguments, ResourcePackage, ResourceRef, ReturnedFrame,
+    SemanticIssue, SemanticIssueKind, StaticArg, StaticEnvironment, SyntaxEffect, SyntaxEffectKind,
 };
 pub(crate) use oak::SharedNames;
 pub(crate) use oak::{NamespaceImportResolution, NamespaceImports};

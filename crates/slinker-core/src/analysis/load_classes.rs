@@ -346,20 +346,19 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 vec![ClassSource::NextMethod]
             }
             "structure" => named(structure_classes(expression, call)),
-            "class<-" | "oldClass<-" => named(
-                call.arguments
-                    .last()
-                    .and_then(|value| literal_classes(expression, value.span?, &value.value)),
-            ),
-            "attr<-" => match attribute_written(expression, call) {
-                Some(name) if name == "class" => named(
-                    call.arguments
-                        .last()
-                        .and_then(|value| literal_classes(expression, value.span?, &value.value)),
-                ),
-                Some(_) => Vec::new(),
-                None => unknown,
-            },
+            "class<-" | "oldClass<-" => {
+                named(replacement_classes(expression, call, &["x", "value"]))
+            }
+            "attr<-" => {
+                const FORMALS: &[&str] = &["x", "which", "value"];
+                match matched_static_arg(call, FORMALS, "which") {
+                    Some(StaticArg::String(name)) if name == "class" => {
+                        named(replacement_classes(expression, call, FORMALS))
+                    }
+                    Some(StaticArg::String(_)) => Vec::new(),
+                    _ => unknown,
+                }
+            }
             "attr" => match matched_static_arg(call, &["x", "which", "exact"], "which") {
                 Some(StaticArg::String(name))
                     if !SOURCE_ATTRIBUTES
@@ -522,10 +521,18 @@ fn literal_classes(
     }
 }
 
-fn attribute_written(expression: &ParsedExpression, call: &CallSite) -> Option<String> {
-    let target = expression.calls.spanning(call.arguments.first()?.span?)?;
-    match matched_static_arg(target, &["x", "which", "exact"], "which")? {
-        StaticArg::String(name) => Some(name.as_str().to_owned()),
-        StaticArg::Symbol(_) | StaticArg::Logical(_) => None,
+fn replacement_classes(
+    expression: &ParsedExpression,
+    call: &CallSite,
+    formals: &[&str],
+) -> Option<BTreeSet<ClassName>> {
+    if let Some(replacement) = expression
+        .replacement_values
+        .iter()
+        .find(|replacement| replacement.target == call.span)
+    {
+        return literal_classes(expression, replacement.span, &replacement.value);
     }
+    let value = &call.arguments[matched_arg_index(call, formals, "value")?];
+    literal_classes(expression, value.span?, &value.value)
 }
