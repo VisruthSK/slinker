@@ -335,6 +335,7 @@ pub struct ParsedExpression {
     pub effects: Vec<SyntaxEffect>,
     pub namespace_info_reads: Vec<NamespaceInfoRead>,
     pub namespace_uses: Vec<NamespaceUse>,
+    pub member_calls: Vec<MemberCall>,
 }
 
 impl ParsedExpression {
@@ -356,6 +357,7 @@ impl ParsedExpression {
             effects: split(&mut self.effects, |fact| within(fact.span)),
             namespace_info_reads: split(&mut self.namespace_info_reads, |fact| within(fact.span)),
             namespace_uses: split(&mut self.namespace_uses, |fact| within(fact.span)),
+            member_calls: split(&mut self.member_calls, |fact| within(fact.receiver)),
             pinned_defaults: self.pinned_defaults.clone(),
             parameters: self.parameters.clone(),
             used_parameters: self.used_parameters.clone(),
@@ -382,6 +384,14 @@ pub struct NamespaceInfoRead {
     pub receiver: NamespaceInfoReceiver,
     pub field: Option<String>,
     pub span: TextRange,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct MemberCall {
+    pub receiver: TextRange,
+    pub member: Atom,
+    pub accessor: CallId,
+    pub defines_accessor_method: bool,
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]

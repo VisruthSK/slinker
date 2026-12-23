@@ -536,7 +536,7 @@ impl WorkerRuntime {
                 name,
             } => WorkerResponse::Binding {
                 request_id,
-                binding: self.binding(&package, name.as_str())?,
+                binding: Box::new(self.binding(&package, name.as_str())?),
             },
             WorkerRequest::BindingBatch {
                 request_id,

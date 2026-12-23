@@ -224,6 +224,10 @@ impl MemberPath {
     pub fn is_root(&self) -> bool {
         self.0.is_empty()
     }
+
+    pub fn is_within_element(&self, position: std::num::NonZeroUsize) -> bool {
+        self.0.first() == Some(&MemberStep::Element(position))
+    }
 }
 
 impl fmt::Display for MemberPath {

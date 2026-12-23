@@ -2,8 +2,9 @@ use crate::package::{
     BindingName, ClassName, DispatchObservation, EnvironmentLabel, MemberPath, PackageIndex,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
+use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -144,6 +145,7 @@ pub struct ObjectImage {
     pub closure: Option<ClosureSource>,
     pub environment: Option<EnvironmentLabel>,
     pub embedded_closures: Vec<EmbeddedClosureSource>,
+    pub uniquely_named_closures: BTreeMap<BindingName, NonZeroUsize>,
     pub embedded_environments: Vec<EmbeddedEnvironmentRef>,
     pub primitive_dispatch: Vec<DispatchObservation>,
     pub issues: Vec<ObjectIssue>,
@@ -201,6 +203,21 @@ impl ObjectImage {
             self.object_kind,
             ObjectKind::Closure | ObjectKind::Builtin | ObjectKind::Special
         )
+    }
+
+    pub fn closures_run_by_calling(&self, member: &str) -> Option<Vec<&EmbeddedClosureSource>> {
+        let position = *self.uniquely_named_closures.get(member)?;
+        let holds_other_code = !self.primitive_dispatch.is_empty()
+            || self
+                .embedded_environments
+                .iter()
+                .any(|reference| reference.path.is_within_element(position));
+        (self.object_kind == ObjectKind::List && !holds_other_code).then(|| {
+            self.embedded_closures
+                .iter()
+                .filter(|closure| closure.path.is_within_element(position))
+                .collect()
+        })
     }
 
     pub fn definition(&self) -> Option<Definition<'_>> {
@@ -264,6 +281,7 @@ impl ObjectImage {
             closure: None,
             environment: None,
             embedded_closures: Vec::new(),
+            uniquely_named_closures: BTreeMap::new(),
             embedded_environments: Vec::new(),
             primitive_dispatch: Vec::new(),
             issues: Vec::new(),

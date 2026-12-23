@@ -232,7 +232,7 @@ pub enum WorkerResponse {
     },
     Binding {
         request_id: u64,
-        binding: WorkerBinding,
+        binding: Box<WorkerBinding>,
     },
     Bindings {
         request_id: u64,

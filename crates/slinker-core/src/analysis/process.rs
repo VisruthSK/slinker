@@ -1,4 +1,5 @@
-use super::arguments::matched_arg_index;
+use super::arguments::{matched_arg_index, matched_static_arg};
+use super::dependencies::MemberExecution;
 use super::dynamic_names::{CreatedName, CreatorOperation, NameCreator};
 use super::need::WorkKey;
 use super::parse_cache::ParseState;
@@ -16,7 +17,7 @@ use crate::package::{
 };
 use crate::profile::{self, Counter, Probe};
 use crate::syntax::{
-    ActiveBindingDef, NameRefKind, NamespaceInfoReceiver, ParsedExpression, ParsedRFile,
+    ActiveBindingDef, CallSite, NameRefKind, NamespaceInfoReceiver, ParsedExpression, ParsedRFile,
     SemanticIssueKind, SourceId, SourceKey, Span, StaticArg, StaticEnvironment, SyntaxEffect,
     SyntaxEffectKind,
 };
@@ -603,6 +604,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
         for expression in &parsed.expressions {
             self.register_active_bindings(site, expression)?;
             self.register_stored_functions(site, expression)?;
+            self.register_member_calls(site, expression)?;
             self.process_package_refs(site, expression)?;
             for call in &expression.calls {
                 if self.guards_active(site, &call.guards, &call.span.in_source(site.source))? {
@@ -781,6 +783,150 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 range.in_source(site.source),
                 read_through.map(|binding| (site.package, binding)),
             );
+        }
+        Ok(())
+    }
+
+    fn register_member_calls(
+        &self,
+        site: ParsedSite<'_>,
+        expression: &ParsedExpression,
+    ) -> Result<()> {
+        if registers_extraction_method(expression) {
+            self.dependencies.lock().extract_members_dynamically();
+        }
+        for member_call in &expression.member_calls {
+            let Some(reference) = expression.references.iter().find(|reference| {
+                reference.span == member_call.receiver && reference.kind == NameRefKind::External
+            }) else {
+                continue;
+            };
+            let span = reference.span.in_source(site.source);
+            if !self.guards_active(site, &reference.guards, &span)? {
+                continue;
+            }
+            let extracts_with_base = match expression
+                .calls
+                .iter()
+                .find(|call| call.id() == member_call.accessor)
+            {
+                Some(accessor) => self.call_resolves_definitely_to_base(
+                    site.source,
+                    site.package,
+                    site.image,
+                    site.lexical_environment,
+                    accessor,
+                )?,
+                None => false,
+            };
+            if !extracts_with_base {
+                continue;
+            }
+            let resolved = self.resolve_lexical_name(
+                site.package,
+                site.image,
+                site.lexical_environment,
+                &reference.name,
+            )?;
+            let (package, owner, receiver) = match resolved {
+                Resolution::Static(
+                    BindingTarget::Namespace { package, binding }
+                    | BindingTarget::Imported { package, binding },
+                ) => (
+                    package,
+                    SourceKey::Binding(binding.clone()),
+                    Need::Binding { package, binding },
+                ),
+                Resolution::Static(BindingTarget::Private {
+                    package,
+                    environment,
+                    binding,
+                }) => (
+                    package,
+                    SourceKey::private(environment.clone(), binding.clone()),
+                    Need::PrivateBinding {
+                        package,
+                        environment,
+                        binding,
+                    },
+                ),
+                _ => continue,
+            };
+            if self.packages.is_external(package) {
+                continue;
+            }
+            let image = match &receiver {
+                Need::Binding { binding, .. } => {
+                    self.binding_image(package, binding, Counter::BindingLoadProcess)?
+                }
+                _ => self.image(package)?,
+            };
+            let object = match &receiver {
+                Need::Binding { binding, .. } => {
+                    image.binding(binding).map(|binding| &binding.object)
+                }
+                Need::PrivateBinding {
+                    environment,
+                    binding,
+                    ..
+                } => image
+                    .private_binding(environment, binding)
+                    .map(|binding| &binding.object),
+                _ => None,
+            };
+            let Some((object, closures)) = object.and_then(|object| {
+                Some((object, object.closures_run_by_calling(&member_call.member)?))
+            }) else {
+                continue;
+            };
+            let extraction_methods = if object.classes.is_empty() {
+                Vec::new()
+            } else {
+                object
+                    .classes
+                    .iter()
+                    .map(ToString::to_string)
+                    .chain(std::iter::once("default".to_owned()))
+                    .map(|class| {
+                        BindingName::from(format!("{}.{class}", member_call.accessor.callee))
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let mut has_lexical_method = !extraction_methods.is_empty()
+                && (member_call.defines_accessor_method || exposes_own_frame(expression));
+            for method in &extraction_methods {
+                has_lexical_method |= !matches!(
+                    self.resolve_lexical_name(
+                        site.package,
+                        site.image,
+                        site.lexical_environment,
+                        method,
+                    )?,
+                    Resolution::OpenDynamic(OpenReason::Unresolved(_))
+                );
+            }
+            if has_lexical_method {
+                continue;
+            }
+            let members = closures
+                .into_iter()
+                .map(|closure| {
+                    self.need_node(&Need::ClosureExecution {
+                        package,
+                        owner: owner.clone(),
+                        path: closure.path.clone(),
+                        enclosure: closure.environment.clone(),
+                    })
+                })
+                .collect();
+            let receiver = self.need_node(&receiver);
+            self.dependencies.lock().call_member(MemberExecution {
+                caller: site.node,
+                receiver,
+                span,
+                members,
+                extraction_methods,
+            });
         }
         Ok(())
     }
@@ -1376,6 +1522,59 @@ impl<P: PackageProvider> AnalyzerState<P> {
         }
         Ok(())
     }
+}
+
+fn exposes_own_frame(expression: &ParsedExpression) -> bool {
+    expression
+        .calls
+        .iter()
+        .any(|call| match call.callee.as_str() {
+            "environment" => match call.arguments.first() {
+                Some(argument) => {
+                    !matches!(argument.value, Some(StaticArg::Symbol(_)))
+                        || argument.binding.is_some()
+                }
+                None => true,
+            },
+            "as.environment" | "eval" | "evalq" | "local" | "parent.frame" | "pos.to.env"
+            | "sys.frame" | "sys.frames" | "sys.function" | "with" | "within" => true,
+            _ => false,
+        })
+}
+
+fn registers_extraction_method(expression: &ParsedExpression) -> bool {
+    let registers =
+        |name: &str| matches!(name, "registerS3method" | "registerS3methods" | ".S3method");
+    let extracts = |call: &CallSite| {
+        let (formals, generic): (&[&str], &str) = match call.callee.as_str() {
+            "registerS3method" => (&["genname", "class", "method", "envir"], "genname"),
+            ".S3method" => (&["generic", "class", "method"], "generic"),
+            _ => return true,
+        };
+        match matched_static_arg(call, formals, generic) {
+            Some(StaticArg::String(generic)) => matches!(generic.as_str(), "$" | "[["),
+            _ => true,
+        }
+    };
+    let mentions = expression
+        .references
+        .iter()
+        .map(|reference| (reference.name.as_str(), reference.span.start))
+        .chain(
+            expression
+                .package_refs
+                .iter()
+                .map(|reference| (reference.symbol.as_str(), reference.span.start)),
+        );
+    mentions
+        .filter(|(name, _)| registers(name))
+        .any(|(name, start)| {
+            expression
+                .calls
+                .starting_at(start)
+                .find(|call| call.callee.as_str() == name)
+                .is_none_or(extracts)
+        })
 }
 
 fn is_r_constant(name: &str) -> bool {
