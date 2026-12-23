@@ -1087,7 +1087,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     observations.iter().map(|observation| {
                         (
                             observation.node,
-                            observation.operation.to_string(),
+                            observation.operation.clone(),
                             observation.span.clone(),
                         )
                     }),
