@@ -207,6 +207,21 @@ pub enum StaticEnvironment {
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct OptionRead {
+    pub span: TextRange,
+    pub uses: OptionUses,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
+pub enum OptionUses {
+    Unknown,
+    Known {
+        generics: BTreeSet<Atom>,
+        held_in_variable: bool,
+    },
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct OptionSetting {
     pub name: Atom,
     pub callee: TextRange,
@@ -332,6 +347,7 @@ pub struct ParsedExpression {
     pub calls: Calls,
     pub active_bindings: Vec<ActiveBindingDef>,
     pub option_settings: Vec<OptionSetting>,
+    pub option_reads: Vec<OptionRead>,
     pub effects: Vec<SyntaxEffect>,
     pub namespace_info_reads: Vec<NamespaceInfoRead>,
     pub namespace_uses: Vec<NamespaceUse>,
@@ -354,6 +370,7 @@ impl ParsedExpression {
             calls: Calls(split(&mut self.calls.0, |fact| within(fact.span))),
             active_bindings: split(&mut self.active_bindings, |fact| within(fact.span)),
             option_settings: split(&mut self.option_settings, |fact| within(fact.statement)),
+            option_reads: split(&mut self.option_reads, |fact| within(fact.span)),
             effects: split(&mut self.effects, |fact| within(fact.span)),
             namespace_info_reads: split(&mut self.namespace_info_reads, |fact| within(fact.span)),
             namespace_uses: split(&mut self.namespace_uses, |fact| within(fact.span)),

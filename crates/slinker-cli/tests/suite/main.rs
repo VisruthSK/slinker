@@ -2,6 +2,7 @@
 mod common;
 
 mod analysis_determinism;
+mod base_classes;
 mod build_materializer;
 mod cli;
 mod cran_packages;

@@ -46,7 +46,7 @@ use namespace::{
     collect_active_bindings, collect_member_calls, collect_namespace_info_reads,
     collect_namespace_uses, namespace_access_facts,
 };
-use options::collect_option_settings;
+use options::{collect_option_reads, collect_option_settings};
 use proofs::is_base_call;
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -328,6 +328,7 @@ fn translate_index(
     let active_bindings =
         collect_active_bindings(context, &calls, &values, &expressions, &if_regions);
     let option_settings = collect_option_settings(root, context, &calls);
+    let option_reads = collect_option_reads(&expressions, context, index, &calls);
     let namespace_uses = collect_namespace_uses(&expressions, &values, &calls, &declarations);
     let member_calls = collect_member_calls(&expressions, &calls, index);
     drop(guards_span);
@@ -388,6 +389,7 @@ fn translate_index(
                 calls,
                 active_bindings,
                 option_settings,
+                option_reads,
                 effects: exact(effects),
                 namespace_info_reads,
                 namespace_uses,
