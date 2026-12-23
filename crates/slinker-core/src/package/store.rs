@@ -1,13 +1,13 @@
 use crate::cache::{ArtifactKey, ArtifactKind, Cache, CacheLocation};
-use crate::metadata::required_runtime_relations;
-use crate::native::NativeInspector;
+use crate::metadata::{RelationField, relations, required_runtime_relations};
+use crate::native::{NativeInspector, VisibleNames};
 use crate::package::inspection::{Batcher, Lanes, Slot};
 use crate::package::locator::fingerprint_strings;
 use crate::package::{
-    ComponentName, Digest, DispatchObservation, EnvironmentLabel, FrozenPackages, InstalledPackage,
-    LifecycleMetadata, NativeFacts, NativeLibrary, NativeRoutineSummary, NativeSafety, ObjectImage,
-    PackageData, PackageIdentity, PackageImage, PackageIndex, PackageName, PrivateEnvironmentImage,
-    ResourcePath,
+    BindingName, ComponentName, Digest, DispatchObservation, EnvironmentLabel, FrozenPackages,
+    ImportSpec, InstalledPackage, LifecycleMetadata, NativeFacts, NativeLibrary,
+    NativeRoutineSummary, NativeSafety, ObjectImage, PackageData, PackageIdentity, PackageImage,
+    PackageIndex, PackageName, PrivateEnvironmentImage, ResourcePath,
 };
 use crate::syntax::{
     OakParseContext, OakParser, ParsedRFile, SourceId, facts::ParsedFacts, oak::Lookups,
@@ -465,16 +465,64 @@ impl PackageStore {
             has_sysdata: worker.has_sysdata,
         };
         self.native_summaries.apply(&mut index);
-        for component in &mut index.dynlibs {
+        let mut components = std::mem::take(&mut index.dynlibs);
+        for component in &mut components {
             if matches!(component.safety, NativeSafety::Unproven(_))
                 && let NativeLibrary::Loaded { library, .. } = &component.library
             {
                 component.safety = self
                     .native_inspector
-                    .inspect(&package.location.root.join(library.as_str()));
+                    .inspect(&package.location.root.join(library.as_str()), || {
+                        self.names_visible_in(&index)
+                    })?;
             }
         }
+        index.dynlibs = components;
         Ok(Arc::new(index))
+    }
+
+    fn names_visible_in(&self, index: &PackageIndex) -> Result<VisibleNames> {
+        let mut bindings = index.binding_names.iter().cloned().collect::<BTreeSet<_>>();
+        let mut packages = BTreeSet::from([index.identity.name.clone()]);
+        for import in &index.imports {
+            match import {
+                ImportSpec::From {
+                    package,
+                    bindings: imported,
+                } => {
+                    packages.insert(package.clone());
+                    bindings.extend(imported.iter().map(|binding| binding.local.clone()));
+                }
+                ImportSpec::All { package, except } => {
+                    packages.insert(package.clone());
+                    if let Some(foreign) = self.locate(package)? {
+                        let foreign = self.index(&foreign)?;
+                        bindings.extend(
+                            foreign
+                                .exports
+                                .keys()
+                                .map(|name| BindingName::from(name.as_str()))
+                                .filter(|name| !except.contains(name)),
+                        );
+                    }
+                }
+            }
+        }
+        for field in [
+            RelationField::Imports,
+            RelationField::Depends,
+            RelationField::LinkingTo,
+            RelationField::Suggests,
+        ] {
+            packages.extend(
+                relations(&index.description, field)
+                    .map_err(Error::Analysis)?
+                    .into_iter()
+                    .filter(|relation| relation.package() != "R")
+                    .map(|relation| PackageName::from(relation.package())),
+            );
+        }
+        Ok(VisibleNames { bindings, packages })
     }
 
     fn package_image(
