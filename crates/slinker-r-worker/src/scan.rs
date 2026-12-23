@@ -5,8 +5,8 @@ use harp::environment_iter::BindingValue;
 use harp::object::RObject;
 use slinker_core::package::{
     BindingImage, BindingName, BindingOrigin, BindingRepresentation, ClassName, ClosureSource,
-    EmbeddedClosureSource, EmbeddedEnvironmentRef, EnvironmentLabel, MemberPath, MemberStep,
-    ObjectImage, ObjectIssue, ObjectIssueKind, ObjectKind, PrivateBindingImage,
+    EmbeddedClosureSource, EmbeddedEnvironmentRef, EnvironmentLabel, HeldClasses, MemberPath,
+    MemberStep, ObjectImage, ObjectIssue, ObjectIssueKind, ObjectKind, PrivateBindingImage,
     PrivateEnvironmentImage, UnsupportedObject,
 };
 use slinker_core::worker::protocol::{NormalizedSource, WorkerNormalization};
@@ -349,6 +349,9 @@ impl<'a> ObjectScanner<'a> {
             image.object_kind = ObjectKind::Altrep;
             image.issues = altrep_issues(path, &harp::utils::r_altrep_class(value));
         }
+        if RObject::view(value).is_s4() {
+            image.held_classes = HeldClasses::Unknown;
+        }
         let mut parsed_code = false;
         match kind {
             libr::CLOSXP => {
@@ -390,7 +393,12 @@ impl<'a> ObjectScanner<'a> {
             if parsed_code && matches!(step, MemberStep::Formals | MemberStep::Body) {
                 continue;
             }
-            image.has_attributes |= matches!(step, MemberStep::Attribute { .. });
+            if let MemberStep::Attribute { name, .. } = &step {
+                image.has_attributes = true;
+                if &**name == "class" {
+                    image.held_classes.absorb(classes_named_by(child));
+                }
+            }
             let member = self.scan_value(child, &path.child(step), Site::Member, depth + 1)?;
             image.absorb_members(member);
         }
@@ -547,6 +555,13 @@ impl<'a> ObjectScanner<'a> {
             },
         );
         Ok(())
+    }
+}
+
+fn classes_named_by(attribute: libr::SEXP) -> HeldClasses {
+    match Vec::<String>::try_from(RObject::view(attribute)) {
+        Ok(classes) => HeldClasses::Known(classes.into_iter().map(ClassName::from).collect()),
+        Err(_) => HeldClasses::Unknown,
     }
 }
 
