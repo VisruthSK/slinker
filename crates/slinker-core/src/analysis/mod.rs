@@ -14,6 +14,7 @@ pub mod graph;
 mod guarded;
 mod guards;
 mod invocation;
+mod load_classes;
 mod namespace;
 mod namespace_use;
 mod native;

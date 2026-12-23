@@ -866,6 +866,66 @@ fn onload_can_create_a_missing_exported_active_binding() {
 }
 
 #[test]
+fn every_thread_sees_the_active_bindings_a_load_hook_creates() {
+    let hook = (0..200)
+        .map(|index| format!("makeActiveBinding(\"pb{index}\", get_pb, environment(dummy))"))
+        .collect::<Vec<_>>()
+        .join("; ");
+    let hook = format!(".onLoad <- function(lib, pkg) {{ {hook} }}");
+    for steps in 0..60 {
+        let chain = (0..=steps)
+            .map(|step| {
+                let next = if step == steps {
+                    "foo::read".to_owned()
+                } else {
+                    format!("step{}", step + 1)
+                };
+                (
+                    format!("step{step}"),
+                    format!("step{step} <- function() {next}()"),
+                )
+            })
+            .collect::<Vec<_>>();
+        let steps = chain
+            .iter()
+            .map(|(name, code)| (name.as_str(), Some(code.as_str())))
+            .collect::<Vec<_>>();
+        let root = PackageFixture::new("root", &steps)
+            .exports(export("step0"))
+            .imports(vec![ImportSpec::From {
+                package: "foo".into(),
+                bindings: vec![ImportBinding {
+                    local: "read".into(),
+                    remote: "read".into(),
+                }],
+            }])
+            .description("Imports: foo\n")
+            .build();
+        let mut foo = package(
+            "foo",
+            &[
+                ("dummy", Some("dummy <- function() NULL")),
+                ("get_pb", Some("get_pb <- function() 1")),
+                ("read", Some("read <- function() pb199")),
+                (".onLoad", Some(&hook)),
+            ],
+        );
+        Arc::make_mut(&mut foo.index).lifecycle.on_load = true;
+        let plan = Linker::new(FakeProvider::new(vec![root, foo]), 4)
+            .analyze("root")
+            .unwrap();
+        assert!(
+            !plan
+                .blockers()
+                .iter()
+                .any(|diagnostic| diagnostic.code == RejectCode::UnresolvedBinding),
+            "{:?}",
+            plan.blockers()
+        );
+    }
+}
+
+#[test]
 fn dependency_onload_can_create_a_missing_exported_active_binding() {
     let root = PackageFixture::new("root", &[("f", Some("f <- function() foo::pb"))])
         .exports(export("f"))
@@ -1343,6 +1403,7 @@ fn registered_native_symbol_is_not_an_unresolved_r_binding() {
             library: NativeLibrary::Missing,
             safety: NativeSafety::Safe(NativeFacts {
                 callbacks: Vec::new(),
+                returned_classes: None,
             }),
         }])
         .build();
@@ -1375,6 +1436,7 @@ fn computed_native_selector_is_not_proven_by_a_sole_audited_dll() {
     let mut component = opaque_registered_component();
     component.safety = NativeSafety::Safe(NativeFacts {
         callbacks: Vec::new(),
+        returned_classes: None,
     });
     let root = PackageFixture::new(
         "root",
@@ -1527,6 +1589,7 @@ fn string_native_selector_matches_routine_symbol_not_r_binding() {
         library: NativeLibrary::Missing,
         safety: NativeSafety::Safe(NativeFacts {
             callbacks: Vec::new(),
+            returned_classes: None,
         }),
     };
     let root = PackageFixture::new(
@@ -1567,6 +1630,7 @@ fn string_native_selector_matches_routine_symbol_not_r_binding() {
         library: NativeLibrary::Missing,
         safety: NativeSafety::Safe(NativeFacts {
             callbacks: Vec::new(),
+            returned_classes: None,
         }),
     }])
     .build();
@@ -1604,6 +1668,7 @@ fn registered_native_symbol_can_be_assigned_into_namespace_state() {
         library: NativeLibrary::Missing,
         safety: NativeSafety::Safe(NativeFacts {
             callbacks: Vec::new(),
+            returned_classes: None,
         }),
     }])
     .build();
@@ -1681,6 +1746,7 @@ fn native_activation_keeps_component_without_widening_r_bindings() {
         library: NativeLibrary::Missing,
         safety: NativeSafety::Safe(NativeFacts {
             callbacks: Vec::new(),
+            returned_classes: None,
         }),
     }])
     .build();
@@ -1713,6 +1779,7 @@ fn known_native_callback_adds_binding_edge() {
         library: NativeLibrary::Missing,
         safety: NativeSafety::Safe(NativeFacts {
             callbacks: vec!["callback".into()],
+            returned_classes: None,
         }),
     }])
     .build();
@@ -1760,6 +1827,7 @@ fn declared_callables_link_a_native_callback_parameter() {
             safety: NativeSafety::Summarized(vec![NativeRoutineSummary {
                 selector: "root_a".into(),
                 callback_arguments: vec![2],
+                returned_classes: None,
             }]),
         }])
         .build();
@@ -1838,6 +1906,7 @@ fn native_callback_argument_summary_adds_a_targeted_call_site_edge() {
         safety: NativeSafety::Summarized(vec![NativeRoutineSummary {
             selector: "root_a".into(),
             callback_arguments: vec![2],
+            returned_classes: None,
         }]),
     }])
     .build();
@@ -1892,6 +1961,7 @@ fn native_summary_accepts_oak_proven_local_closure_callback() {
         safety: NativeSafety::Summarized(vec![NativeRoutineSummary {
             selector: "root_a".into(),
             callback_arguments: vec![1],
+            returned_classes: None,
         }]),
     }])
     .build();
@@ -1947,6 +2017,7 @@ fn native_callback_positions_ignore_named_package_and_match_named_selector() {
         safety: NativeSafety::Summarized(vec![NativeRoutineSummary {
             selector: "root_a".into(),
             callback_arguments: vec![2],
+            returned_classes: None,
         }]),
     }])
     .build();
@@ -1985,6 +2056,7 @@ fn summarized_native_callbacks_are_not_global_component_roots() {
         safety: NativeSafety::Summarized(vec![NativeRoutineSummary {
             selector: "root_a".into(),
             callback_arguments: vec![2],
+            returned_classes: None,
         }]),
     }])
     .build();
@@ -5983,6 +6055,7 @@ mod schedule_equivalence {
             library: NativeLibrary::Missing,
             safety: NativeSafety::Safe(NativeFacts {
                 callbacks: Vec::new(),
+                returned_classes: None,
             }),
         }])
         .build();

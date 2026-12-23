@@ -1,12 +1,13 @@
+use super::load_classes::ClassSource;
 use super::namespace::OptionalRegistration;
 use super::resolution::{BindingTarget, Resolution};
 use super::state::AnalyzerState;
 use crate::Result;
-use crate::analysis::{EdgeKind, GenericId, LifecycleHook, Need, RejectCode, S3Id};
+use crate::analysis::{EdgeKind, GenericId, LifecycleHook, Need, NodeId, RejectCode, S3Id};
 use crate::ir::ExternalBindingAccess;
 use crate::package::{
     ComponentName, DatasetName, ImportSpec, NativeLibrary, NativeSafety, PackageId,
-    PackageProvider, ResourcePath,
+    PackageProvider, ResourcePath, S3Registration,
 };
 use std::sync::Arc;
 
@@ -58,12 +59,14 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     method: registration.method.clone(),
                 });
                 drop(namespace);
+                let method = Need::Binding {
+                    package: id,
+                    binding: registration.method.clone(),
+                };
+                self.register_method(node, &method, registration);
                 self.require(
                     node,
-                    Need::Binding {
-                        package: id,
-                        binding: registration.method.clone(),
-                    },
+                    method,
                     EdgeKind::S3Registration,
                     format!(
                         "loading optional `{package_name}` registers {}/{}",
@@ -105,12 +108,14 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 .lock()
                 .registrations
                 .push(registration_id.clone());
+            let method = Need::S3Registration {
+                package: id,
+                registration: registration_id,
+            };
+            self.register_method(node, &method, registration);
             self.require(
                 node,
-                Need::S3Registration {
-                    package: id,
-                    registration: registration_id,
-                },
+                method,
                 EdgeKind::S3Registration,
                 format!(
                     "namespace activation registers {}/{}",
@@ -146,6 +151,19 @@ impl<P: PackageProvider> AnalyzerState<P> {
         Ok(())
     }
 
+    fn register_method(&self, activation: NodeId, method: &Need, registration: &S3Registration) {
+        if self.is_root(method.package()) {
+            return;
+        }
+        let node = self.need_node(method);
+        self.dependencies.lock().register_method(
+            activation,
+            node,
+            &registration.generic.name,
+            &registration.class,
+        );
+    }
+
     pub(super) fn process_resource(&self, id: PackageId, resource: &ResourcePath) -> Result<()> {
         if self.packages.is_external(id) {
             self.external.lock().insert(id);
@@ -166,6 +184,11 @@ impl<P: PackageProvider> AnalyzerState<P> {
             package: id,
             dataset: dataset.clone(),
         });
+        self.dependencies.lock().create_class(
+            node,
+            ClassSource::Unknown(dataset.as_str().into()),
+            None,
+        );
         if !image.index.data.defines(dataset) {
             self.diagnostic(
                 node,
