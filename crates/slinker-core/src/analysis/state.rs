@@ -345,6 +345,13 @@ impl<P: PackageProvider> AnalyzerState<P> {
         if loaded.sealed.load(Ordering::Acquire) {
             return Ok(());
         }
+        let hook = Need::Binding {
+            package,
+            binding: ".onLoad".into(),
+        };
+        if self.work.is_running_here(&WorkKey::Need(hook)) {
+            return Ok(());
+        }
         let key = WorkKey::Seal(package);
         match self.work.claim(&key) {
             Claim::Mine => {
