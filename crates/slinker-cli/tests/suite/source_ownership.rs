@@ -1,6 +1,4 @@
-mod common;
-
-use common::{assert_success, discover_r_home, install_package, install_packages, run_r};
+use crate::common::{assert_success, discover_r_home, install_package, install_packages, run_r};
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
@@ -61,7 +59,7 @@ fn generated_linked_assignments_do_not_call_the_package_assignment_operator() {
         "Imports: assignmentdep\n",
         "run <- function() list(assignmentdep::run(), is.function(assignmentdep::`<-`))\n",
     );
-    common::install_package_using(&r, &source, &original, &original);
+    crate::common::install_package_using(&r, &source, &original, &original);
     let oracle = "stopifnot(identical(assignmentroot::run(), list(1L, TRUE)))";
     run_r(&r, &original, oracle);
     let output = work.path().join("generated");
@@ -143,7 +141,7 @@ fn reserved_external_generic_names_survive_generated_namespace_and_tarball() {
         "export(run)\nS3method(keyworddep::`if`, foo, method)\n",
     )
     .unwrap();
-    common::install_package_using(&r, &source, &original, &original);
+    crate::common::install_package_using(&r, &source, &original, &original);
     let oracle = "stopifnot(identical(keywordroot::run(), 42L))";
     run_r(&r, &original, oracle);
     let output = work.path().join("generated");
@@ -161,7 +159,7 @@ fn reserved_external_generic_names_survive_generated_namespace_and_tarball() {
     let generated = work.path().join("generated-library");
     fs::create_dir(&generated).unwrap();
     install_package(&r, &dep, &generated);
-    common::install_package_using(&r, &output, &generated, &generated);
+    crate::common::install_package_using(&r, &output, &generated, &generated);
     run_r(&r, &generated, oracle);
     install_built_tarball(&r, &output, &generated, "keywordroot_1.0.0.tar.gz");
     run_r(&r, &generated, oracle);

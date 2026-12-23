@@ -1,6 +1,4 @@
-mod common;
-
-use common::{LinkedFixture, assert_success};
+use crate::common::{LinkedFixture, assert_success};
 
 fn assert_each_blocks(cases: &[&str], shared: impl Fn(usize) -> String, message: &str) {
     let code = cases

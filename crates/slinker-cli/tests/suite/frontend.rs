@@ -1,6 +1,4 @@
-mod common;
-
-use common::{assert_success, discover_r_home, install_package};
+use crate::common::{assert_success, discover_r_home, install_package};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -10,7 +8,7 @@ fn literal_values_from_air_nodes_match_target_r() {
     use slinker_core::syntax::{OakParser, SourceKey, Sources, StaticArg};
     let source = r###"run <- function() list(r"(plain)", r"---(pkg::fake() # text \ "quoted")---", "line\nbreak", 'tab\tvalue')"###;
     let r = discover_r_home();
-    let oracle = common::run_r_output(
+    let oracle = crate::common::run_r_output(
         &r,
         "",
         &format!(

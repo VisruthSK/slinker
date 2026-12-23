@@ -1,5 +1,3 @@
-mod common;
-
 use std::process::Command;
 
 fn slinker(args: &[&str]) -> std::process::Output {
@@ -97,7 +95,7 @@ fn package_roles_form_a_retention_tree_without_escapes_when_piped() {
     let cache = tempfile::tempdir().expect("cache directory");
     let output = Command::new(env!("CARGO_BIN_EXE_slinker"))
         .args(["analyze", "rlang"])
-        .args(common::user_library_arguments())
+        .args(crate::common::user_library_arguments())
         .env("SLINKER_CACHE_DIR", cache.path())
         .output()
         .expect("run slinker binary");

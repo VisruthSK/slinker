@@ -1,6 +1,4 @@
-mod common;
-
-use common::{
+use crate::common::{
     assert_success, discover_r_home, install_package, install_package_using, install_packages,
     install_packages_using, run_r, tree,
 };

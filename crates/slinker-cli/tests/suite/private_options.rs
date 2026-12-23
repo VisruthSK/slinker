@@ -1,6 +1,4 @@
-mod common;
-
-use common::{LinkedFixture, assert_success};
+use crate::common::{LinkedFixture, assert_success};
 
 const SETTER: &str = r#"
 state <- new.env()

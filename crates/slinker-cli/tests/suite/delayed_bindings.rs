@@ -1,6 +1,4 @@
-mod common;
-
-use common::{LinkedFixture, assert_success};
+use crate::common::{LinkedFixture, assert_success};
 
 #[test]
 fn delayed_bindings_run_when_first_used_as_in_the_original() {

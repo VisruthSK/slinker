@@ -1,6 +1,4 @@
-mod common;
-
-use common::{LinkedFixture, assert_success};
+use crate::common::{LinkedFixture, assert_success};
 
 #[test]
 fn functions_named_by_quoted_code_survive() {

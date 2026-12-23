@@ -1,6 +1,4 @@
-mod common;
-
-use common::tree;
+use crate::common::tree;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -34,7 +32,7 @@ fn build(source: &Path, output: &Path, cache: &Path) {
         .env("SLINKER_CACHE_DIR", cache)
         .output()
         .expect("run slinker build");
-    common::assert_success(&result, "slinker build");
+    crate::common::assert_success(&result, "slinker build");
     let report: serde_json::Value = serde_json::from_slice(&result.stdout).expect("build report");
     assert_eq!(report["status"], "built");
 }

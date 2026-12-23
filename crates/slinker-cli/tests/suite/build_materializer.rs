@@ -1,6 +1,4 @@
-mod common;
-
-use common::{assert_success, discover_r_home, install_package, install_packages, run_r};
+use crate::common::{assert_success, discover_r_home, install_package, install_packages, run_r};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -1858,7 +1856,7 @@ fn delayed_registrations_on_suggested_generics_reach_the_real_package() {
 #[test]
 fn rlang_package_queries_answer_for_the_linked_copy() {
     let r_home = discover_r_home();
-    let located = Command::new(common::r_executable(&r_home))
+    let located = Command::new(crate::common::r_executable(&r_home))
         .args([
             "--vanilla",
             "--slave",
