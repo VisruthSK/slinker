@@ -19,6 +19,7 @@ oak_semantic.workspace = true
 oak_core.workspace = true
 r-description-parser.workspace = true
 r-metadata.workspace = true
+object.workspace = true
 rayon.workspace = true
 rustc-hash.workspace = true
 regex.workspace = true

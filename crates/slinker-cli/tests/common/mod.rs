@@ -272,3 +272,34 @@ fn write_package(root: &Path, name: &str, imports: &str, (namespace, code): (&st
     fs::write(root.join("NAMESPACE"), namespace).expect("NAMESPACE");
     fs::write(root.join("R/code.R"), code).expect("R code");
 }
+
+pub const UNAUDITED_R: &str = "has no list of the functions in R";
+
+pub fn build_native(command: impl Fn() -> Command, package: &str, summaries: &Path) -> Output {
+    let build = |manifest: Option<&Path>| {
+        let mut command = command();
+        command.env_remove("SLINKER_NATIVE_SUMMARIES");
+        if let Some(manifest) = manifest {
+            command.env("SLINKER_NATIVE_SUMMARIES", manifest);
+        }
+        command.output().expect("run native build")
+    };
+    let result = build(None);
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    if !stderr.contains(UNAUDITED_R) {
+        return result;
+    }
+    let key = format!("package `{package}` version `1.0.0` image `");
+    let fingerprint = stderr
+        .split_once(&key)
+        .and_then(|(_, rest)| rest.split('`').next())
+        .unwrap_or_else(|| panic!("native audit key missing: {stderr}"));
+    std::fs::write(
+        summaries,
+        format!(
+            r#"{{"schema":1,"packages":[{{"package":"{package}","version":"1.0.0","origin":"installed","image_fingerprint":"{fingerprint}","components":[{{"component":"{package}","safety":"safe"}}]}}]}}"#
+        ),
+    )
+    .expect("write the native summary");
+    build(Some(summaries))
+}

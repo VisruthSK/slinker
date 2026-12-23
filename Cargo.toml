@@ -24,6 +24,7 @@ dunce = "1.0"
 sysinfo = { version = "0.37", default-features = false, features = ["system"] }
 tempfile = "3.23"
 thiserror = "2.0"
+object = { version = "0.37.3", default-features = false, features = ["std", "read_core", "elf", "macho", "pe"] }
 rayon = "1.12"
 r-description-parser = "0.4.0"
 r-metadata = "0.4.0"
