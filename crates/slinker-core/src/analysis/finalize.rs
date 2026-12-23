@@ -408,37 +408,48 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     None => issues.push(FinalizationIssue::OnLoadNotRetained(package_name.clone())),
                 }
             }
-            for registration in &namespace_builder.registrations {
-                let Some(&method) = namespace.bindings.get(registration.method.as_str()) else {
-                    continue;
-                };
-                builder.attach_s3_registration(
-                    namespace.namespace,
-                    GenericId {
-                        home: registration
-                            .generic
-                            .package
-                            .filter(|package| retained.contains(package))
-                            .map_or(GenericHome::Lexical, GenericHome::Program),
-                        name: registration.generic.name.clone(),
+            let mut registrations = namespace_builder
+                .optional_registrations
+                .iter()
+                .map(|registration| {
+                    (
+                        registration.preceding,
+                        GenericId {
+                            home: GenericHome::Optional(registration.package.clone()),
+                            name: registration.generic.clone(),
+                        },
+                        &registration.class,
+                        &registration.method,
+                    )
+                })
+                .chain(namespace_builder.registrations.iter().enumerate().map(
+                    |(position, registration)| {
+                        (
+                            position,
+                            GenericId {
+                                home: registration
+                                    .generic
+                                    .package
+                                    .filter(|package| retained.contains(package))
+                                    .map_or(GenericHome::Lexical, GenericHome::Program),
+                                name: registration.generic.name.clone(),
+                            },
+                            &registration.class,
+                            &registration.method,
+                        )
                     },
-                    registration.class.clone(),
-                    method,
-                );
-            }
-            for registration in &namespace_builder.optional_registrations {
-                let Some(&method) = namespace.bindings.get(registration.method.as_str()) else {
-                    continue;
-                };
-                builder.attach_s3_registration(
-                    namespace.namespace,
-                    GenericId {
-                        home: GenericHome::Optional(registration.package.clone()),
-                        name: registration.generic.clone(),
-                    },
-                    registration.class.clone(),
-                    method,
-                );
+                ))
+                .collect::<Vec<_>>();
+            registrations.sort_by_key(|(position, ..)| *position);
+            for (_, generic, class, method) in registrations {
+                if let Some(&method) = namespace.bindings.get(method.as_str()) {
+                    builder.attach_s3_registration(
+                        namespace.namespace,
+                        generic,
+                        class.clone(),
+                        method,
+                    );
+                }
             }
             match materialized {
                 MaterializedRole::Root => {

@@ -47,16 +47,17 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 && self.package_is_suggested_only(id, package_name)?
                 && !self.optional_package_selected(package_name)
             {
-                self.loaded(id)?
-                    .namespace
-                    .lock()
-                    .optional_registrations
-                    .push(OptionalRegistration {
-                        package: package_name.into(),
-                        generic: registration.generic.name.clone(),
-                        class: registration.class.clone(),
-                        method: registration.method.clone(),
-                    });
+                let package = self.loaded(id)?;
+                let mut namespace = package.namespace.lock();
+                let preceding = namespace.registrations.len();
+                namespace.optional_registrations.push(OptionalRegistration {
+                    preceding,
+                    package: package_name.into(),
+                    generic: registration.generic.name.clone(),
+                    class: registration.class.clone(),
+                    method: registration.method.clone(),
+                });
+                drop(namespace);
                 self.require(
                     node,
                     Need::Binding {

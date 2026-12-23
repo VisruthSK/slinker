@@ -159,9 +159,8 @@ functions <- list()
   )
 }
 .slinker_register_s3 <- function(namespace, s3, s3_info) {
-  previous <- getNamespaceInfo(namespace, "S3methods")
   registerS3methods(s3, unname(getNamespaceName(namespace)), namespace)
-  setNamespaceInfo(namespace, "S3methods", rbind(s3_info, previous))
+  setNamespaceInfo(namespace, "S3methods", s3_info)
 }
 .slinker_activate <- function(
   namespace,
