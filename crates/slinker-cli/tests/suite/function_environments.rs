@@ -62,6 +62,16 @@ fn a_function_from_a_call_may_lead_to_a_namespace() {
 }
 
 #[test]
+fn the_environment_of_an_unknown_function_must_not_escape() {
+    assert_blocks(
+        &format!(
+            "{HELPERS}peek <- function(e) e$secret()\nouter <- function() inner()\ninner <- function() peek(environment(sys.function(sys.parent())))\nrun <- function() outer()\n"
+        ),
+        "namespace value escapes without an established consumer",
+    );
+}
+
+#[test]
 fn a_replaced_function_is_not_the_one_first_assigned() {
     assert_blocks(
         &format!(
