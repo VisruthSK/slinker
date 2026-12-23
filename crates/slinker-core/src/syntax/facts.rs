@@ -19,6 +19,13 @@ pub struct NameRef {
     pub span: TextRange,
 }
 
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct QuotedName {
+    pub package: Option<PackageName>,
+    pub name: BindingName,
+    pub span: TextRange,
+}
+
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EvalPhase {
     Materialization,
@@ -312,6 +319,7 @@ pub struct ParsedExpression {
     pub pinned_defaults: Vec<PinnedDefault>,
     pub fixed_names: FixedNames,
     pub references: Vec<NameRef>,
+    pub quoted_names: Vec<QuotedName>,
     pub package_refs: Vec<PackageRef>,
     pub resource_refs: Vec<ResourceRef>,
     pub calls: Calls,

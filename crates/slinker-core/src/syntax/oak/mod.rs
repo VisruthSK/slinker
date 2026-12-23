@@ -1,10 +1,10 @@
-use crate::package::{Atom, BindingName};
+use crate::package::{Atom, BindingName, PackageName};
 use crate::profile::{self, Probe};
 use crate::syntax::facts::{
     CallArgument, CallSite, CallableName, CalleeKind, Calls, EvalPhase, FixedNames, FunctionFrame,
     FunctionOrigin, LexicalBindingId, LexicalScopeId, NameRef, NameRefKind, ParsedExpression,
-    ParsedRFile, PinnedDefault, ResourceArguments, ResourcePackage, ResourceRef, SemanticIssue,
-    SemanticIssueKind, StaticArg, SyntaxEffect, SyntaxEffectKind,
+    ParsedRFile, PinnedDefault, QuotedName, ResourceArguments, ResourcePackage, ResourceRef,
+    SemanticIssue, SemanticIssueKind, StaticArg, SyntaxEffect, SyntaxEffectKind,
 };
 use crate::syntax::source::{SourceId, TextRange};
 use air_r_parser::{RParserOptions, parse};
@@ -338,6 +338,7 @@ fn translate_index(
             .map(|item| (&item.span, &mut item.guards)),
     );
     drop(effects_span);
+    let quoted_names = quoted_names(index, &declarations);
 
     let parameters = statement_expressions(&root.statements())
         .find_map(|expression| outer_function(&expression))
@@ -377,6 +378,7 @@ fn translate_index(
                 pinned_defaults,
                 fixed_names,
                 references: exact(references),
+                quoted_names,
                 package_refs: exact(package_refs),
                 resource_refs: exact(resource_refs),
                 calls,
@@ -393,6 +395,22 @@ fn translate_index(
             declarations: exact(declarations.declarations),
         },
     })
+}
+
+fn quoted_names(index: &SemanticIndex, declarations: &Declarations) -> Vec<QuotedName> {
+    index
+        .quoted_names()
+        .iter()
+        .map(|quoted| QuotedName {
+            package: quoted.package.as_deref().map(PackageName::from),
+            name: BindingName::from(quoted.name.as_str()),
+            span: TextRange::new(
+                text_offset(quoted.range.start()),
+                text_offset(quoted.range.end()),
+            ),
+        })
+        .filter(|quoted| !declarations.is_inert(quoted.span.start))
+        .collect()
 }
 
 fn outer_frame(index: &SemanticIndex) -> Option<FunctionFrame> {

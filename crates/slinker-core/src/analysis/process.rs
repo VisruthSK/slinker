@@ -1,3 +1,4 @@
+use super::arguments::matched_arg_index;
 use super::dynamic_names::{CreatedName, CreatorOperation, NameCreator};
 use super::need::WorkKey;
 use super::parse_cache::ParseState;
@@ -16,7 +17,7 @@ use crate::package::{
 use crate::profile::{self, Counter, Probe};
 use crate::syntax::{
     ActiveBindingDef, NameRefKind, NamespaceInfoReceiver, ParsedExpression, ParsedRFile,
-    SemanticIssueKind, SourceId, SourceKey, Span, StaticEnvironment, SyntaxEffect,
+    SemanticIssueKind, SourceId, SourceKey, Span, StaticArg, StaticEnvironment, SyntaxEffect,
     SyntaxEffectKind,
 };
 use crate::{Error, Result};
@@ -594,6 +595,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
         self.report_semantic_issues(site, parsed);
         for expression in &parsed.expressions {
             self.register_active_bindings(site, expression)?;
+            self.register_stored_functions(site, expression)?;
             self.process_package_refs(site, expression)?;
             for call in &expression.calls {
                 if self.guards_active(site, &call.guards, &call.span.in_source(site.source))? {
@@ -607,6 +609,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 }
             }
             self.process_references(site, parsed, expression)?;
+            self.process_quoted_names(site, expression)?;
             for resource in &expression.resource_refs {
                 if !self.guards_active(
                     site,
@@ -670,6 +673,107 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     .lock()
                     .add_binding(active.name.clone().into());
             }
+        }
+        Ok(())
+    }
+
+    fn process_quoted_names(
+        &self,
+        site: ParsedSite<'_>,
+        expression: &ParsedExpression,
+    ) -> Result<()> {
+        for quoted in &expression.quoted_names {
+            let span = quoted.span.in_source(site.source);
+            let Some(name) = &quoted.package else {
+                self.retain_mentioned_name(site, &quoted.name, &span)?;
+                continue;
+            };
+            if name.as_str() == "base"
+                || (self.package_is_suggested_only(site.package, name)?
+                    && !self.optional_package_selected(name))
+            {
+                continue;
+            }
+            let Some(package) = self.packages.resolve(name)? else {
+                continue;
+            };
+            match self.packages.role(package) {
+                PackageRole::Root if package == site.package => {
+                    self.retain_mentioned_name(site, &quoted.name, &span)?;
+                }
+                PackageRole::Root => {}
+                PackageRole::External => {
+                    self.external.lock().insert(package);
+                }
+                PackageRole::Linked => self.diagnostic(
+                    site.node,
+                    site.package,
+                    Some(site.binding),
+                    RejectCode::DynamicLookup,
+                    format!(
+                        "quoted code names `{name}::{}`, and `{name}` is linked, so evaluating that code would need the original package",
+                        quoted.name
+                    ),
+                    Some(span),
+                ),
+            }
+        }
+        Ok(())
+    }
+
+    fn register_stored_functions(
+        &self,
+        site: ParsedSite<'_>,
+        expression: &ParsedExpression,
+    ) -> Result<()> {
+        for call in &expression.calls {
+            let (formals, target): (&[&str], &str) = match call.callee.as_str() {
+                "makeActiveBinding" => (&["sym", "fun", "env"], "fun"),
+                "addTaskCallback" => (&["f", "data", "name"], "f"),
+                _ => continue,
+            };
+            let Some(argument) = matched_arg_index(call, formals, target)
+                .and_then(|index| call.arguments.get(index))
+            else {
+                continue;
+            };
+            let Some(range) = argument.span.filter(|_| {
+                argument.is_function_literal || matches!(argument.value, Some(StaticArg::Symbol(_)))
+            }) else {
+                continue;
+            };
+            if !self.call_resolves_definitely_to_base(
+                site.source,
+                site.package,
+                site.image,
+                site.lexical_environment,
+                call,
+            )? {
+                continue;
+            }
+            let mut read_through = None;
+            if target == "fun" {
+                let Some(active) = expression
+                    .active_bindings
+                    .iter()
+                    .find(|active| active.span == call.span)
+                else {
+                    continue;
+                };
+                if !self.active_binding_targets_current_namespace(
+                    site.package,
+                    site.image,
+                    site.lexical_environment,
+                    active,
+                )? {
+                    continue;
+                }
+                read_through = Some(BindingName::from(active.name.as_str()));
+            }
+            self.dependencies.lock().store_function(
+                range.in_source(site.source),
+                read_through.map(|binding| (site.package, binding)),
+            );
         }
         Ok(())
     }
@@ -1153,7 +1257,9 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     Resolution::Static(BindingTarget::Namespace {
                         package: owner,
                         binding,
-                    }) if owner == package => image
+                    }) if owner == package => self
+                        .packages
+                        .binding_image(package, &binding)?
                         .binding(&binding)
                         .and_then(|binding| binding.object.closure.as_ref())
                         .is_some_and(|closure| closure.environment == expected),

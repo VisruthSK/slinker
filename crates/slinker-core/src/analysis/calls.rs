@@ -695,6 +695,27 @@ impl<P: PackageProvider> AnalyzerState<P> {
         self.packages.is_base_function(name) && !evaluates_its_arguments(name)
     }
 
+    pub(super) fn retain_mentioned_name(
+        &self,
+        site: ParsedSite<'_>,
+        name: &str,
+        span: &Span,
+    ) -> Result<()> {
+        let resolved =
+            self.resolve_lexical_name(site.package, site.image, site.lexical_environment, name)?;
+        if matches!(resolved, Resolution::Static(_)) {
+            self.require_resolved(
+                site.node,
+                site.package,
+                Some(site.binding),
+                resolved,
+                span.clone(),
+                ReferenceUse::Unrecorded,
+            );
+        }
+        Ok(())
+    }
+
     pub(super) fn evaluator_value(
         &self,
         from: NodeId,
@@ -874,10 +895,8 @@ impl<P: PackageProvider> AnalyzerState<P> {
         if matches!(
             call.callee.as_str(),
             "options"
-                | "getOption"
                 | "getwd"
                 | "setwd"
-                | "Sys.getenv"
                 | "Sys.setenv"
                 | "Sys.unsetenv"
                 | "Sys.getlocale"
@@ -911,6 +930,16 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 "eval() executable code and environment are not established by the target frontend",
                 Some(call.span.in_source(site.source)),
             ),
+            "call" | "as.name" | "as.symbol" => {
+                let (formals, target): (&[&str], &str) = if call.callee == "call" {
+                    (&["name"], "name")
+                } else {
+                    (&["x"], "x")
+                };
+                if let Some(StaticArg::String(name)) = matched_static_arg(call, formals, target) {
+                    self.retain_mentioned_name(site, name, &call.span.in_source(site.source))?;
+                }
+            }
             "as.function" | "body<-" | "formals<-" => self.diagnostic(
                 from, current, Some(binding), RejectCode::SemanticAmbiguity,
                 format!("{}() builds a function from code that is not established statically", call.callee),

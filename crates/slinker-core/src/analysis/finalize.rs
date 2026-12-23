@@ -93,35 +93,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     "effectful runtime namespace activation has no established original import load boundary", None);
             }
         }
-        let lifecycle_nodes = {
-            let graph = self.graph.lock();
-            let dependencies = self.dependencies.lock();
-            let mut stack = graph
-                .nodes
-                .iter()
-                .filter(|node| {
-                    matches!(node.kind, NodeKind::Lifecycle { .. })
-                        && self.known_package(&node.package).is_some_and(|package| {
-                            self.packages.role(package) == LinkedPackageRole::Linked
-                        })
-                })
-                .map(|node| node.id)
-                .collect::<Vec<_>>();
-            let mut seen = HashSet::new();
-            while let Some(node) = stack.pop() {
-                if seen.insert(node) {
-                    stack.extend(dependencies.get(&node).into_iter().flatten().copied());
-                }
-            }
-            seen
-        };
-        let process_observations = std::mem::take(&mut self.reflection.lock().process_observations);
-        for observation in process_observations {
-            if lifecycle_nodes.contains(&observation.node) {
-                self.diagnostic(observation.node, observation.package, Some(&observation.binding), RejectCode::UnsupportedRootTransformation,
-                    format!("Linked lifecycle observes shared process state through `{}`; replay cannot preserve an already-loaded dependency's effects", observation.operation), Some(observation.span));
-            }
-        }
+        self.finalize_process_observations();
         let root = self.root;
         let retained = self
             .encountered
@@ -1067,6 +1039,51 @@ impl<P: PackageProvider> AnalyzerState<P> {
         Ok(order)
     }
 
+    fn finalize_process_observations(&self) {
+        let observations = std::mem::take(&mut self.reflection.lock().process_observations);
+        let at_load = {
+            let graph = self.graph.lock();
+            let dependencies = self.dependencies.lock();
+            let hooks = graph
+                .nodes
+                .iter()
+                .filter(|node| {
+                    matches!(node.kind, NodeKind::Lifecycle { .. })
+                        && self.known_package(&node.package).is_some_and(|package| {
+                            self.packages.role(package) == LinkedPackageRole::Linked
+                        })
+                })
+                .map(|node| node.id)
+                .collect::<Vec<_>>();
+            let reach = dependencies.load_reach(&hooks, |id| {
+                let node = &graph.nodes[id.0];
+                let NodeKind::Binding { name } = &node.kind else {
+                    return None;
+                };
+                Some((self.known_package(&node.package)?, name.clone()))
+            });
+            observations
+                .into_iter()
+                .filter(|observation| {
+                    dependencies.runs_at_load(&reach, observation.node, &observation.span)
+                })
+                .collect::<Vec<_>>()
+        };
+        for observation in at_load {
+            self.diagnostic(
+                observation.node,
+                observation.package,
+                Some(&observation.binding),
+                RejectCode::UnsupportedRootTransformation,
+                format!(
+                    "Linked load hook runs `{}`, whose effect on the R session slinker does not reproduce",
+                    observation.operation
+                ),
+                Some(observation.span),
+            );
+        }
+    }
+
     fn activation_time_dependencies(
         &self,
         namespace_ids: &HashMap<PackageName, FinalizedNamespace>,
@@ -1089,8 +1106,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 if !seen.insert(node) {
                     continue;
                 }
-                let successors = dependencies_of.get(&node).cloned().unwrap_or_default();
-                for next in successors {
+                for next in dependencies_of.successors(node) {
                     let target = &graph.nodes[next.0];
                     if target.package == start.package {
                         stack.push(next);

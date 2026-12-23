@@ -2,7 +2,9 @@
 //! `oak_core`, which leave escapes in place.
 
 use aether_syntax::AnyRSelector;
+use aether_syntax::RArgumentNameClause;
 use aether_syntax::RIdentifier;
+use aether_syntax::RParameter;
 use biome_rowan::AstNode;
 
 use crate::literal::decode_name;
@@ -54,4 +56,14 @@ impl AnyRSelectorExt for AnyRSelector {
 
 fn quoted(text: &str) -> Option<&str> {
     text.strip_prefix('`')?.strip_suffix('`')
+}
+
+/// Whether `ident` is a tag naming an argument (`f(x = .)`) or a formal
+/// parameter (`function(x) .`), the two positions R's `substitute` leaves
+/// untouched. Each is the sole identifier child of its clause node, so the
+/// parent kind identifies it.
+pub(crate) fn is_protected_name(ident: &RIdentifier) -> bool {
+    ident.syntax().parent().is_some_and(|parent| {
+        RArgumentNameClause::can_cast(parent.kind()) || RParameter::can_cast(parent.kind())
+    })
 }

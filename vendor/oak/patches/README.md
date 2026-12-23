@@ -31,6 +31,7 @@ mean in R code. `oak_semantic/` is Ark's copy at the revision pinned in the root
 - **0011** Every function call in the code.
 - **0012** Which expressions a value can come from, and whether that list is complete.
 - **0021** The same question for values made by `if` and `{ }`, plus the names a value may take from outside the file.
+- **0022** The names that quoted code mentions, as in `quote(f(x))`.
 - **0014** What must be true when a condition is true. `a && b` means both are.
 - **0015** The number of a scope, so that other code can refer to it.
 - **0017** Which arguments may read names from data, as in `with(data, x)`.

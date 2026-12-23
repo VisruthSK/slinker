@@ -8,8 +8,8 @@ The first release can support a narrow subset of R. It has no CRAN coverage quot
 
 ### Next up
 
-1. Finish the [inference findings](briefs/inference-findings.md). Settle code in `do.call`
-   argument lists and what a Linked load hook may read or change.
+1. Clear the blockers in the [inference findings](briefs/inference-findings.md) that stop
+   major packages, starting with cli.
 2. [Challenge successful builds](briefs/adversarial-review.md). Reproduce silent
    changes in behavior. Fix them or block the affected programs before expanding coverage.
 3. [Build verification](briefs/differential-testing.md) in the library and expose it

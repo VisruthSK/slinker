@@ -1264,7 +1264,7 @@ fn unused_effective_imports_do_not_silently_drop_unreplayable_effects() {
     let output = work.path().join("output");
     let result = build(&source, &output, &original, &work.path().join("cache"), "1");
     assert!(!result.status.success());
-    assert!(String::from_utf8_lossy(&result.stderr).contains("shared process state"));
+    assert!(String::from_utf8_lossy(&result.stderr).contains("Linked load hook runs `options`"));
     assert!(!output.exists());
 }
 

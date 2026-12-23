@@ -4,22 +4,11 @@ Results of the [inference audit](inference-audit.md) at `36f1abc` with R 4.6.2 o
 Windows, updated after the first fixes. Delayed bindings now stay delayed, functions passed
 by name are resolved, and names slinker cannot see block. What remains open is below.
 
-## Open: code in `do.call` argument lists
+## Names computed at runtime
 
-Each case builds, then fails without the Linked package. `hidden` is an unexported function
-returning 42.
-
-| Linked code | Original | Slinked |
-|---|---|---|
-| `do.call(identity, list(quote(hidden())))` | 42 | error: `hidden` was removed |
-| `do.call(identity, list(call("hidden")))` | 42 | same error |
-| `do.call(identity, list(as.call(list(as.name("hidden")))))` | 42 | same error |
-| the same with a computed name, or code passed in by a caller | 42 | same error |
-
-A `tryCatch()` turns the removed-binding error into a silent wrong answer, which was
-also reproduced.
-
-`reflective_lookup` checks which function `do.call` runs and never looks at `args`.
+`do.call(f, list(call(name)))` builds when `name` is computed or comes from a caller. If it
+names a dropped function, the package fails with an error saying slinker removed it. A
+`tryCatch()` can hide that error. Names written in the package's own code are kept.
 
 ## What stops major packages
 
@@ -31,6 +20,27 @@ packages in the test suite, now builds with rebus.base Linked.
 
 Clearing one blocker does not make a package build. here also has three `eval()` sites
 in rprojroot, and whisker has two unrelated blockers.
+
+## What stops cli
+
+A package that imports one cli function is blocked 86 times. The count is the same for
+`ansi_strip()`, `col_red()`, `rule()` and `cli_text()`, so the blockers come from cli's
+load hook and not from the function used. The hook:
+
+- sets `callr.condition_handler_cli_message` to `cli__default_handler` when that option is
+  empty. The handler reaches cli's message engine, including its `eval()` calls and output;
+- starts a timer thread in C and registers finalizers and a task callback;
+- records the load time with `Sys.time()`;
+- creates `symbol` and 22 progress-bar bindings. These no longer count as load effects by
+  themselves.
+
+cli's C code also needs a `SLINKER_NATIVE_SUMMARIES` entry, and `cli_boxx`, `cli_rule` and
+`cli_tree` have S4 class definitions slinker cannot read.
+
+**Open decision: may a Linked hook set an option?** If the real cli loaded first, the option
+already holds its handler and the Linked copy leaves it alone. If the Linked copy loads
+first, the real cli leaves the Linked handler in place. The result depends on load order,
+so this needs a rule that holds with cli absent, installed and already loaded.
 
 ## Calls through helpers
 
@@ -44,23 +54,6 @@ returning the generic, passing it to a callback, `do.call("gen", ...)` and
 Promise timing matters. A caller that rebinds a variable before the argument is forced
 changes the value received, so an argument's origin at the call is not its value in the
 callee. Any interprocedural step must handle that.
-
-## Decisions for the author
-
-**What happens to code in a `do.call` argument list?** R evaluates it in the Linked
-namespace, where it may name a dropped function.
-
-- Block whenever the list is not provably plain data. Sound, but it rejects
-  `do.call("rbind", x)` and most other uses.
-- Keep the functions named by code written in the package: `quote()`, `call("name")` and
-  `as.name("name")`. Names built from other values still reach the removed-function error.
-  Recommended. It fixes the first three rows and keeps tree shaking.
-- The second option, and also block a list that visibly contains code built from computed
-  names. Lists received from callers are still accepted.
-
-**Which load hook effects are allowed?** Slinker blocks a Linked `.onLoad` if anything it
-can reach reads an option or environment variable, prints or warns. That includes
-functions the hook only stores for later, such as the active binding behind `cli::symbol`.
 
 ## Not checked
 

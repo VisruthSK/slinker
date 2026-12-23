@@ -7,7 +7,9 @@ use aether_syntax::AnyRParameterName;
 use aether_syntax::RArgumentList;
 use aether_syntax::RBinaryExpression;
 use aether_syntax::RCall;
+use aether_syntax::RExtractExpression;
 use aether_syntax::RFunctionDefinition;
+use aether_syntax::RIdentifier;
 use aether_syntax::RNamespaceExpression;
 use aether_syntax::RParameter;
 use aether_syntax::RParameters;
@@ -39,6 +41,7 @@ use crate::effects::AssignBinding;
 use crate::effects::ResolvedArgumentEffect;
 use crate::effects::ResolvedArgumentEffects;
 use crate::effects::TargetAccess;
+use crate::names::is_protected_name;
 use crate::names::AnyRSelectorExt;
 use crate::names::RIdentifierExt;
 use crate::resolver::ImportsResolver;
@@ -53,6 +56,7 @@ use crate::semantic_index::EvalEnv;
 use crate::semantic_index::EvalTiming;
 use crate::semantic_index::NamespaceAccess;
 use crate::semantic_index::NamespaceAccessKind;
+use crate::semantic_index::QuotedName;
 use crate::semantic_index::ScopeId;
 use crate::semantic_index::ScopeKind;
 use crate::semantic_index::SemanticCall;
@@ -804,6 +808,7 @@ impl<R: ImportsResolver> SemanticIndexBuilder<R> {
                 },
                 // Quoted argument: only the unquote holes are live.
                 ResolvedArgumentEffect::Quote { holes } => {
+                    self.walk.quoted_names.extend(quoted_names(&value, holes));
                     for hole in holes {
                         self.walk_expression(hole);
                     }
@@ -1277,4 +1282,54 @@ fn bare_callee_name(call: &RCall) -> Option<String> {
         AnyRExpression::RIdentifier(ident) => Some(ident.name_text().to_string()),
         _ => None,
     }
+}
+
+/// The names `quoted` reads when it is evaluated, outside its `holes`. Argument
+/// tags, formals and members after `$` or `@` are not reads.
+fn quoted_names(quoted: &AnyRExpression, holes: &[AnyRExpression]) -> Vec<QuotedName> {
+    let mut names = Vec::new();
+    let mut preorder = quoted.syntax().preorder();
+    while let Some(event) = preorder.next() {
+        let WalkEvent::Enter(node) = event else {
+            continue;
+        };
+        if holes.iter().any(|hole| hole.syntax() == &node) {
+            preorder.skip_subtree();
+            continue;
+        }
+        if let Some(access) = RNamespaceExpression::cast_ref(&node) {
+            preorder.skip_subtree();
+            names.extend(quoted_access(&access));
+            continue;
+        }
+        let Some(identifier) = RIdentifier::cast(node) else {
+            continue;
+        };
+        if is_protected_name(&identifier) || is_member(&identifier) {
+            continue;
+        }
+        names.push(QuotedName {
+            package: None,
+            name: identifier.name_text().to_string(),
+            range: identifier.syntax().text_trimmed_range(),
+        });
+    }
+    names
+}
+
+fn quoted_access(access: &RNamespaceExpression) -> Option<QuotedName> {
+    Some(QuotedName {
+        package: Some(access.left().ok()?.identifier_text()?),
+        name: access.right().ok()?.identifier_text()?,
+        range: access.syntax().text_trimmed_range(),
+    })
+}
+
+fn is_member(identifier: &RIdentifier) -> bool {
+    identifier
+        .syntax()
+        .parent()
+        .and_then(RExtractExpression::cast)
+        .and_then(|extract| extract.right().ok())
+        .is_some_and(|member| member.syntax() == identifier.syntax())
 }

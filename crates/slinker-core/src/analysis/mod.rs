@@ -3,6 +3,7 @@ mod arguments;
 mod call;
 mod calls;
 mod dataset;
+mod dependencies;
 pub mod diagnostic;
 mod discovery;
 mod dynamic_names;

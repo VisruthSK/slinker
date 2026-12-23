@@ -112,6 +112,9 @@ pub struct SemanticIndex {
     // Arguments evaluated among the columns of a data argument.
     pub(crate) data_masks: Vec<TextRange>,
 
+    // Names inside quoted code, in the order the walk reached them.
+    pub(crate) quoted_names: Vec<QuotedName>,
+
     // The file scope's exit flow state: for each top-level symbol, the
     // definitions still in effect once the file has run top to bottom. This is
     // the file's exports (see `exports()`). Only the file scope's exit state is
@@ -271,6 +274,7 @@ impl SemanticIndex {
             super_targets: FxHashMap::default(),
             calls: Vec::new(),
             data_masks: Vec::new(),
+            quoted_names: Vec::new(),
             final_bindings,
             bindings_at_sources: Arc::new(timeline),
             source_ranks,
@@ -450,6 +454,12 @@ impl SemanticIndex {
     /// `with(data, name)`, instead of the scopes around it.
     pub fn is_data_masked(&self, offset: TextSize) -> bool {
         self.data_masks.iter().any(|mask| mask.contains(offset))
+    }
+
+    /// The names read by code that is quoted instead of evaluated, as in
+    /// `quote(f(x))`. They resolve wherever that code is later evaluated.
+    pub fn quoted_names(&self) -> &[QuotedName] {
+        &self.quoted_names
     }
 
     /// The enclosing binding selected by the `<<-` whose assigned name is at
@@ -1406,4 +1416,12 @@ mod tests {
         assert!(!early.contains("b"));
         assert!(late.contains("b"));
     }
+}
+
+/// A name read by quoted code, with its package in `package::name`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QuotedName {
+    pub package: Option<String>,
+    pub name: String,
+    pub range: TextRange,
 }

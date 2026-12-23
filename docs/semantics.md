@@ -117,7 +117,11 @@ Repeated predicates do not establish binding or assignment. S3 dispatch can chan
 
 Analysis indexes the original source without erasing `quote` or `bquote`. Base `eval` blocks because its executable code and environment are not established by the target frontend. The supported `evalq` form uses its calling frame; an explicit unproved environment blocks. A locally defined function named `eval` remains an ordinary lexical call. Shadowed control forms block, and dispatchable `&` does not establish a short-circuit guard.
 
-Linked lifecycle code that reaches known shared process observations or effects, such as global options, environment variables, working directories, clocks, output, or subprocesses, blocks. Replaying those hooks cannot preserve the effects of an already-loaded real dependency. Namespace-local initialization remains executable.
+Code the package quotes with `quote()`, `bquote()` or `substitute()`, or names with a constant in `call("name")`, `as.name("name")` or `as.symbol("name")`, keeps the package's functions it names. Names computed at runtime do not, and reaching a dropped function raises an error saying slinker removed it. Quoted `pkg::name` blocks when `pkg` is Linked, because evaluating it would need the original package.
+
+A generated package works in any R session, with each Linked dependency absent, installed or already loaded. Only linking itself expects a clean session.
+
+A Linked `.onLoad` runs when the generated package loads. It may read options and environment variables, and it sees their values at that moment. If the original dependency was already loaded and a setting changed since, the Linked copy uses the new value, as a fresh load would. A hook blocks if it changes options or environment variables, prints, warns, starts a process, or reads the working directory, locale or clock. Functions the hook only stores, through `makeActiveBinding()` in its own namespace or `addTaskCallback()`, are not counted unless the hook also reads that binding. Namespace-local initialization remains executable.
 
 Linked resource selectors must stay relative to their owning package. Absolute paths, parent-directory components, and NUL bytes fail analysis with `UnsupportedResourcePath`. The checked `ResourcePath` type also validates serialized selectors before the provider or IR can use them.
 

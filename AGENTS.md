@@ -114,7 +114,13 @@ Generated `NAMESPACE` must not import a Linked package.
 
 Generated `DESCRIPTION` must describe every retained External requirement using the checked intersection of requirements.
 
-When a change affects installation independence, test the same generated package with the relevant Linked dependency absent, installed, and already loaded.
+A generated package must work whatever state the user's R session and library are in. This is a main reason slinker exists. It must behave the same with each Linked dependency:
+
+- absent;
+- installed;
+- already loaded, at any version.
+
+Slinker may assume a clean R session only while it links. Never assume one when a generated package is loaded or used, and never accept a program on that assumption. When a change can affect this, test the same generated package in all three cases.
 
 ## Working method
 

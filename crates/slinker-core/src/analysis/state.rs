@@ -1,3 +1,4 @@
+use super::dependencies::Dependencies;
 use super::diagnostic::{Cause, DiagnosticSink, Evidence};
 use super::dynamic_names::DynamicNames;
 use super::guarded::Guarded;
@@ -107,7 +108,7 @@ pub(crate) struct AnalyzerState<P: PackageProvider> {
     pub(super) value_closures: Guarded<HashSet<NodeId>>,
     pub(super) reflection: Guarded<ReflectionFacts>,
     pub(super) dynamic_names: Guarded<DynamicNames>,
-    pub(super) dependencies: Guarded<HashMap<NodeId, HashSet<NodeId>>>,
+    pub(super) dependencies: Guarded<Dependencies>,
     pub(super) external_bindings:
         Guarded<BTreeMap<(PackageId, BindingName), ExternalBindingAccess>>,
     pub(super) external_caller_observers: Guarded<HashMap<CallableId, bool>>,
@@ -509,7 +510,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
         reason: impl Into<String>,
         span: Option<Span>,
     ) {
-        self.dependencies.lock().entry(from).or_default().insert(to);
+        self.dependencies.lock().record(from, to, span.as_ref());
         if self.provenance {
             self.graph.lock().add_edge(from, to, kind, reason, span);
         }
