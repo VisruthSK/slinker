@@ -136,6 +136,7 @@ jobs:
             any::CTTvis
             any::covequal
             any::transformer
+            any::islandcodes
             any::rslurm
             any::represtools
             any::qrcode

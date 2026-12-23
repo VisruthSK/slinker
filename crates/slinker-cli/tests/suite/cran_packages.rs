@@ -57,6 +57,16 @@ fn transformer_links_attention() {
 }
 
 #[test]
+fn islandcodes_links_countrycode() {
+    LinkedSuite {
+        package: "islandcodes",
+        linked: &["countrycode"],
+        checks: &[Check::Testthat],
+    }
+    .assert_links();
+}
+
+#[test]
 fn rslurm_blocks_on_escaping_namespaces() {
     LinkedSuite {
         package: "rslurm",
