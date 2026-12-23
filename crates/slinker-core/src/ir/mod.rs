@@ -429,6 +429,7 @@ pub struct RootDynLibIr {
 #[derive(Clone, Debug)]
 pub struct NamespaceActivationIr {
     pub namespace: NamespaceId,
+    pub external_loads: Vec<PackageId>,
     pub on_load: Option<BindingId>,
     pub native_loads: Vec<LinkedNativeLoadIr>,
     pub exports: ExportTable,
@@ -448,6 +449,7 @@ pub struct RootArtifactIr {
 pub struct RootLoadIr {
     removed_imports: BTreeMap<BindingName, RemovedImportIr>,
     before_bootstrap: RootLoadStage,
+    external_loads: Vec<PackageId>,
     after_activation: RootLoadStage,
 }
 
@@ -458,6 +460,10 @@ impl RootLoadIr {
 
     pub fn before_bootstrap(&self) -> &RootLoadStage {
         &self.before_bootstrap
+    }
+
+    pub fn external_loads(&self) -> &[PackageId] {
+        &self.external_loads
     }
 
     pub fn after_activation(&self) -> &RootLoadStage {
@@ -933,11 +939,12 @@ impl ProgramBuilder {
         registration
     }
 
-    pub fn root_load(&self, root: NamespaceId) -> RootLoadIr {
+    pub fn root_load(&self, root: NamespaceId, external_loads: Vec<PackageId>) -> RootLoadIr {
         let owner = &self.namespaces[root.index()];
         let mut load = RootLoadIr {
             removed_imports: BTreeMap::new(),
             before_bootstrap: RootLoadStage::default(),
+            external_loads,
             after_activation: RootLoadStage::default(),
         };
         for (local, slot) in &owner.imports {

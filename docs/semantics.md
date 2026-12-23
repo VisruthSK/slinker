@@ -34,7 +34,7 @@ Linked `pkg::name` retains the original export name and performs `getExportedVal
 
 `isNamespaceLoaded("pkg")` and `"pkg" %in% loadedNamespaces()` answer `TRUE` for the Linked package itself or one its code imports. `getExportedValue`, `getNamespaceExports`, `getNamespaceName`, `getNamespaceVersion`, `getNamespaceInfo`, `utils::getFromNamespace`, and `utils::assignInNamespace` receive the private namespace, and `utils::packageDescription` reads the Linked copy's installed metadata, which the generated package ships.
 
-A Linked loaded-state query without an established self or effective-import relationship blocks. Guard pruning uses the same relationship. Every effective import requires activation even when none of its exported bindings is retained; dependency initialization preserves installed import order.
+A Linked loaded-state query without an established self or effective-import relationship blocks. Guard pruning uses the same relationship. Every effective import requires activation even when none of its exported bindings is retained; dependency initialization preserves installed import order. An External package that the Root, or a Linked package loaded by the Root's effective imports, imports loads in that order even when nothing it exports is reached, so its load hook and S3 registrations take effect.
 
 Raw `loadedNamespaces()` observations block. Literal membership uses the checked base operations and the same settled loaded-state fact. Linked lifecycle hooks require an established effective-import load boundary; delayed runtime activation with those effects blocks. Shared S3 registrations retain the documented registry exception.
 

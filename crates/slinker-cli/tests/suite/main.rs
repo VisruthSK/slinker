@@ -11,6 +11,7 @@ mod frontend;
 mod function_bodies;
 mod functions_by_name;
 mod harp_runtime;
+mod import_loading;
 mod load_hooks;
 mod load_members;
 mod native_soundness;

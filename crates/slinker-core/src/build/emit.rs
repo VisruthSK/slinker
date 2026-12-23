@@ -185,8 +185,10 @@ fn emit_bootstrap(out: &mut String, program: &ProgramIr) {
         );
     }
     for activation in program.activations() {
+        emit_external_loads(out, program, &activation.external_loads);
         emit_activation(out, program, activation);
     }
+    emit_external_loads(out, program, program.root_artifact().load.external_loads());
     let after_activation = program.root_artifact().load.after_activation();
     for import in after_activation.imports() {
         emit!(
@@ -222,6 +224,20 @@ fn emit_bootstrap(out: &mut String, program: &ProgramIr) {
         out.push_str("  get(\".onLoad\", envir = root, inherits = FALSE)(libname, pkgname)\n");
     }
     out.push_str("}\n");
+}
+
+fn emit_external_loads(out: &mut String, program: &ProgramIr, packages: &[PackageId]) {
+    if !packages.is_empty() {
+        emit!(
+            out,
+            "  .slinker_load_external({}, libname, pkgname)",
+            r_vector(
+                packages
+                    .iter()
+                    .map(|package| program.package(*package).identity().name.as_str())
+            )
+        );
+    }
 }
 
 fn emit_activation(out: &mut String, program: &ProgramIr, activation: &NamespaceActivationIr) {

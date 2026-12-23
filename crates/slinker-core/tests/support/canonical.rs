@@ -19,6 +19,10 @@ impl<'a> Canonical<'a> {
         format!("{}@{}", identity.name, identity.image_fingerprint)
     }
 
+    fn packages(&self, ids: &[PackageId]) -> Vec<String> {
+        ids.iter().map(|id| self.package(*id)).collect()
+    }
+
     fn namespace(&self, id: NamespaceId) -> String {
         self.package(self.program.namespace(id).package)
     }
@@ -192,8 +196,9 @@ impl<'a> Canonical<'a> {
         }
         for activation in program.activations() {
             ordered.push(format!(
-                "activation {} on_load={:?} natives={:?} exports={:?} removed={:?}",
+                "activation {} external_loads={:?} on_load={:?} natives={:?} exports={:?} removed={:?}",
                 self.namespace(activation.namespace),
+                self.packages(&activation.external_loads),
                 activation.on_load.map(|binding| self.binding(binding)),
                 activation.native_loads,
                 activation.exports.names(),
@@ -202,7 +207,8 @@ impl<'a> Canonical<'a> {
         }
         let root = program.root_artifact();
         lines.insert(format!(
-            "root-artifact description={:?} exports={:?} natives={:?} on_load={:?}",
+            "root-artifact external_loads={:?} description={:?} exports={:?} natives={:?} on_load={:?}",
+            self.packages(root.load.external_loads()),
             root.description,
             root.exports.names(),
             root.dynlibs,

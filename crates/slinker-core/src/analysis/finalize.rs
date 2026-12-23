@@ -221,15 +221,19 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 dependencies.entry(owner).or_default().insert(dependency);
             }
         }
-        let preferred_order = self.import_load_order(&namespaces.ids)?;
+        let mut import_order = self.import_load_order(&namespaces.ids)?;
         for (namespace, (exports, removed_bindings)) in activation_order(
             linked_contents,
             &dependencies,
-            &preferred_order,
+            &import_order.namespaces,
             &mut issues,
         ) {
             builder.add_activation(NamespaceActivationIr {
                 namespace,
+                external_loads: import_order
+                    .external_loads
+                    .remove(&namespace)
+                    .unwrap_or_default(),
                 on_load: namespaces.on_load.get(&namespace).copied(),
                 native_loads: namespaces
                     .linked_natives
@@ -248,7 +252,13 @@ impl<P: PackageProvider> AnalyzerState<P> {
             self.plan_relocations(&mut builder, &namespaces.ids, &mut issues)
         })?;
         let description = self.root_description(&contracts, retained, &mut issues);
-        let load = builder.root_load(root_namespace);
+        let load = builder.root_load(
+            root_namespace,
+            import_order
+                .external_loads
+                .remove(&root_namespace)
+                .unwrap_or_default(),
+        );
         let program = builder.finish(RootArtifactIr {
             description,
             exports: root_exports,
@@ -1021,15 +1031,22 @@ impl<P: PackageProvider> AnalyzerState<P> {
     fn import_load_order(
         &self,
         namespaces: &HashMap<PackageName, FinalizedNamespace>,
-    ) -> Result<Vec<NamespaceId>> {
+    ) -> Result<ImportOrder> {
         fn visit<P: PackageProvider>(
             state: &AnalyzerState<P>,
             package: PackageId,
             namespaces: &HashMap<PackageName, FinalizedNamespace>,
             seen: &mut HashSet<PackageId>,
-            order: &mut Vec<NamespaceId>,
+            pending: &mut Vec<PackageId>,
+            order: &mut ImportOrder,
         ) -> Result<()> {
-            if state.packages.is_external(package) || !seen.insert(package) {
+            if state.packages.is_external(package) {
+                if !pending.contains(&package) {
+                    pending.push(package);
+                }
+                return Ok(());
+            }
+            if !seen.insert(package) {
                 return Ok(());
             }
             for import in &state.loaded_ref(package)?.image.index.imports {
@@ -1037,14 +1054,25 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     ImportSpec::All { package, .. } | ImportSpec::From { package, .. } => package,
                 };
                 if let Some(target) = state.known_package(name) {
-                    visit(state, target, namespaces, seen, order)?;
+                    visit(state, target, namespaces, seen, pending, order)?;
                 }
             }
-            order.push(namespaces[&state.packages.name(package)].namespace);
+            let namespace = namespaces[&state.packages.name(package)].namespace;
+            order.namespaces.push(namespace);
+            order
+                .external_loads
+                .insert(namespace, std::mem::take(pending));
             Ok(())
         }
-        let mut order = Vec::new();
-        visit(self, self.root, namespaces, &mut HashSet::new(), &mut order)?;
+        let mut order = ImportOrder::default();
+        visit(
+            self,
+            self.root,
+            namespaces,
+            &mut HashSet::new(),
+            &mut Vec::new(),
+            &mut order,
+        )?;
         Ok(order)
     }
 
@@ -1518,6 +1546,12 @@ struct FinalizedNamespaces {
     on_load: HashMap<NamespaceId, BindingId>,
     root_dynlibs: Vec<RootDynLibIr>,
     linked_natives: HashMap<NamespaceId, Vec<LinkedNativeLoadIr>>,
+}
+
+#[derive(Default)]
+struct ImportOrder {
+    namespaces: Vec<NamespaceId>,
+    external_loads: HashMap<NamespaceId, Vec<PackageId>>,
 }
 
 fn activation_order<C>(

@@ -49,6 +49,17 @@ functions <- list()
   .Internal(registerNamespace(key, namespace))
   namespace
 }
+.slinker_load_external <- function(packages, libname, pkgname) {
+  libraries <- .libPaths()
+  if (!normalizePath(libname, "/") %in% normalizePath(libraries, "/")) {
+    libraries <- c(libname, libraries)
+  }
+  metadata <- file.path(libname, pkgname, "Meta", "package.rds")
+  required <- if (file.exists(metadata)) readRDS(metadata)$Imports
+  for (package in packages) {
+    loadNamespace(package, libraries, versionCheck = required[[package]])
+  }
+}
 .slinker_lazydata <- function(namespace, package) {
   directory <- system.file(
     "slinker",
