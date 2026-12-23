@@ -96,7 +96,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
             }
         }
         self.settle_member_calls()?;
-        self.finalize_process_observations();
+        self.finalize_process_observations()?;
         let root = self.root;
         let retained = self
             .encountered
@@ -1082,8 +1082,12 @@ impl<P: PackageProvider> AnalyzerState<P> {
         Ok(())
     }
 
-    fn finalize_process_observations(&self) {
+    fn finalize_process_observations(&self) -> Result<()> {
         let observations = std::mem::take(&mut self.reflection.lock().process_observations);
+        if observations.is_empty() {
+            return Ok(());
+        }
+        let outside = self.outside_methods()?;
         let at_load = {
             let graph = self.graph.lock();
             let dependencies = self.dependencies.lock();
@@ -1105,7 +1109,8 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 };
                 Some((self.known_package(&node.package)?, name.clone()))
             };
-            let reach = dependencies.load_reach(&hooks, binding_of);
+            let reach = dependencies
+                .load_reach(&hooks, binding_of, |sources| outside.classes_from(sources));
             let label = |id: NodeId| {
                 let node = &graph.nodes[id.0];
                 (node.package.clone(), node.kind.load_label())
@@ -1114,11 +1119,13 @@ impl<P: PackageProvider> AnalyzerState<P> {
             if let Some(path) = std::env::var_os("SLINKER_LOAD_GRAPH") {
                 let document = dependencies.load_graph(
                     &hooks,
+                    &reach,
                     |id| {
                         let (package, name) = label(id);
                         format!("{package}::{name}")
                     },
                     binding_of,
+                    |sources| outside.classes_from(sources),
                     observations.iter().map(|observation| {
                         (
                             observation.node,
@@ -1138,7 +1145,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
             let reached_from = if at_load.is_empty() {
                 HashMap::new()
             } else {
-                dependencies.load_chains(&hooks, &reach, label)
+                dependencies.load_chains(&reach, label)
             };
             at_load
                 .into_iter()
@@ -1173,6 +1180,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 Some(observation.span),
             );
         }
+        Ok(())
     }
 
     fn activation_time_dependencies(

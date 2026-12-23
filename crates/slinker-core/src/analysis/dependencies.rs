@@ -1,3 +1,4 @@
+use super::load_classes::{ClassSource, LoadClasses, S3Method};
 use crate::analysis::NodeId;
 use crate::package::{BindingName, PackageId};
 use crate::syntax::Span;
@@ -35,6 +36,10 @@ pub(super) struct Dependencies {
     edges: HashMap<NodeId, HashMap<NodeId, Timing>>,
     stored: Vec<Span>,
     active: HashMap<(PackageId, BindingName), BTreeSet<StoredFunction>>,
+    dispatched: Vec<(S3Method, StoredFunction)>,
+    registered: Vec<(S3Method, NodeId)>,
+    registrations: HashSet<(NodeId, NodeId)>,
+    created: HashMap<NodeId, HashMap<ClassSource, Timing>>,
     enclosure_reads: HashMap<(NodeId, PackageId), Timing>,
     member_calls: Vec<MemberExecution>,
     extracts_members_dynamically: bool,
@@ -48,7 +53,14 @@ pub(super) struct MemberExecution {
     pub(super) extraction_methods: Vec<BindingName>,
 }
 
+pub(super) enum StoredFunctionUse {
+    Later,
+    ActiveBinding(PackageId, BindingName),
+    S3Method(S3Method),
+}
+
 pub(super) struct LoadReach {
+    roots: Vec<NodeId>,
     nodes: HashSet<NodeId>,
     running: BTreeSet<StoredFunction>,
 }
@@ -60,7 +72,7 @@ impl Dependencies {
                 .iter()
                 .any(|call| call.caller == from && call.receiver == to && call.span == *span)
         });
-        let timing = if reads_one_member {
+        let timing = if reads_one_member || self.registrations.contains(&(from, to)) {
             Timing::Unread
         } else {
             self.timing(span)
@@ -111,19 +123,43 @@ impl Dependencies {
         }
     }
 
-    pub(super) fn store_function(
-        &mut self,
-        function: Span,
-        active: Option<(PackageId, BindingName)>,
-    ) {
+    pub(super) fn store_function(&mut self, function: Span, usage: StoredFunctionUse) {
         let position = self.stored.iter().position(|known| *known == function);
         let stored = StoredFunction(position.unwrap_or(self.stored.len()));
         if position.is_none() {
             self.stored.push(function);
         }
-        if let Some(binding) = active {
-            self.active.entry(binding).or_default().insert(stored);
+        match usage {
+            StoredFunctionUse::Later => {}
+            StoredFunctionUse::ActiveBinding(package, binding) => {
+                self.active
+                    .entry((package, binding))
+                    .or_default()
+                    .insert(stored);
+            }
+            StoredFunctionUse::S3Method(method) => self.dispatched.push((method, stored)),
         }
+    }
+
+    pub(super) fn register_method(
+        &mut self,
+        activation: NodeId,
+        node: NodeId,
+        generic: &str,
+        class: &str,
+    ) {
+        self.registrations.insert((activation, node));
+        self.registered.push((S3Method::new(generic, class), node));
+    }
+
+    pub(super) fn create_class(&mut self, node: NodeId, source: ClassSource, span: Option<&Span>) {
+        let timing = self.timing(span);
+        self.created
+            .entry(node)
+            .or_default()
+            .entry(source)
+            .or_insert(Timing::Unread)
+            .merge(timing);
     }
 
     pub(super) fn is_active(&self, package: PackageId, binding: &BindingName) -> bool {
@@ -168,11 +204,36 @@ impl Dependencies {
         &self,
         hooks: &[NodeId],
         binding_of: impl Fn(NodeId) -> Option<(PackageId, BindingName)>,
+        classes_from: impl Fn(&BTreeSet<ClassSource>) -> LoadClasses,
     ) -> LoadReach {
         let mut running = BTreeSet::new();
+        let mut roots = hooks.to_vec();
         loop {
-            let nodes = self.reach(hooks, &running);
-            let known = running.len();
+            let nodes = self.reach(&roots, &running);
+            let known = (running.len(), roots.len());
+            if !hooks.is_empty() {
+                let sources = nodes
+                    .iter()
+                    .filter_map(|node| self.created.get(node))
+                    .flatten()
+                    .filter(|(_, timing)| timing.runs(&running))
+                    .map(|(source, _)| source.clone())
+                    .collect::<BTreeSet<_>>();
+                let classes = classes_from(&sources);
+                roots.extend(
+                    self.registered
+                        .iter()
+                        .filter(|(method, node)| classes.can_run(method) && !nodes.contains(node))
+                        .map(|(_, node)| *node)
+                        .collect::<BTreeSet<_>>(),
+                );
+                running.extend(
+                    self.dispatched
+                        .iter()
+                        .filter(|(method, _)| classes.can_run(method))
+                        .map(|(_, function)| *function),
+                );
+            }
             running.extend(
                 nodes
                     .iter()
@@ -180,8 +241,12 @@ impl Dependencies {
                     .flatten(),
             );
             running.extend(self.run_through_enclosures(&nodes, &running));
-            if running.len() == known {
-                return LoadReach { nodes, running };
+            if (running.len(), roots.len()) == known {
+                return LoadReach {
+                    roots,
+                    nodes,
+                    running,
+                };
             }
         }
     }
@@ -195,11 +260,10 @@ impl Dependencies {
 
     pub(super) fn load_chains<L: Ord>(
         &self,
-        hooks: &[NodeId],
         reach: &LoadReach,
         label: impl Fn(NodeId) -> L,
     ) -> HashMap<NodeId, NodeId> {
-        let mut hooks = hooks.to_vec();
+        let mut hooks = reach.roots.clone();
         hooks.sort_by_cached_key(|node| label(*node));
         let mut reached_from = HashMap::new();
         let mut seen = hooks.iter().copied().collect::<HashSet<_>>();
@@ -228,10 +292,28 @@ impl Dependencies {
     pub(super) fn load_graph(
         &self,
         hooks: &[NodeId],
+        reach: &LoadReach,
         label: impl Fn(NodeId) -> String,
         binding_of: impl Fn(NodeId) -> Option<(PackageId, BindingName)>,
+        classes_from: impl Fn(&BTreeSet<ClassSource>) -> LoadClasses,
         observations: impl Iterator<Item = (NodeId, String, Span)>,
     ) -> serde_json::Value {
+        let stored_in = |timing: &Timing| match timing {
+            Timing::Unread => None,
+            Timing::Stored(functions) => Some(
+                functions
+                    .iter()
+                    .map(|function| function.0)
+                    .collect::<Vec<_>>(),
+            ),
+            Timing::Immediate => Some(Vec::new()),
+        };
+        let opens = |source: &ClassSource| {
+            matches!(
+                classes_from(&BTreeSet::from([source.clone()])),
+                LoadClasses::Any
+            )
+        };
         let nodes = self
             .edges
             .iter()
@@ -252,13 +334,26 @@ impl Dependencies {
                     .collect::<Vec<_>>(),
             })).collect::<Vec<_>>(),
             "edges": self.edges.iter().flat_map(|(from, next)| next.iter().filter_map(|(to, timing)| {
-                let stored_in = match timing {
-                    Timing::Unread => return None,
-                    Timing::Stored(functions) => functions.iter().map(|function| function.0).collect(),
-                    Timing::Immediate => Vec::new(),
-                };
+                let stored_in = stored_in(timing)?;
                 Some(serde_json::json!({"from": from.0, "to": to.0, "stored_in": stored_in}))
+            })).chain(hooks.iter().flat_map(|hook| {
+                reach.roots.iter().skip(hooks.len()).map(|method| {
+                    serde_json::json!({"from": hook.0, "to": method.0, "stored_in": []})
+                })
             })).collect::<Vec<_>>(),
+            "running": self.dispatched.iter()
+                .filter(|(_, function)| reach.running.contains(function))
+                .map(|(_, function)| function.0)
+                .collect::<Vec<_>>(),
+            "open_sources": self.created.iter().flat_map(|(node, sources)| {
+                sources.iter().filter(|(source, _)| opens(source)).filter_map(|(source, timing)| {
+                    Some(serde_json::json!({
+                        "node": node.0,
+                        "source": source.label(),
+                        "stored_in": stored_in(timing)?,
+                    }))
+                })
+            }).collect::<Vec<_>>(),
             "effects": observations.map(|(node, operation, span)| serde_json::json!({
                 "node": node.0,
                 "operation": operation,

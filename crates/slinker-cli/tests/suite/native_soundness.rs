@@ -71,6 +71,10 @@ struct Fixture {
 
 impl Fixture {
     fn new(code: &str) -> Self {
+        Self::with_namespace("", code)
+    }
+
+    fn with_namespace(namespace: &str, code: &str) -> Self {
         let directory = tempfile::tempdir().unwrap();
         let r = discover_r_home();
         let library = directory.path().join("original");
@@ -79,7 +83,9 @@ impl Fixture {
         package(&dep, "nativedep", "", code);
         fs::write(
             dep.join("NAMESPACE"),
-            "useDynLib(nativedep, .registration=TRUE, .fixes='C_')\nexport(run)\n",
+            format!(
+                "useDynLib(nativedep, .registration=TRUE, .fixes='C_')\nexport(run)\n{namespace}"
+            ),
         )
         .unwrap();
         fs::create_dir(dep.join("src")).unwrap();
@@ -128,6 +134,10 @@ impl Fixture {
     }
 
     fn audited_build(&self) -> Output {
+        self.build_declaring("")
+    }
+
+    fn build_declaring(&self, facts: &str) -> Output {
         let result = self.build(false);
         assert!(!result.status.success());
         let stderr = String::from_utf8_lossy(&result.stderr);
@@ -137,7 +147,7 @@ impl Fixture {
             .map(|start| &stderr[start + key.len()..])
             .and_then(|rest| rest.split('`').next())
             .unwrap_or_else(|| panic!("native audit key missing: {stderr}"));
-        fs::write(&self.summaries, format!(r#"{{"schema":1,"packages":[{{"package":"nativedep","version":"1.0.0","origin":"installed","image_fingerprint":"{fingerprint}","components":[{{"component":"nativedep","safety":"safe"}}]}}]}}"#)).unwrap();
+        fs::write(&self.summaries, format!(r#"{{"schema":1,"packages":[{{"package":"nativedep","version":"1.0.0","origin":"installed","image_fingerprint":"{fingerprint}","components":[{{"component":"nativedep","safety":"safe"{facts}}}]}}]}}"#)).unwrap();
         self.build(true)
     }
 
@@ -224,4 +234,40 @@ fn compiled_native_pointer_arity_that_source_restoration_cannot_preserve_blocks(
     assert!(stderr.contains("UnknownNativeLookup"), "{stderr}");
     assert!(!stderr.contains("UnknownNativeEffects"), "{stderr}");
     assert!(!fixture.output.exists());
+}
+
+#[test]
+fn a_load_hook_runs_methods_for_the_classes_its_c_code_declares() {
+    let fixture = Fixture::with_namespace(
+        "S3method(as.list, noisy)\n",
+        r"
+        as.list.noisy <- function(x, ...) { cat('ran\n'); unclass(x) }
+        .onLoad <- function(libname, pkgname) { sapply(.Call(C_zero), identity); invisible() }
+        run <- function() 1L
+        ",
+    );
+    fs::write(
+        fixture.root.join("NAMESPACE"),
+        "importFrom(nativedep, run)\nexport(use)\n",
+    )
+    .unwrap();
+    fs::write(fixture.root.join("R/code.R"), "use <- function() run()\n").unwrap();
+    for (facts, blocks) in [
+        ("", true),
+        (r#","returned_classes":["noisy"]"#, true),
+        (r#","returned_classes":["quiet"]"#, false),
+        (r#","returned_classes":[]"#, false),
+    ] {
+        let result = fixture.build_declaring(facts);
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert_eq!(
+            stderr.contains("Linked load hook runs `cat`"),
+            blocks,
+            "{facts}: {stderr}"
+        );
+        assert_eq!(result.status.success(), !blocks, "{facts}: {stderr}");
+        if fixture.output.exists() {
+            fs::remove_dir_all(&fixture.output).unwrap();
+        }
+    }
 }
