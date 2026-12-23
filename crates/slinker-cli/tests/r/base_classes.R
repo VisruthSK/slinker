@@ -94,7 +94,8 @@ uses <- function(name, value) {
 checksum <- function(name) {
   file <- tempfile()
   on.exit(unlink(file))
-  writeLines(deparse(get(name, base, inherits = FALSE)), file, sep = "\n", useBytes = TRUE)
+  code <- paste(deparse(get(name, base, inherits = FALSE)), collapse = "\n")
+  writeBin(charToRaw(enc2utf8(code)), file)
   unname(tools::md5sum(file))
 }
 

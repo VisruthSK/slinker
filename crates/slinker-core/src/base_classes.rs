@@ -61,7 +61,6 @@ pub const CLASSLESS: &[&str] = &[
     "Sys.info",
     "Sys.setenv",
     "Sys.unsetenv",
-    "Sys.which",
     "T",
     "[",
     "[<-",
