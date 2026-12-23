@@ -1,7 +1,7 @@
 use super::arguments::{
     affects_or_reads_the_session, assigns_into_the_global_environment,
     builds_code_from_unread_names, call_affects_or_reads_the_session, declared_callables,
-    declared_strings, default_function, evaluates_its_arguments, matched_arg_index,
+    declared_strings, default_function, evaluates_its_arguments, has_call_rules, matched_arg_index,
     matched_static_arg, namespace_formal, only_package_argument, queries_the_library_or_session,
     reflective_name_formals, returns_a_namespace, static_package_arg, static_string_arg,
     takes_a_function, takes_a_package_name,
@@ -1074,7 +1074,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     span: call.span.in_source(site.source),
                 });
         }
-        self.block_unreproduced_call(site, expression, call);
+        self.block_unreproduced_call(site, expression, call)?;
         if call.callee == ".S3method" && call.arg_count() == 2 {
             let formals = ["generic", "class", "method"];
             if let (Some(StaticArg::String(generic)), Some(StaticArg::String(class))) = (
@@ -1244,7 +1244,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
         site: ParsedSite<'_>,
         expression: &ParsedExpression,
         call: &CallSite,
-    ) {
+    ) -> Result<()> {
         let (code, message) = match call.callee.as_str() {
             ".libPaths" if !self.is_root(site.package) && call.arg_count() == 0 => (
                 RejectCode::DynamicPackageDiscovery,
@@ -1254,11 +1254,11 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 RejectCode::SemanticAmbiguity,
                 "sys.function() with a frame argument can call its caller with arguments no visible call passes",
             ),
-            "do.call" if passes_code(expression, call) => (
+            "do.call" if self.passes_unread_code(site, expression, call)? => (
                 RejectCode::SemanticAmbiguity,
-                "do.call() evaluates code in its argument list whose names slinker cannot read",
+                "do.call() evaluates code in its argument list that slinker cannot read",
             ),
-            _ => return,
+            _ => return Ok(()),
         };
         self.diagnostic(
             site.node,
@@ -1268,6 +1268,86 @@ impl<P: PackageProvider> AnalyzerState<P> {
             message,
             Some(call.span.in_source(site.source)),
         );
+        Ok(())
+    }
+
+    fn passes_unread_code(
+        &self,
+        site: ParsedSite<'_>,
+        expression: &ParsedExpression,
+        call: &CallSite,
+    ) -> Result<bool> {
+        for element in code_arguments(expression, call) {
+            if builds_code_from_unread_names(&expression.calls, element)
+                || element.callee == "substitute" && !expression.parameters.is_empty()
+            {
+                return Ok(true);
+            }
+            for quoted in &expression.quoted_names {
+                if element.span.contains_range(quoted.span)
+                    && self.quoted_function_has_call_rules(
+                        site,
+                        quoted
+                            .package
+                            .as_ref()
+                            .map(crate::package::PackageName::as_str),
+                        &quoted.name,
+                    )?
+                {
+                    return Ok(true);
+                }
+            }
+            for builder in &expression.calls {
+                let formal = match builder.callee.as_str() {
+                    "call" => "name",
+                    "as.name" | "as.symbol" => "x",
+                    _ => continue,
+                };
+                if element.span.contains_range(builder.span)
+                    && let Some(StaticArg::String(name)) =
+                        matched_static_arg(builder, &[formal], formal)
+                    && self.quoted_function_has_call_rules(site, None, name)?
+                {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    fn quoted_function_has_call_rules(
+        &self,
+        site: ParsedSite<'_>,
+        package: Option<&str>,
+        name: &str,
+    ) -> Result<bool> {
+        if let Some(package) = package {
+            return match self.packages.resolve(package)? {
+                Some(external)
+                    if self.packages.is_external(external)
+                        && !self.packages.is_platform(external) =>
+                {
+                    self.external_may_observe_caller(external, name)
+                }
+                _ => Ok(has_call_rules(package, name)),
+            };
+        }
+        let resolved =
+            self.resolve_lexical_name(site.package, site.image, site.lexical_environment, name)?;
+        Ok(match resolved {
+            Resolution::Static(BindingTarget::Base) => has_call_rules("base", name),
+            Resolution::Static(BindingTarget::External { package, binding }) => {
+                if self.packages.is_platform(package) {
+                    has_call_rules(&self.packages.name(package), &binding)
+                } else {
+                    self.external_may_observe_caller(package, &binding)?
+                }
+            }
+            Resolution::OpenDynamic(_) => ["methods", "stats", "utils"]
+                .iter()
+                .any(|package| has_call_rules(package, name)),
+            _ => false,
+        })
     }
 
     fn reject_external_caller_reflection(
@@ -1746,25 +1826,34 @@ pub(super) fn created_name(call: &CallSite) -> Option<(CreatorOperation, Created
     Some((operation, name))
 }
 
-fn passes_code(expression: &ParsedExpression, call: &CallSite) -> bool {
+fn code_arguments<'a>(expression: &'a ParsedExpression, call: &CallSite) -> Vec<&'a CallSite> {
     let formals = ["what", "args", "quote", "envir"];
-    let direct_call = |index: Option<usize>| {
-        index
-            .and_then(|index| call.arg_span(index))
-            .and_then(|span| expression.calls.spanning(*span))
-    };
-    let keeps_code_quoted = matches!(
+    if matches!(
         matched_static_arg(call, &formals, "quote"),
         Some(StaticArg::Logical(true))
-    );
-    let Some(list) = direct_call(matched_arg_index(call, &formals, "args")) else {
-        return false;
-    };
-    !keeps_code_quoted
-        && matches!(list.callee.as_str(), "c" | "list")
-        && list
-            .arguments
-            .iter()
-            .filter_map(|argument| expression.calls.spanning(argument.span?))
-            .any(|element| builds_code_from_unread_names(&expression.calls, element))
+    ) {
+        return Vec::new();
+    }
+    let mut pending = matched_arg_index(call, &formals, "args")
+        .and_then(|index| call.arg_span(index))
+        .and_then(|span| expression.calls.spanning(*span))
+        .into_iter()
+        .collect::<Vec<_>>();
+    let mut code = Vec::new();
+    while let Some(element) = pending.pop() {
+        match element.callee.as_str() {
+            "c" | "list" => pending.extend(
+                element
+                    .arguments
+                    .iter()
+                    .filter_map(|argument| expression.calls.spanning(argument.span?)),
+            ),
+            "as.call" | "as.name" | "as.symbol" | "bquote" | "call" | "expression" | "parse"
+            | "quote" | "str2expression" | "str2lang" | "substitute" => {
+                code.push(element);
+            }
+            _ => {}
+        }
+    }
+    code
 }
