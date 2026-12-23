@@ -109,3 +109,25 @@ fn removing_a_computed_name_from_another_environment_builds() {
     assert_success(&fixture.build(), "build removal from a private environment");
     fixture.assert_behavior("stopifnot(identical(linkroot::use('kept'), 0L))");
 }
+
+#[test]
+fn changing_a_callers_variables_blocks() {
+    for change in [
+        "drop <- function() rm('fn', envir = parent.frame())",
+        "drop <- function(frame = parent.frame()) rm('fn', envir = frame)",
+        "drop <- function() assign('fn', 'hidden', envir = parent.frame())",
+        "drop <- function() { frame <- parent.frame(); frame$fn <- 'hidden' }",
+    ] {
+        let fixture = fixture(&format!(
+            "fn <- function(x) 'namespace'\nhidden <- function(x) 'hidden'\n{change}\nrun <- function() {{ fn <- function(x) 'local'; drop(); lapply(1, fn)[[1]] }}\n"
+        ));
+        let result = fixture.build();
+        assert!(!result.status.success(), "{change} was accepted");
+        assert!(!fixture.output().exists());
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert!(
+            stderr.contains("changes its caller's variables"),
+            "{stderr}"
+        );
+    }
+}

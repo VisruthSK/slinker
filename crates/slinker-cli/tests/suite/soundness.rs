@@ -736,7 +736,7 @@ fn intervening_calls_do_not_prove_guard_bindings_unchanged() {
         &dep,
         "sounddep",
         "",
-        "change <- function() assign('value',NULL,envir=parent.frame())\nfallback <- function() 42L\nrun <- function(value) { if(is.null(value)) fallback <- function() 1L; change(); if(is.null(value)) fallback() else 0L }",
+        "fallback <- function() 42L\nrun <- function(value) { change <- function() value <<- NULL; if(is.null(value)) fallback <- function() 1L; change(); if(is.null(value)) fallback() else 0L }",
     );
     install_package(&r, &dep, &original);
     let root = temp.path().join("root");
