@@ -486,15 +486,6 @@ impl<P: PackageProvider> AnalyzerState<P> {
         self.refresh_s3_generic(&key)
     }
 
-    pub(super) fn record_invocation(
-        &self,
-        parsed: &ParsedRFile,
-        callable: CallableId,
-        call: &CallSite,
-    ) -> Result<()> {
-        self.record_use(callable, Some(Invocation::from_call(parsed, call)))
-    }
-
     pub(super) fn record_escape(&self, callable: CallableId) -> Result<()> {
         self.record_use(callable, None)
     }
@@ -898,7 +889,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
         }
     }
 
-    fn defining_namespace(
+    pub(super) fn defining_namespace(
         &self,
         mut package: PackageId,
         mut binding: BindingName,
@@ -949,7 +940,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
     }
 }
 
-enum DispatchOwner {
+pub(super) enum DispatchOwner {
     Base(BindingName),
     Package {
         package: PackageId,

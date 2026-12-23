@@ -21,6 +21,37 @@ struct PackageImageContext {
     labels: HashMap<libr::SEXP, EnvironmentLabel>,
 }
 
+pub(super) struct DelayedBinding {
+    pub(super) function: harp::object::RObject,
+}
+
+impl DelayedBinding {
+    fn of(image: &harp::object::RObject, name: &str) -> InspectionResult<Option<Self>> {
+        let stored = harp::RFunction::new("", ".slinker_stored_promise")
+            .add(image.elt("code_database")?)
+            .add(name)
+            .call()?;
+        if harp::utils::r_typeof(stored.sexp) == libr::NILSXP {
+            return Ok(None);
+        }
+        let promise = harp::object::list_get(stored.sexp, 0);
+        let environment = harp::object::r_node_tag(promise);
+        let is_forced = harp::utils::r_typeof(environment) != libr::ENVSXP;
+        if is_forced {
+            return Ok(None);
+        }
+        let expression = harp::utils::r_bytecode_expr(harp::object::r_node_cdr(promise));
+        let quoted = harp::call::RCall::new(harp::parse_eval_base("quote")?)
+            .add(harp::RObject::view(expression))
+            .build();
+        let function = harp::RFunction::new("", ".slinker_delayed_function")
+            .add(quoted)
+            .add(harp::RObject::view(environment))
+            .call()?;
+        Ok(Some(Self { function }))
+    }
+}
+
 pub(super) struct WorkerRuntime {
     _arguments: Vec<CString>,
     contexts: HashMap<String, PackageImageContext>,
@@ -158,6 +189,13 @@ impl WorkerRuntime {
             libraries,
             base_bindings: harp::environment::Environment::view(harp::environment::R_ENVS.base)
                 .names()
+                .into_iter()
+                .map(BindingName::from)
+                .collect(),
+            base_values: harp::RFunction::new("", ".slinker_base_values")
+                .call()
+                .and_then(Vec::<String>::try_from)
+                .map_err(|error| format!("failed to inspect base R: {error}"))?
                 .into_iter()
                 .map(BindingName::from)
                 .collect(),
@@ -311,6 +349,12 @@ impl WorkerRuntime {
                 let context = self
                     .context(package)
                     .coded(WorkerErrorCode::PackageMetadata)?;
+                if DelayedBinding::of(&context.image, name)
+                    .coded(WorkerErrorCode::BindingForce)?
+                    .is_some()
+                {
+                    return Ok(slinker_core::package::DispatchObservation::UnknownDispatch);
+                }
                 field(&context.image, "image_env").coded(WorkerErrorCode::PackageMetadata)?
             }
             None => harp::object::RObject::view(R_ENVS.base),
@@ -340,6 +384,7 @@ impl WorkerRuntime {
         let environment = Environment::new(image_environment);
         let binding = harp::environment_iter::Binding::new(&environment, name.into())
             .map_err(|error| format!("failed to inspect binding {name}: {error}"))?;
+        let delayed = DelayedBinding::of(&context.image, name)?;
         let origin = if context.sysdata.contains(name) {
             BindingOrigin::Sysdata
         } else {
@@ -376,7 +421,10 @@ impl WorkerRuntime {
             &mut identify,
             &context.delivered,
         );
-        let binding = scanner.top_binding(name, origin, binding.value)?;
+        let binding = match &delayed {
+            Some(delayed) => scanner.delayed_binding(name, delayed)?,
+            None => scanner.top_binding(name, origin, binding.value)?,
+        };
         let outcome = scanner.finish();
         context
             .delivered

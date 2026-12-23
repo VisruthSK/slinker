@@ -8,8 +8,8 @@ The first release can support a narrow subset of R. It has no CRAN coverage quot
 
 ### Next up
 
-1. [Audit inference](briefs/inference-audit.md). Find where slinker loses facts
-   Oak already supplies and which proofs need new work.
+1. Clear the blockers in the [inference findings](briefs/inference-findings.md) that stop
+   major packages, starting with cli.
 2. [Challenge successful builds](briefs/adversarial-review.md). Reproduce silent
    changes in behavior. Fix them or block the affected programs before expanding coverage.
 3. [Build verification](briefs/differential-testing.md) in the library and expose it
@@ -30,11 +30,14 @@ The first release can support a narrow subset of R. It has no CRAN coverage quot
 
 ## After 0.1.0
 
+- [Faster development loop](briefs/development-loop.md). Link fewer test programs.
 - [Link cli](briefs/cli.md). Three causes in its load hook have to be fixed together.
 - [Object systems and dispatch](briefs/object-systems.md) covers S4, declarations
   for generics and third-party code, R6 and S7. [Voucher](briefs/voucher.md) is a test case.
 - [Broader R support](briefs/coverage.md) includes dynamic calls, lifecycle, resources
   and packages that start child R processes.
+- [Keep the original text of rewritten calls](briefs/rewritten-calls.md) in errors and
+  function bodies.
 - [Link scripts](briefs/scripts.md). Turn one R script into a slinked script and a package
   holding its dependencies.
 - [Scale the CRAN farm](briefs/cran-slink-coverage-farm.md#scheduling-and-reuse),

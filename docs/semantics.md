@@ -56,6 +56,10 @@ R processes the generated `NAMESPACE` before the generated `.onLoad`, so it may 
 
 Dispatch from a namespace's own code also finds an unregistered `generic.class` function defined in that namespace, for any generic: R looks in the calling environment before the registry. A retained call from a Root or Linked namespace to a function whose installed definition dispatches on S3 retains that namespace's `generic.*` bindings, whatever the generic's home (base, an External package, or another Linked package). The target R, not a name pattern, decides what dispatches: a closure dispatches on the literal generics of its `UseMethod` calls and on its own name when it is an internal generic; a primitive dispatches on its own name and on its S3 group (`Ops`, `Math`, `Summary`, `Complex`, `matrixOps`), and `as.numeric` and `seq.int` also on `as.double` and `seq`. An External callee that is a re-export is followed to the namespace that defines it. A method-shaped binding no retained call can dispatch to stays a stub. Call sites are function calls, binary and unary operators, `[`, `[[`, `$`, `@`, and replacement forms, where `names(x)[2] <- v` dispatches `[<-` and `names<-` (and the inner `[`). A lexical method no retained site can reach stays a stub that fails loudly.
 
+## Delayed bindings
+
+A top-level `delayedAssign()` that has not run by the end of installation stays delayed: its expression is analyzed as code and runs once, in its own namespace, when the binding is first used. Importing the binding does not run it. It blocks if the expression runs outside its namespace, or defines names in or reads the frame that evaluates it. A binding already forced during installation is an ordinary value.
+
 ## Datasets
 
 Demanded datasets must contain passive data: ordinary vectors, lists, pairlists, matrices, and data frames. Analysis inspects nested members and attributes before construction. Functions, environments, expressions, language objects, promises, external pointers, weak references, unsupported ALTREP classes, and other unsupported objects block before publication, including when hidden in an otherwise ordinary vector's attributes.
@@ -101,11 +105,11 @@ For a source Root, use `"origin": "root_source"` with `"source_fingerprint"` and
 
 ## Unproven behavior
 
-Computed `do.call` and `match.fun` targets require a proven local closure or a declared callable/string domain. Passing a string through local assignments, helper calls, recursion, or string operations does not establish its target. Computed namespace names also require explicit declarations; analysis does not execute helpers to infer them. Runtime `environment<-`, `list2env`, and `reg.finalizer` operations block because this static profile does not establish their construction or callback effects.
+A function passed to `do.call`, `match.fun`, `lapply`, `sapply`, `vapply`, `mapply`, `Map`, `Filter`, `Reduce`, `Find`, `Position`, `Negate`, `apply`, `eapply`, `tapply`, `outer` or `sweep` must be known on every path: a function literal, a name or `pkg::name` that resolves to a function, a string constant, or a declared callable/string domain. A name may reach the call through assignments, `if`/`else` and `{ }`. A parameter counts as known when it is never reassigned and every caller of a function slinker can fully see passes a function, directly or through its own parameter. `eval`, `get`, `match.fun`, `do.call` and similar functions block when used as values, because their later calls cannot be seen. `as.function`, `body<-` and `formals<-` block. The argument list of `do.call` is not checked for code yet. Passing a string through local assignments, helper calls, recursion, or string operations does not establish its target. Computed namespace names also require explicit declarations; analysis does not execute helpers to infer them. Runtime `environment<-`, `list2env`, and `reg.finalizer` operations block because this static profile does not establish their construction or callback effects.
 
 Closure attributes are retained through serialized payloads. A namespace-enclosed closure with attributes is never regenerated from its body alone. The Root's `.onLoad` still requires relocatable source; an attributed hook blocks. Root names defined, imported, or declared by lifecycle code as `.slinker_runtime` or `.slinker_original_on_load` block before publication because those names belong to generated support.
 
-Target R checks deparsed defaults against the installed function's actual formals. A function whose defaults cannot be represented faithfully blocks, including attributed default values. This check does not establish equivalence of the entire function body; replacing the remaining source restoration path is separate work.
+Target R checks deparsed defaults against the installed function's actual formals. A function whose defaults cannot be represented faithfully blocks, including attributed default values. A function whose deparsed body differs from the installed one, such as a body with an attributed value embedded in it, is carried as a serialized object. It blocks if it also needs a rewrite.
 
 Root and Linked namespace objects hidden in retained payloads block without an established consumer. A retained closure's foreign namespace enclosure instead creates an activation obligation, and its lexical references retain the bindings they require. External namespace references remain installed requirements.
 
@@ -113,7 +117,11 @@ Repeated predicates do not establish binding or assignment. S3 dispatch can chan
 
 Analysis indexes the original source without erasing `quote` or `bquote`. Base `eval` blocks because its executable code and environment are not established by the target frontend. The supported `evalq` form uses its calling frame; an explicit unproved environment blocks. A locally defined function named `eval` remains an ordinary lexical call. Shadowed control forms block, and dispatchable `&` does not establish a short-circuit guard.
 
-Linked lifecycle code that reaches known shared process observations or effects, such as global options, environment variables, working directories, clocks, output, or subprocesses, blocks. Replaying those hooks cannot preserve the effects of an already-loaded real dependency. Namespace-local initialization remains executable.
+Code the package quotes with `quote()`, `bquote()` or `substitute()`, or names with a constant in `call("name")`, `as.name("name")` or `as.symbol("name")`, keeps the package's functions it names. Names computed at runtime do not, and reaching a dropped function raises an error saying slinker removed it. Quoted `pkg::name` blocks when `pkg` is Linked, because evaluating it would need the original package.
+
+A generated package works in any R session, with each Linked dependency absent, installed or already loaded. Only linking itself expects a clean session.
+
+A Linked `.onLoad` runs when the generated package loads. It may read options and environment variables, and it sees their values at that moment. If the original dependency was already loaded and a setting changed since, the Linked copy uses the new value, as a fresh load would. A hook blocks if it changes environment variables, sets an option not declared with `--private-option`, prints, warns, starts a process, or reads the working directory, locale or clock. Functions the hook only stores, through `makeActiveBinding()` in its own namespace or `addTaskCallback()`, are not counted unless the hook also reads that binding. Namespace-local initialization remains executable.
 
 Linked resource selectors must stay relative to their owning package. Absolute paths, parent-directory components, and NUL bytes fail analysis with `UnsupportedResourcePath`. The checked `ResourcePath` type also validates serialized selectors before the provider or IR can use them.
 
@@ -125,7 +133,7 @@ Anything slinker cannot prove blocks the build; there is no mode that accepts a 
 - a free name bound nowhere, when retained code can bind names at run time (`assign`, `delayedAssign`, or `makeActiveBinding` of that or a computed name, `list2env`, `environment<-`, `<<-` from an unknown enclosure, or a `useDynLib(.registration = TRUE)` component whose routines the worker could not read). Otherwise the name continues through the same global environment and search path as in the original and is accepted;
 - a dynamic namespace or package name passed to a namespace or package query (`asNamespace`, `requireNamespace`, `getExportedValue`, `isNamespaceLoaded`, `packageDescription`, ...);
 - reachable `requireNamespace()` of an unselected `Suggests` package, and code guarded by whether one is installed or loaded, whose answer would otherwise be frozen or pruned by the build;
-- `get`/`get0`/`exists`/`match.fun`/`do.call` with a computed name or environment;
+- `get`/`get0`/`exists` with a computed name or environment, `mget` without literal names, or a function argument that is not known on every path;
 - `system.file(package = x)` with a computed `x` while a package is Linked, unless `x` is a formal of a root-internal function that defaults to a string constant, is never rebound, and no call, base `lapply`/`sapply`/`vapply`/`Map`/`Filter`/`Reduce` application, or other retention of that function can supply it;
 - `NextMethod()` outside a known method set.
 

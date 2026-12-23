@@ -5,6 +5,7 @@ use super::need::WorkKey;
 use super::relocation::PendingRelocation;
 use super::state::AnalyzerState;
 use crate::analysis::Need;
+use crate::analysis::NodeId;
 use crate::analysis::{Diagnostic, NodeKind, RejectCode};
 use crate::ir::CodeIr;
 use crate::ir::GenericId;
@@ -22,10 +23,10 @@ use crate::ir::{
 use crate::metadata::{
     Relation, RelationField, intersect_requirements, relations, required_runtime_relations,
 };
-use crate::package::PackageIdentity;
 use crate::package::PackageImage;
 use crate::package::PackageSources;
 use crate::package::reachable_environment_labels;
+use crate::package::{CodeForm, PackageIdentity};
 use crate::package::{
     EnvironmentLabel, ImportSpec, PackageAvailability, PackageId, PackageName, PackageProvider,
 };
@@ -64,6 +65,8 @@ impl<P: PackageProvider> AnalyzerState<P> {
     }
 
     pub(super) fn finalize(self) -> Result<LinkIr> {
+        self.finalize_function_arguments()?;
+        self.finalize_private_options();
         self.finalize_syntax_observations();
         let mut eager = HashSet::new();
         let mut pending = vec![self.root];
@@ -92,35 +95,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     "effectful runtime namespace activation has no established original import load boundary", None);
             }
         }
-        let lifecycle_nodes = {
-            let graph = self.graph.lock();
-            let dependencies = self.dependencies.lock();
-            let mut stack = graph
-                .nodes
-                .iter()
-                .filter(|node| {
-                    matches!(node.kind, NodeKind::Lifecycle { .. })
-                        && self.known_package(&node.package).is_some_and(|package| {
-                            self.packages.role(package) == LinkedPackageRole::Linked
-                        })
-                })
-                .map(|node| node.id)
-                .collect::<Vec<_>>();
-            let mut seen = HashSet::new();
-            while let Some(node) = stack.pop() {
-                if seen.insert(node) {
-                    stack.extend(dependencies.get(&node).into_iter().flatten().copied());
-                }
-            }
-            seen
-        };
-        let process_observations = std::mem::take(&mut self.reflection.lock().process_observations);
-        for observation in process_observations {
-            if lifecycle_nodes.contains(&observation.node) {
-                self.diagnostic(observation.node, observation.package, Some(&observation.binding), RejectCode::UnsupportedRootTransformation,
-                    format!("Linked lifecycle observes shared process state through `{}`; replay cannot preserve an already-loaded dependency's effects", observation.operation), Some(observation.span));
-            }
-        }
+        self.finalize_process_observations();
         let root = self.root;
         let retained = self
             .encountered
@@ -395,13 +370,15 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     .map_or(MaterializedSlot::Unbound, |binding| {
                         let key = (package, SourceKey::Binding(name.clone()));
                         let parses = self.parses.lock();
-                        match (&binding.object.closure, parses.shape(&key)) {
-                            (Some(closure), Some(shape))
-                                if closure.environment == namespace_label
-                                    && !binding.object.has_attributes =>
+                        match (binding.object.definition(), parses.shape(&key)) {
+                            (Some(definition), Some(shape))
+                                if definition.source.environment == namespace_label
+                                    && !binding.object.has_attributes
+                                    && !binding.object.source_alters_body =>
                             {
                                 MaterializedSlot::Source(CodeIr::new(
-                                    Arc::clone(&closure.source),
+                                    definition.form,
+                                    Arc::clone(&definition.source.source),
                                     shape.clone(),
                                     parses.assigned_value_start(&key),
                                 ))
@@ -685,6 +662,11 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     }
                 }
                 PendingRelocation::AbsentResource { .. } => RelocationTarget::AbsentResource,
+                PendingRelocation::DroppedOption { .. } => RelocationTarget::DroppedOption,
+                PendingRelocation::RenamedOption { .. } => RelocationTarget::RenamedOption,
+                PendingRelocation::OptionLookup { names, .. } => RelocationTarget::OptionLookup {
+                    names: names.clone(),
+                },
                 PendingRelocation::RequireNamespace { loaded, .. } => {
                     RelocationTarget::RequireNamespace {
                         result: loaded.is_some(),
@@ -784,7 +766,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
             )
         };
         let bundle = builder.payload_bundle(namespace_ids[origin.package.as_str()].namespace)?;
-        let (home, binding, closure) = match &origin.key {
+        let (home, binding, object) = match &origin.key {
             SourceKey::Binding(name) => {
                 let binding = *namespace_ids[origin.package.as_str()]
                     .bindings
@@ -795,7 +777,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 (
                     ClosureHome::Namespace,
                     BindingName::from(name.as_str()),
-                    image.binding(name)?.object.closure.as_ref()?,
+                    &image.binding(name)?.object,
                 )
             }
             SourceKey::Private {
@@ -812,20 +794,25 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 (
                     ClosureHome::Reached { root, steps },
                     BindingName::from(binding.as_str()),
-                    image
-                        .private_binding(environment, binding)?
-                        .object
-                        .closure
-                        .as_ref()?,
+                    &image.private_binding(environment, binding)?.object,
                 )
             }
             SourceKey::Closure { .. } => return None,
         };
+        if object.source_alters_body {
+            return None;
+        }
+        let closure = object.closure.as_ref()?;
         Some(builder.add_payload_closure(
             bundle,
             home,
             binding,
-            CodeIr::new(Arc::clone(&closure.source), shape, value_start),
+            CodeIr::new(
+                CodeForm::Function,
+                Arc::clone(&closure.source),
+                shape,
+                value_start,
+            ),
         ))
     }
 
@@ -1060,6 +1047,99 @@ impl<P: PackageProvider> AnalyzerState<P> {
         Ok(order)
     }
 
+    fn finalize_process_observations(&self) {
+        let observations = std::mem::take(&mut self.reflection.lock().process_observations);
+        let at_load = {
+            let graph = self.graph.lock();
+            let dependencies = self.dependencies.lock();
+            let hooks = graph
+                .nodes
+                .iter()
+                .filter(|node| {
+                    matches!(node.kind, NodeKind::Lifecycle { .. })
+                        && self.known_package(&node.package).is_some_and(|package| {
+                            self.packages.role(package) == LinkedPackageRole::Linked
+                        })
+                })
+                .map(|node| node.id)
+                .collect::<Vec<_>>();
+            let binding_of = |id: NodeId| {
+                let node = &graph.nodes[id.0];
+                let NodeKind::Binding { name } = &node.kind else {
+                    return None;
+                };
+                Some((self.known_package(&node.package)?, name.clone()))
+            };
+            let reach = dependencies.load_reach(&hooks, binding_of);
+            let label = |id: NodeId| {
+                let node = &graph.nodes[id.0];
+                (node.package.clone(), node.kind.load_label())
+            };
+            #[cfg(feature = "profile")]
+            if let Some(path) = std::env::var_os("SLINKER_LOAD_GRAPH") {
+                let document = dependencies.load_graph(
+                    &hooks,
+                    |id| {
+                        let (package, name) = label(id);
+                        format!("{package}::{name}")
+                    },
+                    binding_of,
+                    observations.iter().map(|observation| {
+                        (
+                            observation.node,
+                            observation.operation.clone(),
+                            observation.span.clone(),
+                        )
+                    }),
+                );
+                std::fs::write(path, document.to_string()).expect("write the load graph");
+            }
+            let at_load = observations
+                .into_iter()
+                .filter(|observation| {
+                    dependencies.runs_at_load(&reach, observation.node, &observation.span)
+                })
+                .collect::<Vec<_>>();
+            let reached_from = if at_load.is_empty() {
+                HashMap::new()
+            } else {
+                dependencies.load_chains(&hooks, &reach, label)
+            };
+            at_load
+                .into_iter()
+                .map(|observation| {
+                    let mut chain = vec![label(observation.node).1];
+                    let mut node = observation.node;
+                    while let Some(from) = reached_from.get(&node) {
+                        chain.push(label(*from).1);
+                        node = *from;
+                    }
+                    chain.reverse();
+                    chain.dedup();
+                    (observation, chain.join(" > "))
+                })
+                .collect::<Vec<_>>()
+        };
+        for (observation, chain) in at_load {
+            self.diagnostic(
+                observation.node,
+                observation.package,
+                Some(&observation.binding),
+                RejectCode::UnsupportedRootTransformation,
+                format!(
+                    "Linked load hook runs `{}`, whose effect on the R session slinker does not reproduce, through {chain}{}",
+                    observation.operation,
+                    if &*observation.operation == "options" {
+                        "; `--private-option PKG::OPTION` accepts a statement that sets one option"
+                    } else {
+                        ""
+                    }
+                ),
+                Some(observation.span),
+            );
+        }
+    }
+
     fn activation_time_dependencies(
         &self,
         namespace_ids: &HashMap<PackageName, FinalizedNamespace>,
@@ -1082,8 +1162,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 if !seen.insert(node) {
                     continue;
                 }
-                let successors = dependencies_of.get(&node).cloned().unwrap_or_default();
-                for next in successors {
+                for next in dependencies_of.successors(node) {
                     let target = &graph.nodes[next.0];
                     if target.package == start.package {
                         stack.push(next);

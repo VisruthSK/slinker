@@ -1,13 +1,15 @@
 use super::arguments::{MatchScope, declared_callables, match_arguments, matched_arg_index};
-use super::resolution::ReferenceUse;
+use super::resolution::{ReferenceUse, Resolution};
 use super::s3::{CallableId, callable_target};
 use super::state::{AnalyzerState, ParsedSite};
 use crate::Result;
-use crate::analysis::NodeId;
+use crate::analysis::{Need, NodeId, RejectCode};
 use crate::package::PackageProvider;
-use crate::package::{Atom, PackageId};
-use crate::syntax::{CallSite, ParsedExpression, ParsedRFile, Span, StaticArg};
-use std::collections::HashMap;
+use crate::package::{Atom, BindingName, PackageId};
+use crate::syntax::{
+    CallArgument, CallSite, FunctionOrigin, ParsedExpression, ParsedRFile, Span, StaticArg,
+};
+use std::collections::{HashMap, HashSet};
 
 pub(super) type ClassDomain = Option<Vec<Vec<String>>>;
 
@@ -15,7 +17,30 @@ pub(super) type ClassDomain = Option<Vec<Vec<String>>>;
 pub(super) struct InvocationArgument {
     pub(super) name: Option<Atom>,
     pub(super) classes: ClassDomain,
+    pub(super) function: PassedFunction,
     forwards_dots: bool,
+}
+
+#[derive(Clone, Debug)]
+pub(super) enum PassedFunction {
+    Named(Vec<(Resolution, BindingName)>),
+    Forwarded(FunctionFormal),
+    Unknown,
+}
+
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub(super) struct FunctionFormal {
+    pub(super) callable: CallableId,
+    pub(super) formals: Vec<String>,
+    pub(super) formal: String,
+}
+
+pub(super) struct FunctionObligation {
+    pub(super) node: NodeId,
+    pub(super) package: PackageId,
+    pub(super) formal: FunctionFormal,
+    pub(super) callee: Atom,
+    pub(super) span: Span,
 }
 
 #[derive(Clone, Debug)]
@@ -44,21 +69,20 @@ impl Invocation {
         Some(&self.arguments[matched.argument(target)?])
     }
 
-    pub(super) fn from_call(parsed: &ParsedRFile, call: &CallSite) -> Self {
-        Self::from_call_arguments(parsed, call, |_| true)
-    }
-
-    fn from_call_arguments(
+    pub(super) fn new(
         parsed: &ParsedRFile,
         call: &CallSite,
+        functions: Vec<PassedFunction>,
         keep: impl Fn(usize) -> bool,
     ) -> Self {
         let arguments = call
             .arguments
             .iter()
+            .zip(functions)
             .enumerate()
             .filter(|(index, _)| keep(*index))
-            .map(|(_, argument)| InvocationArgument {
+            .map(|(_, (argument, function))| InvocationArgument {
+                function,
                 name: argument.name.clone(),
                 classes: argument
                     .binding
@@ -78,6 +102,7 @@ impl Invocation {
         let elements = (0..positional_elements).map(|_| InvocationArgument {
             name: None,
             classes: None,
+            function: PassedFunction::Unknown,
             forwards_dots: false,
         });
         Self {
@@ -109,6 +134,7 @@ impl Invocation {
 pub(super) struct InvocationModel {
     uses: HashMap<CallableId, CallerCoverage>,
     pinned: Vec<PinnedUse>,
+    functions: Vec<FunctionObligation>,
 }
 
 #[derive(Default)]
@@ -284,9 +310,9 @@ impl<P: PackageProvider> AnalyzerState<P> {
             {
                 return Ok(None);
             }
-            let forwarded = Invocation::from_call_arguments(parsed, call, |index| {
+            let forwarded = self.invocation_of(site, parsed, expression, call, |index| {
                 family.forwards_extras && !own.contains(&index) && !named(index, family.control)
-            });
+            })?;
             return Ok(Some(Invocation::through_apply(
                 forwarded,
                 family.positional_elements,
@@ -333,7 +359,133 @@ impl<P: PackageProvider> AnalyzerState<P> {
         if !resolves_to_base(self, call)? || !resolves_to_base(self, list)? {
             return Ok(None);
         }
-        Ok(Some(Invocation::from_call(parsed, list)))
+        self.invocation_of(site, parsed, expression, list, |_| true)
+            .map(Some)
+    }
+
+    pub(super) fn invocation_of(
+        &self,
+        site: ParsedSite<'_>,
+        parsed: &ParsedRFile,
+        expression: &ParsedExpression,
+        call: &CallSite,
+        keep: impl Fn(usize) -> bool,
+    ) -> Result<Invocation> {
+        let functions = call
+            .arguments
+            .iter()
+            .map(|argument| self.passed_function(site, expression, argument))
+            .collect::<Result<Vec<_>>>()?;
+        Ok(Invocation::new(parsed, call, functions, keep))
+    }
+
+    fn passed_function(
+        &self,
+        site: ParsedSite<'_>,
+        expression: &ParsedExpression,
+        argument: &CallArgument,
+    ) -> Result<PassedFunction> {
+        match &argument.value {
+            Some(StaticArg::Symbol(name)) => {
+                if !expression.fixed_names.contains(name) {
+                    return Ok(PassedFunction::Unknown);
+                }
+                if let Some(formal) = self.own_formal(site, expression, name) {
+                    return Ok(PassedFunction::Forwarded(formal));
+                }
+            }
+            None if argument.is_function_literal => {}
+            _ => return Ok(PassedFunction::Unknown),
+        }
+        let Some(functions) = &argument.functions else {
+            return Ok(PassedFunction::Unknown);
+        };
+        let mut named = Vec::new();
+        for function in functions.iter() {
+            if let FunctionOrigin::Named(callable) = function {
+                let assigned_later = callable.package.is_none()
+                    && argument
+                        .binding
+                        .as_ref()
+                        .is_some_and(|binding| binding.name.as_str() == callable.name.as_str());
+                if assigned_later {
+                    return Ok(PassedFunction::Unknown);
+                }
+                let resolution = self.declared_callable_resolution(
+                    site.package,
+                    site.image,
+                    site.lexical_environment,
+                    callable,
+                )?;
+                named.push((resolution, callable.name.clone()));
+            }
+        }
+        Ok(PassedFunction::Named(named))
+    }
+
+    pub(super) fn own_formal(
+        &self,
+        site: ParsedSite<'_>,
+        expression: &ParsedExpression,
+        name: &str,
+    ) -> Option<FunctionFormal> {
+        let callable = CallableId {
+            package: site.package,
+            binding: site.binding.into(),
+        };
+        let is_binding = self.need_node(&Need::Binding {
+            package: site.package,
+            binding: callable.binding.clone(),
+        }) == site.node;
+        (is_binding
+            && name != "..."
+            && expression.fixed_names.contains(name)
+            && expression
+                .parameters
+                .iter()
+                .any(|parameter| parameter.as_str() == name))
+        .then(|| FunctionFormal {
+            callable,
+            formals: expression
+                .parameters
+                .iter()
+                .map(|parameter| parameter.as_str().to_owned())
+                .collect(),
+            formal: name.to_owned(),
+        })
+    }
+
+    pub(super) fn finalize_function_arguments(&self) -> Result<()> {
+        let obligations = self.invocations.lock().take_function_obligations();
+        for obligation in obligations {
+            let passed = self.invocations.lock().functions_passed(&obligation.formal);
+            let known = match passed {
+                None => false,
+                Some(functions) => {
+                    let mut known = true;
+                    for (resolution, name) in functions {
+                        known &= self.resolves_to_function(&resolution, &name)?;
+                    }
+                    known
+                }
+            };
+            if !known {
+                self.diagnostic(
+                    obligation.node,
+                    obligation.package,
+                    Some(&obligation.formal.callable.binding),
+                    RejectCode::DynamicLookup,
+                    format!(
+                        "{}() calls argument `{}`, and not every caller of `{}` is known to pass a function",
+                        obligation.callee,
+                        obligation.formal.formal,
+                        obligation.formal.callable.binding
+                    ),
+                    Some(obligation.span),
+                );
+            }
+        }
+        Ok(())
     }
 }
 
@@ -350,6 +502,44 @@ pub(super) struct PinnedUse {
 impl InvocationModel {
     pub(super) fn pin_default(&mut self, pinned: PinnedUse) {
         self.pinned.push(pinned);
+    }
+
+    pub(super) fn require_function(&mut self, obligation: FunctionObligation) {
+        self.functions.push(obligation);
+    }
+
+    pub(super) fn take_function_obligations(&mut self) -> Vec<FunctionObligation> {
+        std::mem::take(&mut self.functions)
+    }
+
+    pub(super) fn functions_passed(
+        &self,
+        formal: &FunctionFormal,
+    ) -> Option<Vec<(Resolution, BindingName)>> {
+        let mut functions = Vec::new();
+        let mut seen = HashSet::from([formal.clone()]);
+        let mut pending = vec![formal.clone()];
+        while let Some(formal) = pending.pop() {
+            let coverage = self.coverage(&formal.callable);
+            if coverage.open() || coverage.pending() {
+                return None;
+            }
+            for invocation in coverage.invocations() {
+                match &invocation
+                    .argument_for(&formal.formals, &formal.formal)?
+                    .function
+                {
+                    PassedFunction::Named(named) => functions.extend(named.iter().cloned()),
+                    PassedFunction::Forwarded(outer) => {
+                        if seen.insert(outer.clone()) {
+                            pending.push(outer.clone());
+                        }
+                    }
+                    PassedFunction::Unknown => return None,
+                }
+            }
+        }
+        Some(functions)
     }
 
     pub(super) fn violated_pins(&mut self) -> Vec<PinnedUse> {

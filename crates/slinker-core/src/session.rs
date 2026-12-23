@@ -39,6 +39,7 @@ pub struct SessionOptions {
     pub libraries: Vec<PathBuf>,
     pub external: Vec<PackageName>,
     pub linked: Vec<PackageName>,
+    pub private_options: Vec<crate::analysis::PrivateOption>,
     pub threads: NonZeroUsize,
     pub cache: CacheLocation,
     pub worker_executable: crate::WorkerExecutable,
@@ -161,7 +162,8 @@ impl Session {
         )?;
         let mut linker = Linker::new(store, universe.threads.get())
             .with_external_packages(universe.external.iter().cloned())
-            .with_linked_packages(universe.linked.iter().cloned());
+            .with_linked_packages(universe.linked.iter().cloned())
+            .with_private_options(universe.private_options.iter().cloned());
         if !provenance {
             linker = linker.without_provenance();
         }

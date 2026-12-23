@@ -22,6 +22,10 @@ impl Span {
         TextRange::new(self.start, self.end)
     }
 
+    pub fn contains(&self, other: &Self) -> bool {
+        self.source == other.source && self.start <= other.start && other.end <= self.end
+    }
+
     pub fn overlaps(&self, other: &Self) -> bool {
         self.source == other.source && self.range().overlaps(other.range())
     }

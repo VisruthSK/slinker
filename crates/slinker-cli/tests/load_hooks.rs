@@ -1,0 +1,72 @@
+mod common;
+
+use common::{LinkedFixture, assert_success};
+
+fn fixture(hook: &str) -> LinkedFixture {
+    LinkedFixture::new(
+        (
+            "export(run)\n",
+            &format!(
+                "state <- new.env()\nanchor <- function() NULL\nannounce <- function() {{ cat('announced\\n'); 'announced' }}\n.onLoad <- function(libname, pkgname) {{ {hook} }}\nrun <- function() c(state$option, state$variable, status)\n"
+            ),
+        ),
+        (
+            "importFrom(linkdep, run)\nexport(use)\n",
+            "use <- function() run()\n",
+        ),
+    )
+}
+
+fn assert_blocks(hook: &str, operation: &str) {
+    let fixture = fixture(hook);
+    let result = fixture.build();
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(!result.status.success(), "{hook} was accepted");
+    assert!(!fixture.output().exists());
+    assert!(
+        stderr.contains(&format!("Linked load hook runs `{operation}`")),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn a_load_hook_may_read_settings_and_store_functions() {
+    let fixture = fixture(
+        r#"
+        state$option <- getOption('slinker.hook', 'no option')
+        state$variable <- Sys.getenv('SLINKER_HOOK', 'no variable')
+        makeActiveBinding('status', function() announce(), environment(anchor))
+        "#,
+    );
+    assert_success(&fixture.build(), "build");
+    fixture.assert_behavior(
+        "options(slinker.hook='chosen'); Sys.setenv(SLINKER_HOOK='set'); stopifnot(identical(linkroot::use(), c('chosen', 'set', 'announced')))",
+    );
+}
+
+#[test]
+fn a_load_hook_may_not_change_the_session() {
+    assert_blocks("announce()", "cat");
+}
+
+#[test]
+fn a_load_hook_that_reads_its_active_binding_runs_it() {
+    assert_blocks(
+        r#"
+        makeActiveBinding('status', function() announce(), environment(anchor))
+        state$option <- status
+        "#,
+        "cat",
+    );
+}
+
+#[test]
+fn a_function_run_both_now_and_later_still_blocks() {
+    assert_blocks(
+        r#"
+        makeActiveBinding('status', function() announce(), environment(anchor))
+        announce()
+        "#,
+        "cat",
+    );
+}

@@ -1365,7 +1365,7 @@ fn linked_native_library_whose_init_fails_in_the_worker_blocks() {
     write_package(
         &linked_source,
         "ccuse",
-        "Imports: ccprov\n",
+        "",
         "import(ccprov)\nuseDynLib(ccuse, .registration = TRUE, .fixes = \"C_\")\nexport(tick)\n",
         "tick <- function() .Call(C_ccuse_tick)\n",
     );

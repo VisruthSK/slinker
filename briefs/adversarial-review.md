@@ -16,7 +16,7 @@ apart from disposable reproducers and the findings report.
    generated result. Capture values, attributes, errors, warnings and observable
    effects relevant to the claim.
 2. Build once. If blocked, record the actual diagnostic. A conservative rejection
-   belongs in the [inference audit](inference-audit.md). An unexpected late failure
+   belongs in the [inference findings](inference-findings.md). An unexpected late failure
    or partial publication is a separate construction finding.
 3. Install the same generated artifact in clean libraries with the Linked dependency
    absent, installed and already loaded. Verify each state inside the observing R
@@ -25,24 +25,10 @@ apart from disposable reproducers and the findings report.
    Trace the first invalid assumption through inspection, analysis, finalization,
    preflight and execution. Separate an observed divergence from a suspected cause.
 
-## Installed function fidelity
+## Known difference
 
-Start in [worker inspection](../crates/slinker-r-worker/src/scan.rs). The worker
-reports a defaults mismatch and handles a body mismatch differently. Preflight
-checks edits against the source it receives. It cannot recover information lost
-before rewriting.
-
-Embed an integer with a `unit = "day"` attribute as the argument to `identity`
-in a function body. The deparse helper emits bare `1L`. Check that the installed
-original retains the attribute before claiming a generated-package divergence.
-Compare ordinary definitions, payload closures and an unrelated Linked rewrite.
-Check untouched subexpressions, function attributes, defaults, enclosure and aliases.
-
-If the results differ, trace the first loss. Before changing how slinker restores
-functions, bring the author evidence about readable source versus object restoration,
-Root exports, S3 registration order and recursive `.onLoad`. Check that a repair
-preserves accepted behavior or blocks before publication. Report any newly blocked
-packages.
+Rewritten calls are visible in errors and function bodies. See
+[calls that keep their original text](rewritten-calls.md).
 
 ## Other probes
 

@@ -240,7 +240,7 @@ fn environment_target(
     let [producer] = origins.expressions.as_slice() else {
         return None;
     };
-    if !origins.is_complete {
+    if !origins.is_complete || !origins.free_names.is_empty() {
         return None;
     }
     static_environment(context, calls.spanning(node_range(producer))?)

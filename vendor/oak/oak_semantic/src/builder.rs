@@ -63,6 +63,7 @@ use crate::semantic_index::DefinitionId;
 use crate::semantic_index::EnclosingSnapshotId;
 use crate::semantic_index::EnclosingSnapshotKey;
 use crate::semantic_index::NamespaceAccess;
+use crate::semantic_index::QuotedName;
 use crate::semantic_index::Scope;
 use crate::semantic_index::ScopeId;
 use crate::semantic_index::ScopeKind;
@@ -211,6 +212,7 @@ struct WalkState {
     super_targets: FxHashMap<TextRange, SuperTarget>,
     calls: Vec<Call>,
     data_masks: Vec<TextRange>,
+    quoted_names: Vec<QuotedName>,
     /// How many `evalq()`-like arguments enclose the current expression.
     captured_depth: usize,
 }
@@ -276,6 +278,7 @@ impl<R: ImportsResolver> SemanticIndexBuilder<R> {
                 super_targets: FxHashMap::default(),
                 calls: Vec::new(),
             data_masks: Vec::new(),
+            quoted_names: Vec::new(),
                 captured_depth: 0,
             },
         }
@@ -428,6 +431,7 @@ impl<R: ImportsResolver> SemanticIndexBuilder<R> {
         index.super_targets = self.walk.super_targets;
         index.calls = self.walk.calls;
         index.data_masks = self.walk.data_masks;
+        index.quoted_names = self.walk.quoted_names;
         index
     }
 }

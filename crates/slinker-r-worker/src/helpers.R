@@ -66,9 +66,15 @@ invisible(loadNamespace("tools", lib.loc = R.home("library")))
     )
   }
   load_database <- function(database) {
-    registry <- NULL
+    loaded <- NULL
     install <- function(db) {
-      registry <<- db$envenv
+      loaded <<- list(
+        environments = db$envenv,
+        keys = db$vals,
+        file = db$datafile,
+        compressed = db$compressed,
+        hook = db$envhook
+      )
       .Internal(makeLazy(
         db$vars,
         db$vals,
@@ -78,9 +84,10 @@ invisible(loadNamespace("tools", lib.loc = R.home("library")))
       ))
     }
     base:::lazyLoadDBexec(database, install)
-    registry
+    loaded
   }
-  lazy_environments <- list(code = load_database(code_db))
+  code_database <- load_database(code_db)
+  lazy_environments <- list(code = code_database$environments)
   assign(
     ".__NAMESPACE__.",
     get(".__NAMESPACE__.", envir = image_env),
@@ -93,7 +100,7 @@ invisible(loadNamespace("tools", lib.loc = R.home("library")))
     file.exists(paste0(sysdata_db, ".rdx")) &&
       file.exists(paste0(sysdata_db, ".rdb"))
   ) {
-    lazy_environments$sysdata <- load_database(sysdata_db)
+    lazy_environments$sysdata <- load_database(sysdata_db)$environments
     sysdata_names <- setdiff(ls(image_env, all.names = TRUE), before)
   } else {
     sysdata_names <- character()
@@ -120,6 +127,7 @@ invisible(loadNamespace("tools", lib.loc = R.home("library")))
     ns_info = readRDS(file.path(root, "Meta", "nsInfo.rds")),
     image_env = image_env,
     lazy_environments = lazy_environments,
+    code_database = code_database,
     binding_names = sort(setdiff(
       ls(image_env, all.names = TRUE),
       c(".__NAMESPACE__.", ".__S3MethodsTable__.", ".packageName")
@@ -130,7 +138,44 @@ invisible(loadNamespace("tools", lib.loc = R.home("library")))
   )
 }
 
+.slinker_native_libraries <- new.env(hash = TRUE, parent = emptyenv())
+
 .slinker_native_library <- function(root, name) {
+  key <- paste(root, name, sep = "\n")
+  if (is.null(.slinker_native_libraries[[key]])) {
+    .slinker_load_dependency_libraries(root)
+    .slinker_native_libraries[[key]] <- .slinker_read_native_library(root, name)
+  }
+  .slinker_native_libraries[[key]]
+}
+
+# A DLL whose static initializers call into a package that is not loaded yet
+# raises an R error inside LoadLibrary, which leaves the Windows loader lock held.
+.slinker_load_dependency_libraries <- function(root) {
+  if (isTRUE(.slinker_native_libraries[[root]])) {
+    return(invisible())
+  }
+  .slinker_native_libraries[[root]] <- TRUE
+  description <- read.dcf(
+    file.path(root, "DESCRIPTION"),
+    fields = c("Depends", "Imports")
+  )
+  fields <- description[!is.na(description)]
+  dependencies <- trimws(sub("\\(.*", "", unlist(strsplit(fields, ","))))
+  for (dependency in setdiff(dependencies, c("", "R"))) {
+    candidates <- file.path(.libPaths(), dependency)
+    installed <- candidates[file.exists(file.path(candidates, "Meta", "nsInfo.rds"))]
+    if (length(installed)) {
+      found <- installed[[1L]]
+      for (library in readRDS(file.path(found, "Meta", "nsInfo.rds"))$dynlibs) {
+        .slinker_native_library(found, library)
+      }
+      .slinker_load_dependency_libraries(found)
+    }
+  }
+}
+
+.slinker_read_native_library <- function(root, name) {
   library <- paste(
     c(
       "libs",
@@ -585,6 +630,50 @@ invisible(loadNamespace("tools", lib.loc = R.home("library")))
     ))))
   }
   list(known = FALSE, generics = character())
+}
+
+.slinker_base_values <- function() {
+  names <- ls(baseenv(), all.names = TRUE)
+  names[!vapply(
+    names, exists, logical(1L),
+    envir = baseenv(), mode = "function", inherits = FALSE
+  )]
+}
+
+.slinker_stored_promise <- function(database, name) {
+  key <- database$keys[[name]]
+  if (is.null(key)) {
+    return(NULL)
+  }
+  if (!database$compressed %in% 0:1) {
+    stop("unsupported compression in the installed code database", call. = FALSE)
+  }
+  connection <- file(database$file, "rb")
+  on.exit(close(connection), add = TRUE)
+  seek(connection, key[[1L]])
+  stored <- readBin(connection, "raw", key[[2L]])
+  if (database$compressed == 1L) {
+    stored <- memDecompress(stored[-(1:4)], "gzip")
+  }
+  integer_at <- function(offset) {
+    readBin(stored[offset + 1:4], "integer", endian = "big")
+  }
+  if (!identical(stored[1:2], charToRaw("X\n"))) {
+    stop("unsupported serialization in the installed code database", call. = FALSE)
+  }
+  header <- if (integer_at(2L) >= 3L) 18L + integer_at(14L) else 14L
+  promise_type <- 5L
+  if (bitwAnd(integer_at(header), 255L) != promise_type) {
+    return(NULL)
+  }
+  # R refuses to unserialize a promise. A pairlist node has the same layout and
+  # holds the environment as its tag and the expression as its tail.
+  stored[[header + 4L]] <- as.raw(2L)
+  list(unserialize(stored, refhook = database$hook))
+}
+
+.slinker_delayed_function <- function(expression, environment) {
+  as.function(list(expression), envir = environment)
 }
 
 .slinker_dispatch_generics <- function(environment, name) {

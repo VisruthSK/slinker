@@ -28,6 +28,7 @@ pub enum RejectCode {
     UnknownNativeLookup,
     UnresolvedBinding,
     UnsupportedObject,
+    DelayedBinding,
     UnsupportedResourcePath,
     UnsupportedLinkedLibname,
     UnsupportedRootTransformation,

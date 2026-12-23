@@ -1,0 +1,241 @@
+Subject: [PATCH] Record the names quoted code mentions
+
+---
+diff --git a/crates/oak_semantic/src/builder.rs b/crates/oak_semantic/src/builder.rs
+index e5b9211..fc012c5 100644
+--- a/crates/oak_semantic/src/builder.rs
++++ b/crates/oak_semantic/src/builder.rs
+@@ -63,6 +63,7 @@ use crate::semantic_index::DefinitionId;
+ use crate::semantic_index::EnclosingSnapshotId;
+ use crate::semantic_index::EnclosingSnapshotKey;
+ use crate::semantic_index::NamespaceAccess;
++use crate::semantic_index::QuotedName;
+ use crate::semantic_index::Scope;
+ use crate::semantic_index::ScopeId;
+ use crate::semantic_index::ScopeKind;
+@@ -211,6 +212,7 @@ struct WalkState {
+     super_targets: FxHashMap<TextRange, SuperTarget>,
+     calls: Vec<Call>,
+     data_masks: Vec<TextRange>,
++    quoted_names: Vec<QuotedName>,
+     /// How many `evalq()`-like arguments enclose the current expression.
+     captured_depth: usize,
+ }
+@@ -276,6 +278,7 @@ impl<R: ImportsResolver> SemanticIndexBuilder<R> {
+                 super_targets: FxHashMap::default(),
+                 calls: Vec::new(),
+             data_masks: Vec::new(),
++            quoted_names: Vec::new(),
+                 captured_depth: 0,
+             },
+         }
+@@ -428,6 +431,7 @@ impl<R: ImportsResolver> SemanticIndexBuilder<R> {
+         index.super_targets = self.walk.super_targets;
+         index.calls = self.walk.calls;
+         index.data_masks = self.walk.data_masks;
++        index.quoted_names = self.walk.quoted_names;
+         index
+     }
+ }
+diff --git a/crates/oak_semantic/src/builder/walk.rs b/crates/oak_semantic/src/builder/walk.rs
+index 4b2b74f..cd8bf25 100644
+--- a/crates/oak_semantic/src/builder/walk.rs
++++ b/crates/oak_semantic/src/builder/walk.rs
+@@ -7,7 +7,9 @@ use aether_syntax::AnyRParameterName;
+ use aether_syntax::RArgumentList;
+ use aether_syntax::RBinaryExpression;
+ use aether_syntax::RCall;
++use aether_syntax::RExtractExpression;
+ use aether_syntax::RFunctionDefinition;
++use aether_syntax::RIdentifier;
+ use aether_syntax::RNamespaceExpression;
+ use aether_syntax::RParameter;
+ use aether_syntax::RParameters;
+@@ -39,6 +41,7 @@ use crate::effects::AssignBinding;
+ use crate::effects::ResolvedArgumentEffect;
+ use crate::effects::ResolvedArgumentEffects;
+ use crate::effects::TargetAccess;
++use crate::names::is_protected_name;
+ use crate::names::AnyRSelectorExt;
+ use crate::names::RIdentifierExt;
+ use crate::resolver::ImportsResolver;
+@@ -53,6 +56,7 @@ use crate::semantic_index::EvalEnv;
+ use crate::semantic_index::EvalTiming;
+ use crate::semantic_index::NamespaceAccess;
+ use crate::semantic_index::NamespaceAccessKind;
++use crate::semantic_index::QuotedName;
+ use crate::semantic_index::ScopeId;
+ use crate::semantic_index::ScopeKind;
+ use crate::semantic_index::SemanticCall;
+@@ -804,6 +808,7 @@ impl<R: ImportsResolver> SemanticIndexBuilder<R> {
+                 },
+                 // Quoted argument: only the unquote holes are live.
+                 ResolvedArgumentEffect::Quote { holes } => {
++                    self.walk.quoted_names.extend(quoted_names(&value, holes));
+                     for hole in holes {
+                         self.walk_expression(hole);
+                     }
+@@ -1278,3 +1283,53 @@ fn bare_callee_name(call: &RCall) -> Option<String> {
+         _ => None,
+     }
+ }
++
++/// The names `quoted` reads when it is evaluated, outside its `holes`. Argument
++/// tags, formals and members after `$` or `@` are not reads.
++fn quoted_names(quoted: &AnyRExpression, holes: &[AnyRExpression]) -> Vec<QuotedName> {
++    let mut names = Vec::new();
++    let mut preorder = quoted.syntax().preorder();
++    while let Some(event) = preorder.next() {
++        let WalkEvent::Enter(node) = event else {
++            continue;
++        };
++        if holes.iter().any(|hole| hole.syntax() == &node) {
++            preorder.skip_subtree();
++            continue;
++        }
++        if let Some(access) = RNamespaceExpression::cast_ref(&node) {
++            preorder.skip_subtree();
++            names.extend(quoted_access(&access));
++            continue;
++        }
++        let Some(identifier) = RIdentifier::cast(node) else {
++            continue;
++        };
++        if is_protected_name(&identifier) || is_member(&identifier) {
++            continue;
++        }
++        names.push(QuotedName {
++            package: None,
++            name: identifier.name_text().to_string(),
++            range: identifier.syntax().text_trimmed_range(),
++        });
++    }
++    names
++}
++
++fn quoted_access(access: &RNamespaceExpression) -> Option<QuotedName> {
++    Some(QuotedName {
++        package: Some(access.left().ok()?.identifier_text()?),
++        name: access.right().ok()?.identifier_text()?,
++        range: access.syntax().text_trimmed_range(),
++    })
++}
++
++fn is_member(identifier: &RIdentifier) -> bool {
++    identifier
++        .syntax()
++        .parent()
++        .and_then(RExtractExpression::cast)
++        .and_then(|extract| extract.right().ok())
++        .is_some_and(|member| member.syntax() == identifier.syntax())
++}
+diff --git a/crates/oak_semantic/src/effects/contrib/base/substitute.rs b/crates/oak_semantic/src/effects/contrib/base/substitute.rs
+index d9e7a0a..7f81b69 100644
+--- a/crates/oak_semantic/src/effects/contrib/base/substitute.rs
++++ b/crates/oak_semantic/src/effects/contrib/base/substitute.rs
+@@ -1,8 +1,6 @@
+ use aether_syntax::AnyRExpression;
+-use aether_syntax::RArgumentNameClause;
+ use aether_syntax::RCall;
+ use aether_syntax::RIdentifier;
+-use aether_syntax::RParameter;
+ use biome_rowan::AstNode;
+ use biome_rowan::WalkEvent;
+ 
+@@ -13,6 +11,7 @@ use crate::effects::EffectHandler;
+ use crate::effects::Formals;
+ use crate::effects::ResolvedArgumentEffect;
+ use crate::effects::ResolvedArgumentEffects;
++use crate::names::is_protected_name;
+ use crate::names::RIdentifierExt;
+ 
+ /// Handler for `substitute()`. It quotes `expr` like `quote()`, but replaces
+@@ -86,13 +85,3 @@ fn substituted_symbols(expr: &AnyRExpression, ctx: &CallContext<'_>) -> Vec<AnyR
+     }
+     holes
+ }
+-
+-/// Whether `ident` is a tag naming an argument (`f(x = .)`) or a formal
+-/// parameter (`function(x) .`), the two positions R's `substitute` leaves
+-/// untouched. Each is the sole identifier child of its clause node, so the
+-/// parent kind identifies it.
+-fn is_protected_name(ident: &RIdentifier) -> bool {
+-    ident.syntax().parent().is_some_and(|parent| {
+-        RArgumentNameClause::can_cast(parent.kind()) || RParameter::can_cast(parent.kind())
+-    })
+-}
+diff --git a/crates/oak_semantic/src/names.rs b/crates/oak_semantic/src/names.rs
+index 58cdf55..8093d71 100644
+--- a/crates/oak_semantic/src/names.rs
++++ b/crates/oak_semantic/src/names.rs
+@@ -2,7 +2,9 @@
+ //! `oak_core`, which leave escapes in place.
+ 
+ use aether_syntax::AnyRSelector;
++use aether_syntax::RArgumentNameClause;
+ use aether_syntax::RIdentifier;
++use aether_syntax::RParameter;
+ use biome_rowan::AstNode;
+ 
+ use crate::literal::decode_name;
+@@ -55,3 +57,13 @@ impl AnyRSelectorExt for AnyRSelector {
+ fn quoted(text: &str) -> Option<&str> {
+     text.strip_prefix('`')?.strip_suffix('`')
+ }
++
++/// Whether `ident` is a tag naming an argument (`f(x = .)`) or a formal
++/// parameter (`function(x) .`), the two positions R's `substitute` leaves
++/// untouched. Each is the sole identifier child of its clause node, so the
++/// parent kind identifies it.
++pub(crate) fn is_protected_name(ident: &RIdentifier) -> bool {
++    ident.syntax().parent().is_some_and(|parent| {
++        RArgumentNameClause::can_cast(parent.kind()) || RParameter::can_cast(parent.kind())
++    })
++}
+diff --git a/crates/oak_semantic/src/semantic_index.rs b/crates/oak_semantic/src/semantic_index.rs
+index ba8602e..4317076 100644
+--- a/crates/oak_semantic/src/semantic_index.rs
++++ b/crates/oak_semantic/src/semantic_index.rs
+@@ -112,6 +112,9 @@ pub struct SemanticIndex {
+     // Arguments evaluated among the columns of a data argument.
+     pub(crate) data_masks: Vec<TextRange>,
+ 
++    // Names inside quoted code, in the order the walk reached them.
++    pub(crate) quoted_names: Vec<QuotedName>,
++
+     // The file scope's exit flow state: for each top-level symbol, the
+     // definitions still in effect once the file has run top to bottom. This is
+     // the file's exports (see `exports()`). Only the file scope's exit state is
+@@ -271,6 +274,7 @@ impl SemanticIndex {
+             super_targets: FxHashMap::default(),
+             calls: Vec::new(),
+             data_masks: Vec::new(),
++            quoted_names: Vec::new(),
+             final_bindings,
+             bindings_at_sources: Arc::new(timeline),
+             source_ranks,
+@@ -452,6 +456,12 @@ impl SemanticIndex {
+         self.data_masks.iter().any(|mask| mask.contains(offset))
+     }
+ 
++    /// The names read by code that is quoted instead of evaluated, as in
++    /// `quote(f(x))`. They resolve wherever that code is later evaluated.
++    pub fn quoted_names(&self) -> &[QuotedName] {
++        &self.quoted_names
++    }
++
+     /// The enclosing binding selected by the `<<-` whose assigned name is at
+     /// `range`. `None` when no lexical ancestor other than the file binds it.
+     pub fn super_target(&self, range: TextRange) -> Option<&SuperTarget> {
+@@ -1407,3 +1417,11 @@ mod tests {
+         assert!(late.contains("b"));
+     }
+ }
++
++/// A name read by quoted code, with its package in `package::name`.
++#[derive(Debug, Clone, PartialEq, Eq)]
++pub struct QuotedName {
++    pub package: Option<String>,
++    pub name: String,
++    pub range: TextRange,
++}

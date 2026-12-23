@@ -1,10 +1,10 @@
-use crate::package::{Atom, BindingName};
+use crate::package::{Atom, BindingName, PackageName};
 use crate::profile::{self, Probe};
 use crate::syntax::facts::{
-    CallArgument, CallSite, CalleeKind, Calls, EvalPhase, LexicalBindingId, LexicalScopeId,
-    NameRef, NameRefKind, ParsedExpression, ParsedRFile, PinnedDefault, ResourceArguments,
-    ResourcePackage, ResourceRef, SemanticIssue, SemanticIssueKind, StaticArg, SyntaxEffect,
-    SyntaxEffectKind,
+    CallArgument, CallSite, CallableName, CalleeKind, Calls, EvalPhase, FixedNames, FunctionFrame,
+    FunctionOrigin, LexicalBindingId, LexicalScopeId, NameRef, NameRefKind, ParsedExpression,
+    ParsedRFile, PinnedDefault, QuotedName, ResourceArguments, ResourcePackage, ResourceRef,
+    SemanticIssue, SemanticIssueKind, StaticArg, SyntaxEffect, SyntaxEffectKind,
 };
 use crate::syntax::source::{SourceId, TextRange};
 use air_r_parser::{RParserOptions, parse};
@@ -28,6 +28,7 @@ mod context;
 mod declarations;
 mod guards;
 mod namespace;
+mod options;
 mod proofs;
 #[cfg(test)]
 #[path = "../../../tests/unit/syntax/oak/parser.rs"]
@@ -39,12 +40,13 @@ pub(crate) use context::SharedNames;
 pub(crate) use context::{NamespaceImportResolution, NamespaceImports};
 
 use context::SlinkerImportsResolver;
-use declarations::{Declarations, collect_declarations, sole_positional_argument};
+use declarations::{Declarations, callable_name, collect_declarations, sole_positional_argument};
 use guards::{apply_guard_regions, hook_guard_regions, if_guard_regions};
 use namespace::{
     collect_active_bindings, collect_namespace_info_reads, collect_namespace_uses,
     namespace_access_facts,
 };
+use options::collect_option_settings;
 use proofs::is_base_call;
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -142,23 +144,36 @@ const FRAME_REBINDING_CALLEES: &[&str] = &[
     "environment<-",
 ];
 
-fn pinned_defaults(
-    root: &RRoot,
-    index: &SemanticIndex,
-    calls: &[CallSite],
-    effects: &[SyntaxEffect],
-) -> Vec<PinnedDefault> {
+fn fixed_names(index: &SemanticIndex, calls: &[CallSite], effects: &[SyntaxEffect]) -> FixedNames {
+    if calls
+        .iter()
+        .any(|call| FRAME_REBINDING_CALLEES.contains(&call.callee.as_str()))
+    {
+        return FixedNames::Unknown;
+    }
+    let mut seen = FxHashSet::default();
+    let mut rebound = effects
+        .iter()
+        .filter(|effect| effect.kind == SyntaxEffectKind::SuperAssignment)
+        .filter_map(|effect| effect.target.as_deref().map(Atom::from))
+        .collect::<BTreeSet<_>>();
+    for scope in index.scope_ids() {
+        for (_, definition) in index.definitions(scope).iter() {
+            let name = index.symbols(scope).symbol(definition.symbol()).name();
+            if !seen.insert(name) {
+                rebound.insert(name.into());
+            }
+        }
+    }
+    FixedNames::AllExcept(rebound)
+}
+
+fn pinned_defaults(root: &RRoot, fixed: &FixedNames) -> Vec<PinnedDefault> {
     let Some(function) = statement_expressions(&root.statements())
         .find_map(|expression| outer_function(&expression))
     else {
         return Vec::new();
     };
-    if calls
-        .iter()
-        .any(|call| FRAME_REBINDING_CALLEES.contains(&call.callee.as_str()))
-    {
-        return Vec::new();
-    }
     let Ok(parameters) = function.parameters() else {
         return Vec::new();
     };
@@ -172,31 +187,12 @@ fn pinned_defaults(
             let Some(StaticArg::String(value)) = static_arg_of(&default) else {
                 return None;
             };
-            let rebound = effects.iter().any(|effect| {
-                effect.kind == SyntaxEffectKind::SuperAssignment
-                    && effect.target.as_deref() == Some(name.as_str())
-            });
-            (!rebound && definition_count(index, &name) == 1).then_some(PinnedDefault {
+            fixed.contains(&name).then_some(PinnedDefault {
                 name: Atom::from(name),
                 value,
             })
         })
         .collect()
-}
-
-fn definition_count(index: &SemanticIndex, name: &str) -> usize {
-    index
-        .scope_ids()
-        .map(|scope| {
-            index
-                .definitions(scope)
-                .iter()
-                .filter(|(_, definition)| {
-                    index.symbols(scope).symbol(definition.symbol()).name() == name
-                })
-                .count()
-        })
-        .sum()
 }
 
 fn is_dots_element(name: &str) -> bool {
@@ -331,6 +327,7 @@ fn translate_index(
     let resource_refs = collect_resources(context, &calls);
     let active_bindings =
         collect_active_bindings(context, &calls, &values, &expressions, &if_regions);
+    let option_settings = collect_option_settings(root, context, &calls);
     let namespace_uses = collect_namespace_uses(&expressions, &values, &calls, &declarations);
     drop(guards_span);
 
@@ -344,6 +341,7 @@ fn translate_index(
             .map(|item| (&item.span, &mut item.guards)),
     );
     drop(effects_span);
+    let quoted_names = quoted_names(index, &declarations);
 
     let parameters = statement_expressions(&root.statements())
         .find_map(|expression| outer_function(&expression))
@@ -369,21 +367,26 @@ fn translate_index(
     ));
 
     let used_parameters = used_parameters(index);
-    let pinned_defaults = pinned_defaults(root, index, &calls, &effects);
+    let fixed_names = fixed_names(index, &calls, &effects);
+    let pinned_defaults = pinned_defaults(root, &fixed_names);
     Ok(ParsedRFile {
         source,
         facts: crate::syntax::facts::ParsedFacts {
             expressions: vec![ParsedExpression {
                 span: TextRange::new(0, text.len()),
                 assigned_value_start: None,
+                frame: outer_frame(index),
                 parameters: parameters.into_iter().map(Atom::from).collect(),
                 used_parameters,
                 pinned_defaults,
+                fixed_names,
                 references: exact(references),
+                quoted_names,
                 package_refs: exact(package_refs),
                 resource_refs: exact(resource_refs),
                 calls,
                 active_bindings,
+                option_settings,
                 effects: exact(effects),
                 namespace_info_reads,
                 namespace_uses,
@@ -395,6 +398,32 @@ fn translate_index(
                 .collect(),
             declarations: exact(declarations.declarations),
         },
+    })
+}
+
+fn quoted_names(index: &SemanticIndex, declarations: &Declarations) -> Vec<QuotedName> {
+    index
+        .quoted_names()
+        .iter()
+        .map(|quoted| QuotedName {
+            package: quoted.package.as_deref().map(PackageName::from),
+            name: BindingName::from(quoted.name.as_str()),
+            span: TextRange::new(
+                text_offset(quoted.range.start()),
+                text_offset(quoted.range.end()),
+            ),
+        })
+        .filter(|quoted| !declarations.is_inert(quoted.span.start))
+        .collect()
+}
+
+fn outer_frame(index: &SemanticIndex) -> Option<FunctionFrame> {
+    let scope = index
+        .scope_ids()
+        .find(|&scope| index.scope(scope).parent().is_some())?;
+    Some(FunctionFrame {
+        scope: lexical_scope(scope),
+        defines_names: index.definitions(scope).iter().next().is_some(),
     })
 }
 
@@ -603,7 +632,8 @@ fn syntax_call_facts(
                             value,
                             name: None,
                             span: Some(ast_span(&operand)),
-                            is_local_closure: false,
+                            functions: None,
+                            is_function_literal: false,
                         }
                     })
                     .into()
@@ -929,10 +959,16 @@ fn call_arguments(
                     .and_then(|name| census::argument_name(&name))
                     .map(Atom::from),
                 span: value.as_ref().map(ast_span),
-                is_local_closure: matches!(value, Some(AnyRExpression::RIdentifier(_)))
-                    && value
-                        .as_ref()
-                        .is_some_and(|value| only_closures(&values.of(value))),
+                functions: value
+                    .as_ref()
+                    .and_then(|value| function_origins(&values.of(value))),
+                is_function_literal: matches!(
+                    value,
+                    Some(
+                        AnyRExpression::RFunctionDefinition(_)
+                            | AnyRExpression::RNamespaceExpression(_)
+                    )
+                ),
             })
         })
         .collect::<Option<Vec<_>>>()?;
@@ -945,8 +981,28 @@ fn call_arguments(
     Some(arguments.into())
 }
 
+fn function_origins(origins: &Origins) -> Option<Box<[FunctionOrigin]>> {
+    if !origins.is_complete {
+        return None;
+    }
+    let written = origins.expressions.iter().map(|value| match value {
+        AnyRExpression::RFunctionDefinition(_) => Some(FunctionOrigin::Literal),
+        AnyRExpression::RNamespaceExpression(_) => callable_name(value).map(FunctionOrigin::Named),
+        _ => None,
+    });
+    let free = origins.free_names.iter().map(|name| {
+        Some(FunctionOrigin::Named(CallableName {
+            package: None,
+            name: name.as_str().into(),
+        }))
+    });
+    let functions = written.chain(free).collect::<Option<Vec<_>>>()?;
+    (!functions.is_empty()).then(|| functions.into())
+}
+
 fn only_closures(origins: &Origins) -> bool {
     origins.is_complete
+        && origins.free_names.is_empty()
         && !origins.expressions.is_empty()
         && origins
             .expressions

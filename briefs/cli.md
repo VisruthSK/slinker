@@ -9,7 +9,8 @@ A package that imports one cli function has 86 blockers on the `sound-reflection
 
 Most of the blockers are effects slinker thinks cli's `.onLoad` runs. A load hook's reach is
 every function slinker cannot rule out running at load. For cli that is 600 graph nodes and
-62 effects. Each row below ignores some graph edges and counts again:
+62 effects. Each row below ignores some
+graph edges and counts again, using `cargo dev load`:
 
 | Ignored | Effects left |
 | --- | --- |

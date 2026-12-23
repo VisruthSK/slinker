@@ -1,3 +1,4 @@
+use super::dependencies::Dependencies;
 use super::diagnostic::{Cause, DiagnosticSink, Evidence};
 use super::dynamic_names::DynamicNames;
 use super::guarded::Guarded;
@@ -6,6 +7,7 @@ use super::invocation::InvocationModel;
 use super::namespace::NamespaceBuilder;
 use super::native::NativeBindingIndex;
 use super::need::{Schedule, WorkKey};
+use super::options::{OptionModel, PrivateOption};
 use super::parse_cache::ParseCache;
 use super::reflection::ReflectionFacts;
 use super::relocation::RelocationPlan;
@@ -78,6 +80,7 @@ pub(super) struct AnalysisOptions {
     pub(super) linked_packages: HashSet<PackageName>,
     pub(super) explicit_external_packages: HashSet<PackageName>,
     pub(super) root_description: Option<Arc<str>>,
+    pub(super) private_options: BTreeSet<PrivateOption>,
 }
 
 type ShadowBase = (usize, Arc<BTreeSet<BindingName>>);
@@ -88,6 +91,8 @@ pub(crate) struct AnalyzerState<P: PackageProvider> {
     >,
     pub(super) packages: TargetUniverse<P>,
     pub(super) linked_packages: HashSet<PackageName>,
+    pub(super) private_options: BTreeSet<PrivateOption>,
+    pub(super) options: Guarded<OptionModel>,
     pub(super) explicit_external_packages: HashSet<PackageName>,
     pub(super) threads: usize,
     pub(super) schedule: Schedule,
@@ -107,7 +112,7 @@ pub(crate) struct AnalyzerState<P: PackageProvider> {
     pub(super) value_closures: Guarded<HashSet<NodeId>>,
     pub(super) reflection: Guarded<ReflectionFacts>,
     pub(super) dynamic_names: Guarded<DynamicNames>,
-    pub(super) dependencies: Guarded<HashMap<NodeId, HashSet<NodeId>>>,
+    pub(super) dependencies: Guarded<Dependencies>,
     pub(super) external_bindings:
         Guarded<BTreeMap<(PackageId, BindingName), ExternalBindingAccess>>,
     pub(super) external_caller_observers: Guarded<HashMap<CallableId, bool>>,
@@ -143,6 +148,8 @@ impl<P: PackageProvider> AnalyzerState<P> {
             calls: Guarded::default(),
             packages,
             linked_packages: options.linked_packages,
+            private_options: options.private_options,
+            options: Guarded::default(),
             explicit_external_packages: options.explicit_external_packages,
             threads: options.threads.max(1),
             schedule: options.schedule,
@@ -238,6 +245,9 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     continue;
                 }
                 if self.settle_caller_coverage()? {
+                    continue;
+                }
+                if self.settle_private_options()? {
                     continue;
                 }
                 self.settle_namespace_mutations()?;
@@ -509,7 +519,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
         reason: impl Into<String>,
         span: Option<Span>,
     ) {
-        self.dependencies.lock().entry(from).or_default().insert(to);
+        self.dependencies.lock().record(from, to, span.as_ref());
         if self.provenance {
             self.graph.lock().add_edge(from, to, kind, reason, span);
         }

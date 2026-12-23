@@ -104,7 +104,7 @@ fn declaration_literals_and_callable_names_come_from_nodes() {
         matches!(&declaration.domain, DeclaredDomain::Strings(values) if values.iter().map(String::as_str).eq(["alpha", "beta"]))
     }));
     assert!(parsed.declarations.iter().any(|declaration| {
-        matches!(&declaration.domain, DeclaredDomain::Callables(values) if values.contains(&DeclaredCallable { package: Some("pkg".into()), name: "odd name".into() }))
+        matches!(&declaration.domain, DeclaredDomain::Callables(values) if values.contains(&CallableName { package: Some("pkg".into()), name: "odd name".into() }))
     }));
 }
 
@@ -174,7 +174,7 @@ fn parenthesized_conjunction_preserves_required_namespace_guards() {
     );
 }
 use crate::package::{BindingName, PackageName};
-use crate::syntax::{DeclaredCallable, DeclaredDomain};
+use crate::syntax::{CallableName, DeclaredDomain};
 use oak_semantic::ImportsResolver;
 
 fn parse_source(text: &str) -> ParsedRFile {
@@ -354,7 +354,7 @@ fn callable_declarations_name_exact_functions() {
         .iter()
         .find(|call| call.callee == "print")
         .unwrap();
-    let callable = |package: Option<&str>, name: &str| DeclaredCallable {
+    let callable = |package: Option<&str>, name: &str| CallableName {
         package: package.map(PackageName::from),
         name: BindingName::from(name),
     };

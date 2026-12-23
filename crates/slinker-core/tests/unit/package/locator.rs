@@ -71,6 +71,7 @@ fn target(library: &Path) -> TargetEnvironment {
         },
         libraries: vec![library.to_path_buf()],
         base_bindings: Default::default(),
+        base_values: Default::default(),
     }
 }
 

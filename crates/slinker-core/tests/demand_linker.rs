@@ -48,6 +48,7 @@ impl FakeProvider {
                     arch: "test".into(),
                 },
                 libraries: Vec::new(),
+                base_values: Default::default(),
                 base_bindings: [
                     "library",
                     "require",
@@ -337,6 +338,7 @@ impl<'a> PackageFixture<'a> {
                 };
                 let object = ObjectImage {
                     has_attributes: false,
+                    source_alters_body: false,
                     closure,
                     ..ObjectImage::of_kind(BindingRepresentation::Value, object_kind)
                 };
@@ -413,6 +415,7 @@ fn test_target() -> TargetEnvironment {
         },
         libraries: Vec::new(),
         base_bindings: Default::default(),
+        base_values: Default::default(),
     }
 }
 
@@ -4484,6 +4487,7 @@ fn graph_export_is_deterministic_semantic_and_count_consistent() {
         },
         libraries: Vec::new(),
         base_bindings: Default::default(),
+        base_values: Default::default(),
     };
 
     let first = ExplanationDag::from_plan(&first_plan, &target, "root").unwrap();
@@ -4532,6 +4536,7 @@ fn graph_export_survives_blocked_analysis() {
         },
         libraries: Vec::new(),
         base_bindings: Default::default(),
+        base_values: Default::default(),
     };
     let export = ExplanationDag::from_plan(&plan, &target, "root").unwrap();
     let json = serde_json::to_string(&export).unwrap();

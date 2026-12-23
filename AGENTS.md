@@ -114,7 +114,13 @@ Generated `NAMESPACE` must not import a Linked package.
 
 Generated `DESCRIPTION` must describe every retained External requirement using the checked intersection of requirements.
 
-When a change affects installation independence, test the same generated package with the relevant Linked dependency absent, installed, and already loaded.
+A generated package must work whatever state the user's R session and library are in. This is a main reason slinker exists. It must behave the same with each Linked dependency:
+
+- absent;
+- installed;
+- already loaded, at any version.
+
+Slinker may assume a clean R session only while it links. Never assume one when a generated package is loaded or used, and never accept a program on that assumption. When a change can affect this, test the same generated package in all three cases.
 
 ## Working method
 
@@ -232,6 +238,7 @@ these before writing a one-off script:
 | --- | --- |
 | `cargo dev probe --dep 'f <- function(x) x' --run 'f(1)'` | Compare original and generated behavior with the dependency absent, and with a broken decoy of it installed or loaded. |
 | `cargo dev blockers cli::rule` | Count what blocks a package that uses a function, and what changed since the last run. |
+| `cargo dev load cli::rule --cut 'cli::err>*'` | Show what a load hook reaches, and what a fix would clear if it removed those edges. |
 | `cargo dev cold cli::rule` | Run from an empty cache. Stops hangs and runaway memory. |
 | `cargo dev test NAME` | Run matching tests and print only failures. Add `--test FILE` to compile one test file. |
 | `cargo dev check` | Check formatting and lints. |

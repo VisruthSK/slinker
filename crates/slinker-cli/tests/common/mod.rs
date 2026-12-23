@@ -156,3 +156,113 @@ pub fn tree(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
     files.sort();
     files
 }
+
+pub struct LinkedFixture {
+    directory: tempfile::TempDir,
+    r_home: PathBuf,
+    linked: PathBuf,
+    external: Option<PathBuf>,
+    root: PathBuf,
+}
+
+impl LinkedFixture {
+    pub fn new(linked: (&str, &str), root: (&str, &str)) -> Self {
+        let directory = tempfile::tempdir().expect("fixture tempdir");
+        let fixture = Self {
+            r_home: discover_r_home(),
+            linked: directory.path().join("linkdep"),
+            external: None,
+            root: directory.path().join("linkroot"),
+            directory,
+        };
+        write_package(&fixture.linked, "linkdep", "tools", linked);
+        write_package(&fixture.root, "linkroot", "linkdep", root);
+        fixture
+    }
+
+    pub fn with_external(linked: (&str, &str), external: (&str, &str), root: (&str, &str)) -> Self {
+        let mut fixture = Self::new(linked, root);
+        let package = fixture.directory.path().join("extdep");
+        write_package(&package, "extdep", "tools", external);
+        write_package(&fixture.root, "linkroot", "linkdep, extdep", root);
+        fixture.external = Some(package);
+        fixture
+    }
+
+    fn library(&self, name: &str, packages: &[&Path]) -> PathBuf {
+        let library = self.directory.path().join(name);
+        if !library.exists() {
+            fs::create_dir(&library).expect("library");
+            let packages = self
+                .external
+                .iter()
+                .map(PathBuf::as_path)
+                .chain(packages.iter().copied())
+                .collect::<Vec<_>>();
+            install_packages(&self.r_home, &packages, &library);
+        }
+        library
+    }
+
+    pub fn output(&self) -> PathBuf {
+        self.directory.path().join("generated")
+    }
+
+    pub fn build(&self) -> Output {
+        self.build_with(&[])
+    }
+
+    pub fn build_with(&self, options: &[&str]) -> Output {
+        let library = self.library("build", &[&self.linked]);
+        let output = self.output();
+        let mut arguments = vec![
+            "build".as_ref(),
+            "--lib".as_ref(),
+            library.as_os_str(),
+            "--output".as_ref(),
+            output.as_os_str(),
+        ];
+        arguments.extend(options.iter().map(OsStr::new));
+        arguments.push(self.root.as_os_str());
+        slinker(&arguments)
+    }
+
+    pub fn generated_code(&self) -> String {
+        tree(&self.output().join("R"))
+            .into_iter()
+            .map(|(_, contents)| String::from_utf8(contents).expect("generated code"))
+            .collect()
+    }
+
+    pub fn assert_generated_behavior(&self, behavior: &str) {
+        let absent = self.library("absent", &[&self.output()]);
+        run_r(&self.r_home, &absent, behavior);
+    }
+
+    pub fn assert_behavior(&self, behavior: &str) {
+        let output = self.output();
+        let original = self.library("original", &[&self.linked, &self.root]);
+        let installed = self.library("installed", &[&self.linked, &output]);
+        run_r(&self.r_home, &original, behavior);
+        self.assert_generated_behavior(behavior);
+        run_r(&self.r_home, &installed, behavior);
+        run_r(
+            &self.r_home,
+            &installed,
+            &format!("loadNamespace('linkdep'); {behavior}"),
+        );
+    }
+}
+
+fn write_package(root: &Path, name: &str, imports: &str, (namespace, code): (&str, &str)) {
+    fs::create_dir_all(root.join("R")).expect("R directory");
+    fs::write(
+        root.join("DESCRIPTION"),
+        format!(
+            "Package: {name}\nVersion: 1.0.0\nTitle: Fixture {name}\nDescription: Generated linker test fixture.\nAuthors@R: person('A', 'B', email='a@example.com', role=c('aut','cre'))\nLicense: MIT\nEncoding: UTF-8\nImports: {imports}\n"
+        ),
+    )
+    .expect("DESCRIPTION");
+    fs::write(root.join("NAMESPACE"), namespace).expect("NAMESPACE");
+    fs::write(root.join("R/code.R"), code).expect("R code");
+}

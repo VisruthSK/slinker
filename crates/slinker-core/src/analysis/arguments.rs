@@ -1,6 +1,6 @@
 use super::relocation::NamespaceCall;
 use crate::ir::NamespaceOperation;
-use crate::syntax::{CallSite, DeclaredCallable, ParsedRFile, StaticArg};
+use crate::syntax::{CallSite, CallableName, ParsedRFile, StaticArg};
 pub(super) use oak_semantic::arguments::{MatchScope, match_arguments};
 use std::collections::BTreeSet;
 
@@ -55,7 +55,7 @@ pub(super) fn declared_callables(
     parsed: &ParsedRFile,
     call: &CallSite,
     index: usize,
-) -> Option<BTreeSet<DeclaredCallable>> {
+) -> Option<BTreeSet<CallableName>> {
     let binding = call.arg_binding(index)?;
     parsed.callable_domain_for(binding, call.scope)
 }
@@ -126,9 +126,53 @@ pub(super) fn reflective_name_formals(
         "get0" => Some((&["x", "envir", "mode", "inherits", "ifnotfound"], "x")),
         "exists" => Some((&["x", "where", "envir", "frame", "mode", "inherits"], "x")),
         "match.fun" => Some((&["FUN", "descend"], "FUN")),
+        "mget" => Some((&["x", "envir", "mode", "ifnotfound", "inherits"], "x")),
         "do.call" => Some((&["what", "args", "quote", "envir"], "what")),
+        _ => matched_function_formals(callee),
+    }
+}
+
+fn matched_function_formals(callee: &str) -> Option<(&'static [&'static str], &'static str)> {
+    match callee {
+        "lapply" | "sapply" | "vapply" => Some((&["X", "FUN"], "FUN")),
+        "eapply" => Some((&["env", "FUN"], "FUN")),
+        "apply" => Some((&["X", "MARGIN", "FUN"], "FUN")),
+        "tapply" => Some((&["X", "INDEX", "FUN"], "FUN")),
+        "outer" => Some((&["X", "Y", "FUN"], "FUN")),
+        "sweep" => Some((&["x", "MARGIN", "STATS", "FUN"], "FUN")),
+        "mapply" => Some((&["FUN"], "FUN")),
+        "Map" | "Negate" => Some((&["f"], "f")),
+        "Filter" => Some((&["f", "x"], "f")),
+        "Find" | "Position" => Some((&["f", "x", "right", "nomatch"], "f")),
+        "Reduce" => Some((&["f", "x", "init", "right", "accumulate", "simplify"], "f")),
         _ => None,
     }
+}
+
+pub(super) fn default_function(callee: &str) -> bool {
+    matches!(callee, "outer" | "sweep" | "tapply")
+}
+
+pub(super) fn looks_up_functions(callee: &str) -> bool {
+    matches!(callee, "do.call" | "match.fun") || matched_function_formals(callee).is_some()
+}
+
+pub(super) fn evaluates_its_arguments(name: &str) -> bool {
+    matches!(
+        name,
+        "eval"
+            | "evalq"
+            | "eval.parent"
+            | "get"
+            | "get0"
+            | "mget"
+            | "exists"
+            | "match.fun"
+            | "do.call"
+            | "as.function"
+            | "body<-"
+            | "formals<-"
+    )
 }
 
 pub(super) fn only_package_argument(

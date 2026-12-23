@@ -6,6 +6,7 @@ use crate::package::{
     ResourcePath, SymbolName,
 };
 use crate::syntax::{ResourceRef, Span};
+use std::collections::BTreeSet;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum NamespaceCall {
@@ -49,6 +50,16 @@ pub(super) enum PendingRelocation {
     },
     AbsentResource {
         source: Span,
+    },
+    DroppedOption {
+        source: Span,
+    },
+    RenamedOption {
+        source: Span,
+    },
+    OptionLookup {
+        source: Span,
+        names: BTreeSet<BindingName>,
     },
     RequireNamespace {
         source: Span,
@@ -124,6 +135,9 @@ impl PendingRelocation {
             Self::NamespaceAccess { source, .. }
             | Self::ResourceAccess { source, .. }
             | Self::AbsentResource { source }
+            | Self::DroppedOption { source }
+            | Self::RenamedOption { source }
+            | Self::OptionLookup { source, .. }
             | Self::RequireNamespace { source, .. }
             | Self::NamespaceLoad { source, .. }
             | Self::PackageVersion { source, .. }
@@ -143,6 +157,9 @@ impl PendingRelocation {
             self,
             Self::ResourceAccess { .. }
                 | Self::AbsentResource { .. }
+                | Self::DroppedOption { .. }
+                | Self::RenamedOption { .. }
+                | Self::OptionLookup { .. }
                 | Self::RequireNamespace { loaded: None, .. }
                 | Self::PackageVersion { .. }
                 | Self::DescriptionArgument { .. }
@@ -163,6 +180,9 @@ impl PendingRelocation {
             Self::RequireNamespace { loaded, .. } => *loaded,
             Self::ResourceAccess { .. }
             | Self::AbsentResource { .. }
+            | Self::DroppedOption { .. }
+            | Self::RenamedOption { .. }
+            | Self::OptionLookup { .. }
             | Self::PackageVersion { .. }
             | Self::DescriptionArgument { .. } => None,
         }

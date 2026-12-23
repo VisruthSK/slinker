@@ -50,6 +50,25 @@ pub enum NodeKind {
     MissingPackage,
 }
 
+impl NodeKind {
+    pub(super) fn load_label(&self) -> String {
+        match self {
+            Self::Binding { name }
+            | Self::ExternalBinding { name }
+            | Self::PackageMetadata { name } => name.to_string(),
+            Self::PrivateBinding { environment, name } => format!("{environment}${name}"),
+            Self::ClosureObject { owner, path, .. } => format!("{owner}{path}"),
+            Self::Activation => "(namespace)".to_owned(),
+            Self::Dataset { name } => format!("(data {name})"),
+            Self::Lifecycle { hook } => hook.to_string(),
+            Self::S3Registration { generic, class } => format!("(method {generic}.{class})"),
+            Self::Resource { path } => format!("(file {})", path.as_str()),
+            Self::NativeComponent { name } => format!("(native {name})"),
+            Self::MissingPackage => "(missing)".to_owned(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct Node {
     pub id: NodeId,

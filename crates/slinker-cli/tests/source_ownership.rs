@@ -462,6 +462,7 @@ fn configured_root_native_audit_is_bound_to_source_and_frozen_once() {
         libraries: vec![library],
         external: Vec::new(),
         linked: Vec::new(),
+        private_options: Vec::new(),
         threads: std::num::NonZeroUsize::new(1).unwrap(),
         cache: CacheLocation::Directory(work.path().join("cache")),
         worker_executable: slinker_core::WorkerExecutable::Standalone(
