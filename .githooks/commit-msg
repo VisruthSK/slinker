@@ -1,0 +1,9 @@
+#!/bin/sh
+if {
+  git var GIT_AUTHOR_IDENT
+  git var GIT_COMMITTER_IDENT
+  cat "$1"
+} | grep -qiE '^co-authored-by:.*(claude|anthropic)|^claude-session:|generated (with|by) \[?claude|claude\.ai/(code|chat|share)|noreply@anthropic\.com'; then
+  echo "Commit messages carry no AI attribution. Remove it and commit again." >&2
+  exit 1
+fi
