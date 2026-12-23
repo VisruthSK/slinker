@@ -594,12 +594,19 @@ invisible(loadNamespace("tools", lib.loc = R.home("library")))
     ">=",
     ">"
   ),
-  matrixOps = "%*%",
+  matrixOps = c("%*%", "crossprod", "tcrossprod"),
   Summary = c("all", "any", "sum", "prod", "min", "max", "range"),
   Complex = c("Arg", "Conj", "Im", "Mod", "Re")
 )
 
-.slinker_s3_aliases <- list(as.numeric = "as.double", seq.int = "seq")
+.slinker_s3_aliases <- list(
+  as.numeric = "as.double",
+  crossprod = "crossprod",
+  `names<-` = "as.character",
+  seq.int = "seq",
+  seq_along = "length",
+  tcrossprod = "tcrossprod"
+)
 
 .slinker_primitive_bindings <- Filter(
   is.primitive,
@@ -618,16 +625,16 @@ invisible(loadNamespace("tools", lib.loc = R.home("library")))
     if (!length(identities) || any(identities %in% c("UseMethod", "NextMethod"))) {
       return(list(known = FALSE, generics = character()))
     }
-    identities <- intersect(identities, tools:::.get_internal_S3_generics())
+    aliased <- .slinker_s3_aliases[intersect(identities, names(.slinker_s3_aliases))]
+    identities <- intersect(
+      identities,
+      c(tools:::.get_internal_S3_generics(), names(.slinker_s3_aliases))
+    )
     groups <- names(Filter(
       function(members) any(identities %in% members),
       .slinker_s3_groups
     ))
-    return(list(known = TRUE, generics = unique(c(
-      identities,
-      groups,
-      unlist(.slinker_s3_aliases[intersect(identities, names(.slinker_s3_aliases))])
-    ))))
+    return(list(known = TRUE, generics = unique(c(identities, groups, unlist(aliased)))))
   }
   list(known = FALSE, generics = character())
 }

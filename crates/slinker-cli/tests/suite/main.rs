@@ -16,6 +16,7 @@ mod load_hooks;
 mod load_members;
 mod native_soundness;
 mod private_options;
+mod primitive_dispatch;
 mod publication;
 mod quoted_code;
 mod resolved_calls;
