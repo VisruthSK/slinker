@@ -1,9 +1,10 @@
 use super::arguments::{
-    affects_or_reads_the_session, call_affects_or_reads_the_session, declared_callables,
-    declared_strings, default_function, evaluates_its_arguments, looks_up_functions,
-    matched_arg_index, matched_static_arg, namespace_formal, only_package_argument,
-    queries_the_library_or_session, reflective_name_formals, returns_a_namespace,
-    static_package_arg, static_string_arg, takes_a_package_name,
+    affects_or_reads_the_session, assigns_into_the_global_environment,
+    call_affects_or_reads_the_session, declared_callables, declared_strings, default_function,
+    evaluates_its_arguments, looks_up_functions, matched_arg_index, matched_static_arg,
+    namespace_formal, only_package_argument, queries_the_library_or_session,
+    reflective_name_formals, returns_a_namespace, static_package_arg, static_string_arg,
+    takes_a_package_name,
 };
 use super::discovery::Discovered;
 use super::dynamic_names::{CreatedName, CreatorOperation, NameCreator};
@@ -1028,7 +1029,9 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 },
             );
         }
-        if call_affects_or_reads_the_session("base", &call.callee, call) {
+        if call_affects_or_reads_the_session("base", &call.callee, call)
+            || assigns_into_the_global_environment(&expression.calls, call)
+        {
             self.reflection
                 .lock()
                 .process_observations

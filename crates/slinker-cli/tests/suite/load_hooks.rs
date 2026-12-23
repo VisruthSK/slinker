@@ -72,6 +72,19 @@ fn a_load_hook_may_not_change_the_session() {
         ("utils::write.csv(1)", "write.csv"),
         ("utils::timestamp()", "timestamp"),
         ("utils::txtProgressBar()", "txtProgressBar"),
+        ("set.seed(1)", "set.seed"),
+        ("RNGkind('Wichmann-Hill')", "RNGkind"),
+        ("state$option <- sample(2)", "sample"),
+        ("state$option <- stats::runif(1)", "runif"),
+        ("attach(list(hook = 1))", "attach"),
+        ("state$option <- .libPaths()", ".libPaths"),
+        ("state$option <- file.mtime('hook')", "file.mtime"),
+        ("Sys.umask('077')", "Sys.umask"),
+        ("file.create(tempfile())", "file.create"),
+        ("Sys.setFileTime('hook', 0)", "Sys.setFileTime"),
+        ("addTaskCallback(function(...) TRUE)", "addTaskCallback"),
+        ("assign('hook', 1, envir = globalenv())", "assign"),
+        ("assign('hook', 1, envir = .GlobalEnv)", "assign"),
     ] {
         assert_blocks(effect, operation);
     }
@@ -82,6 +95,7 @@ fn a_load_hook_may_not_change_the_session_through_a_function_value() {
     for (effect, operation) in [
         ("lapply('hook output', cat)", "cat"),
         ("lapply('hook output', utils::str)", "str"),
+        ("lapply(1, stats::runif)", "runif"),
         ("do.call('cat', list('hook output'))", "cat"),
         ("do.call(writeLines, list('hook output'))", "writeLines"),
     ] {
@@ -186,12 +200,10 @@ fn storing_a_binding_from_inside_a_read_one_does_not_run_it() {
     let fixture = fixture(
         r#"
         makeActiveBinding('mode', function() {
-          addTaskCallback(function(...) { announce(); TRUE }, 'slinker-mode')
-          removeTaskCallback('slinker-mode')
+          makeActiveBinding('status', function() announce(), environment(anchor))
           'quiet'
         }, environment(anchor))
         state$option <- mode
-        makeActiveBinding('status', function() announce(), environment(anchor))
         "#,
     );
     assert_success(&fixture.build(), "build");

@@ -1152,7 +1152,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
             }
             let platform_value = match reference.package.as_str() {
                 "base" => Some(BindingTarget::Base),
-                "methods" | "utils" => {
+                "methods" | "stats" | "utils" => {
                     self.known_package(&reference.package)
                         .map(|package| BindingTarget::External {
                             package,
