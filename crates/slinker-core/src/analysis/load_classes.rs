@@ -10,7 +10,7 @@ use crate::package::{
     Atom, BindingName, ClassName, GenericName, HeldClasses, ObjectImage, PackageImage,
     PackageProvider, reachable_environment_labels,
 };
-use crate::syntax::{CallSite, CalleeKind, OptionUses, ParsedExpression, StaticArg};
+use crate::syntax::{CallArgument, CallSite, OptionUses, ParsedExpression, StaticArg};
 use std::collections::BTreeSet;
 
 const GROUP_GENERICS: [(&str, &[&str]); 1] = [("Ops", &["==", "!=", "<", "<=", ">", ">=", "!"])];
@@ -345,15 +345,15 @@ impl<P: PackageProvider> AnalyzerState<P> {
             "NextMethod" if expression.fixed_names.contains(".Class") => {
                 vec![ClassSource::NextMethod]
             }
-            "structure" => named(structure_classes(expression, call)),
+            "structure" => named(self.structure_classes(site, expression, call)?),
             "class<-" | "oldClass<-" => {
-                named(replacement_classes(expression, call, &["x", "value"]))
+                named(self.replacement_classes(site, expression, call, &["x", "value"])?)
             }
             "attr<-" => {
                 const FORMALS: &[&str] = &["x", "which", "value"];
                 match matched_static_arg(call, FORMALS, "which") {
                     Some(StaticArg::String(name)) if name == "class" => {
-                        named(replacement_classes(expression, call, FORMALS))
+                        named(self.replacement_classes(site, expression, call, FORMALS)?)
                     }
                     Some(StaticArg::String(_)) => Vec::new(),
                     _ => unknown,
@@ -405,7 +405,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 }
                 _ => unknown,
             },
-            "baseenv" if is_registration_target(expression, call) => Vec::new(),
+            "baseenv" if self.is_registration_target(site, expression, call)? => Vec::new(),
             "environment" if call.arguments.is_empty() => vec![ClassSource::CallerFrame],
             "parent.frame"
                 if call.arguments.is_empty()
@@ -415,6 +415,130 @@ impl<P: PackageProvider> AnalyzerState<P> {
             }
             _ => unknown,
         })
+    }
+
+    fn calls_base(&self, site: ParsedSite<'_>, call: &CallSite) -> Result<bool> {
+        Ok(self
+            .resolved_call(
+                site.source,
+                site.package,
+                site.image,
+                site.lexical_environment,
+                call,
+            )?
+            .base())
+    }
+
+    fn is_registration_target(
+        &self,
+        site: ParsedSite<'_>,
+        expression: &ParsedExpression,
+        call: &CallSite,
+    ) -> Result<bool> {
+        for registration in &expression.calls {
+            if registration.callee == "registerS3method"
+                && matched_arg_index(
+                    registration,
+                    &["genname", "class", "method", "envir"],
+                    "envir",
+                )
+                .and_then(|index| registration.arguments.get(index))
+                .is_some_and(|argument| argument.span == Some(call.span))
+                && self.calls_base(site, registration)?
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn structure_classes(
+        &self,
+        site: ParsedSite<'_>,
+        expression: &ParsedExpression,
+        call: &CallSite,
+    ) -> Result<Option<BTreeSet<ClassName>>> {
+        let mut classes = BTreeSet::new();
+        for argument in &call.arguments {
+            match argument.name.as_deref() {
+                Some("class" | ".class") => {
+                    let Some(named) = self.argument_classes(site, expression, argument)? else {
+                        return Ok(None);
+                    };
+                    classes.extend(named);
+                }
+                None if matches!(&argument.value, Some(StaticArg::Symbol(name)) if name == "...") =>
+                {
+                    return Ok(None);
+                }
+                _ => {}
+            }
+        }
+        Ok(Some(classes))
+    }
+
+    fn argument_classes(
+        &self,
+        site: ParsedSite<'_>,
+        expression: &ParsedExpression,
+        argument: &CallArgument,
+    ) -> Result<Option<BTreeSet<ClassName>>> {
+        match argument.span {
+            Some(span) => self.literal_classes(site, expression, span, &argument.value),
+            None => Ok(None),
+        }
+    }
+
+    fn literal_classes(
+        &self,
+        site: ParsedSite<'_>,
+        expression: &ParsedExpression,
+        span: crate::syntax::TextRange,
+        value: &Option<StaticArg>,
+    ) -> Result<Option<BTreeSet<ClassName>>> {
+        if let Some(StaticArg::String(class)) = value {
+            return Ok(Some(BTreeSet::from([class.as_str().into()])));
+        }
+        let Some(call) = expression.calls.spanning(span) else {
+            return Ok(None);
+        };
+        if !self.calls_base(site, call)? {
+            return Ok(None);
+        }
+        match call.callee.as_str() {
+            "c" => {
+                let mut classes = BTreeSet::new();
+                for argument in &call.arguments {
+                    let Some(named) = self.argument_classes(site, expression, argument)? else {
+                        return Ok(None);
+                    };
+                    classes.extend(named);
+                }
+                Ok(Some(classes))
+            }
+            "class" | "oldClass" => Ok(Some(BTreeSet::new())),
+            _ => Ok(None),
+        }
+    }
+
+    fn replacement_classes(
+        &self,
+        site: ParsedSite<'_>,
+        expression: &ParsedExpression,
+        call: &CallSite,
+        formals: &[&str],
+    ) -> Result<Option<BTreeSet<ClassName>>> {
+        if let Some(replacement) = expression
+            .replacement_values
+            .iter()
+            .find(|replacement| replacement.target == call.span)
+        {
+            return self.literal_classes(site, expression, replacement.span, &replacement.value);
+        }
+        match matched_arg_index(call, formals, "value") {
+            Some(index) => self.argument_classes(site, expression, &call.arguments[index]),
+            None => Ok(None),
+        }
     }
 }
 
@@ -446,20 +570,6 @@ fn depends_on_arguments(name: &str) -> bool {
         || BINDERS.iter().any(|(binder, ..)| *binder == name)
 }
 
-fn is_registration_target(expression: &ParsedExpression, call: &CallSite) -> bool {
-    expression.calls.iter().any(|registration| {
-        registration.callee == "registerS3method"
-            && registration.callee_kind == CalleeKind::DefinitelyExternal
-            && matched_arg_index(
-                registration,
-                &["genname", "class", "method", "envir"],
-                "envir",
-            )
-            .and_then(|index| registration.arguments.get(index))
-            .is_some_and(|argument| argument.span == Some(call.span))
-    })
-}
-
 fn with_operator_groups(generics: &BTreeSet<Atom>) -> impl Iterator<Item = ClassSource> + '_ {
     let groups = GROUP_GENERICS
         .into_iter()
@@ -470,69 +580,4 @@ fn with_operator_groups(generics: &BTreeSet<Atom>) -> impl Iterator<Item = Class
         .map(Atom::as_str)
         .chain(groups)
         .map(|generic| ClassSource::OptionPassedTo(generic.into()))
-}
-
-fn structure_classes(
-    expression: &ParsedExpression,
-    call: &CallSite,
-) -> Option<BTreeSet<ClassName>> {
-    let mut classes = BTreeSet::new();
-    for argument in &call.arguments {
-        match argument.name.as_deref() {
-            Some("class" | ".class") => {
-                classes.extend(literal_classes(
-                    expression,
-                    argument.span?,
-                    &argument.value,
-                )?);
-            }
-            None if matches!(&argument.value, Some(StaticArg::Symbol(name)) if name == "...") => {
-                return None;
-            }
-            _ => {}
-        }
-    }
-    Some(classes)
-}
-
-fn literal_classes(
-    expression: &ParsedExpression,
-    span: crate::syntax::TextRange,
-    value: &Option<StaticArg>,
-) -> Option<BTreeSet<ClassName>> {
-    if let Some(StaticArg::String(class)) = value {
-        return Some(BTreeSet::from([class.as_str().into()]));
-    }
-    let call = expression.calls.spanning(span)?;
-    if call.callee_kind != CalleeKind::DefinitelyExternal {
-        return None;
-    }
-    match call.callee.as_str() {
-        "c" => call
-            .arguments
-            .iter()
-            .map(|argument| literal_classes(expression, argument.span?, &argument.value))
-            .try_fold(BTreeSet::new(), |mut classes, found| {
-                classes.extend(found?);
-                Some(classes)
-            }),
-        "class" | "oldClass" => Some(BTreeSet::new()),
-        _ => None,
-    }
-}
-
-fn replacement_classes(
-    expression: &ParsedExpression,
-    call: &CallSite,
-    formals: &[&str],
-) -> Option<BTreeSet<ClassName>> {
-    if let Some(replacement) = expression
-        .replacement_values
-        .iter()
-        .find(|replacement| replacement.target == call.span)
-    {
-        return literal_classes(expression, replacement.span, &replacement.value);
-    }
-    let value = &call.arguments[matched_arg_index(call, formals, "value")?];
-    literal_classes(expression, value.span?, &value.value)
 }

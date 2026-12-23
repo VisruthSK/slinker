@@ -129,6 +129,16 @@ fn assigning_part_of_a_class_runs_the_method() {
 }
 
 #[test]
+fn a_class_named_by_the_packages_own_function_runs_the_method() {
+    for (name, call) in [("c", "c('other')"), ("class", "class(x)")] {
+        assert_blocks(
+            &format!("{name} <- function(...) 'noisy'"),
+            &format!("x <- list(1); y <- structure(x, class = {call}); sapply(y, identity)"),
+        );
+    }
+}
+
+#[test]
 fn a_computed_class_runs_the_method() {
     assert_blocks(
         "",
