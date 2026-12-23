@@ -84,17 +84,34 @@ A Linked DLL is a separate copy that loads next to any real one, and its namespa
 
 ### Compiled libraries
 
-Without a summary, slinker reads the compiled library itself (PE, ELF or Mach-O). It accepts a library as having no callbacks into R when all of these hold:
+Without a summary, slinker reads the compiled library itself (PE, ELF or Mach-O). A library blocks when any of these holds:
 
-- Every function it takes from R's shared library is on slinker's list for that R version of functions that never run R code. A function that is not on the list blocks, and so does an R version without a list. R 4.6 has one.
-- It imports nothing that finds functions while running, such as `dlsym`, `dlopen`, `GetProcAddress` or `LoadLibrary`.
-- Every other library it loads belongs to R or the system, or passes the same check. One that slinker cannot find blocks.
+- It imports something that finds functions while running, such as `dlsym`, `dlopen`, `GetProcAddress` or `LoadLibrary`.
+- It loads another library that slinker cannot find. Every library that does not belong to R or the system gets the same check.
+- Slinker has no list of safe functions for that R version. R 4.6 has one.
+- It can run R code, and it can find a package by name (see below).
+
+The blocker names each function, library or text that caused it. This check covers only the build for the current platform, including for a Root.
+
+#### Libraries that cannot run R code
+
+A library has no callbacks into R when every function it takes from R's shared library is on slinker's list for that R version of functions that never run R code.
 
 "Never run R code" leaves out two kinds of code. The first is R's own code in methods that looks up S4 classes, which `Rf_setAttrib` can run. The second is code that someone else chose: handlers for errors, warnings and interrupts, finalizers run by the garbage collector, event handlers, a promise or active binding stored as `.Random.seed`, a promise in a list used as names or converted by `Rf_coerceVector`, and the C methods of an ALTREP object, user-defined environment, output connection or random number generator. Functions that build closures, read or write other environment bindings, or register an R function as a finalizer are not on the list.
 
-A library that imports nothing able to set a class creates no classed objects. Printing, warnings and random numbers are effects on the session. They are accepted, except where a Linked load hook calls a library that can cause them. Slinker does not check whether a library's own `R_init_*` function causes them.
+Such a library that also imports nothing able to set a class creates no classed objects.
 
-This check covers only the build for the current platform, including for a Root. The blocker names each function or library that prevented the proof.
+#### Libraries that can run R code
+
+Any other library can run R code. Slinker keeps every name of the package's namespace that appears in the library's loaded data, including the names it imports, and treats each as called with unknown arguments. A name counts wherever it appears, even inside a longer string, because compilers can store one name as the end of another.
+
+A name that the library builds while running can be missed. Calling a function that slinker dropped raises an error saying slinker removed it.
+
+The library blocks if it contains the name of a function that finds a package, such as `R_FindNamespace`, `R_GetCCallable`, `asNamespace` or `system.file`, or `pkg::` for the package itself or one it declares. The original package may be absent or another version when the generated package runs.
+
+#### Effects during load
+
+Printing, warnings, random numbers and running R code are effects on the session. They are accepted, except where a Linked load hook calls a library that can cause them. Slinker does not check whether a library's own `R_init_*` function causes them.
 
 ### Native effect summaries
 

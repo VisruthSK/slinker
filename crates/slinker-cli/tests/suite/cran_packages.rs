@@ -17,6 +17,46 @@ fn rebus_numbers_links_rebus_base() {
 }
 
 #[test]
+fn rformatter_links_formatr() {
+    LinkedSuite {
+        package: "RFormatter",
+        linked: &["formatR"],
+        checks: &[Check::Testthat],
+    }
+    .assert_links();
+}
+
+#[test]
+fn cttvis_links_ctt() {
+    LinkedSuite {
+        package: "CTTvis",
+        linked: &["CTT"],
+        checks: &[Check::Testthat],
+    }
+    .assert_links();
+}
+
+#[test]
+fn covequal_links_rmtstat_and_corpcor() {
+    LinkedSuite {
+        package: "covequal",
+        linked: &["RMTstat", "corpcor"],
+        checks: &[Check::Testthat],
+    }
+    .assert_links();
+}
+
+#[test]
+fn transformer_links_attention() {
+    LinkedSuite {
+        package: "transformer",
+        linked: &["attention"],
+        checks: &[Check::Testthat],
+    }
+    .assert_links();
+}
+
+#[test]
 fn rslurm_blocks_on_escaping_namespaces() {
     LinkedSuite {
         package: "rslurm",
@@ -83,14 +123,15 @@ fn doubt_blocks_on_a_computed_lookup() {
 }
 
 #[test]
-fn config_blocks_on_unaudited_yaml_native_code() {
+fn config_blocks_on_code_it_evaluates() {
     LinkedSuite {
         package: "config",
         linked: &["yaml"],
         checks: &[],
     }
     .assert_blocks(&[
-        "UnknownNativeEffects in yaml: native component `yaml` has unanalyzed C-to-R callbacks",
+        "EnvironmentMutation in config::get: runtime closure or environment construction is not established",
+        "SemanticAmbiguity in config::get: eval() executable code and environment are not established",
     ]);
 }
 
@@ -124,19 +165,24 @@ fn here_blocks_on_evaluated_rprojroot_code() {
 
 #[test]
 fn voucher_blocks_on_unproven_cli_and_fs_behavior() {
-    LinkedSuite {
-        package: "voucher",
-        linked: &["cli", "fs"],
-        checks: &[],
-    }
-    .assert_blocks(&[
+    let mut expected = vec![
         "DynamicLookup in cli::find_function_symbol: exists() looks up a name that is not a static string",
         "DynamicLookup in fs::register_s3_method: get() looks up a name that is not a static string",
         "asNamespace() with an unproven namespace name",
         "getNamespaceVersion() with a dynamic package name can name a Linked package",
         "UnknownNativeEffects in cli: native component `cli` has unanalyzed C-to-R callbacks",
-        "UnknownNativeEffects in fs: native component `fs` has unanalyzed C-to-R callbacks",
-    ]);
+    ];
+    if !cfg!(target_os = "linux") {
+        expected.push(
+            "UnknownNativeEffects in fs: native component `fs` has unanalyzed C-to-R callbacks",
+        );
+    }
+    LinkedSuite {
+        package: "voucher",
+        linked: &["cli", "fs"],
+        checks: &[],
+    }
+    .assert_blocks(&expected);
 }
 
 struct LinkedSuite<'a> {
