@@ -148,5 +148,19 @@ for (family in families) for (class in family) {
     report(method, created_by(method), c(family, always))
   }
 }
+libraries <- c(
+  file.path(R.home("bin"), "R.dll"),
+  file.path(R.home("lib"), c("libR.so", "libR.dylib")),
+  file.path(R.home("bin"), "exec", "R")
+)
+library <- libraries[file.exists(libraries)][1L]
+bytes <- readBin(library, "raw", file.size(library))
+bytes[bytes < as.raw(0x20) | bytes > as.raw(0x7e)] <- as.raw(0x0a)
+words <- strsplit(rawToChar(bytes), "\n", fixed = TRUE)[[1L]]
+raised <- grep("^[A-Za-z]+(Error|Warning|Condition)$", unique(words), value = TRUE)
+raised <- setdiff(raised, c("GetLastError", "SetLastError"))
+stopifnot("subscriptOutOfBoundsError" %in% raised)
+report(library, raised, always)
+
 writeLines(problems)
 if (length(problems)) quit(status = 1L)

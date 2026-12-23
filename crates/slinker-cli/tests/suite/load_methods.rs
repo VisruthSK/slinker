@@ -168,6 +168,43 @@ fn a_method_the_hook_registers_runs_only_for_an_object_of_its_class() {
 }
 
 #[test]
+fn an_error_r_raises_runs_its_method() {
+    for (class, expression) in [
+        ("subscriptOutOfBoundsError", "list()[[1]]"),
+        ("notSubsettableError", "sum[1]"),
+        ("missingArgError", "(function(z) z)()"),
+    ] {
+        let fixture = fixture(
+            &format!("S3method(as.character, {class})\n"),
+            &format!("as.character.{class} <- function(x, ...) {{ cat('ran\\n'); 'error' }}"),
+            &format!("tryCatch({expression}, error = function(x) as.character(x))"),
+        );
+        let result = fixture.build();
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert!(!result.status.success(), "{class} was accepted");
+        assert!(
+            stderr.contains("Linked load hook runs `cat`"),
+            "{class}: {stderr}"
+        );
+    }
+}
+
+#[test]
+fn a_method_that_changes_its_dispatch_class_runs_the_other_method() {
+    let fixture = fixture(
+        "S3method(as.list, noisy)\nS3method(as.list, quiet)\n",
+        &format!(
+            "{METHOD}\nas.list.quiet <- function(x, ...) {{ .Class <- 'noisy'; NextMethod() }}"
+        ),
+        "sapply(structure(list(1), class = 'quiet'), identity)",
+    );
+    let result = fixture.build();
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(!result.status.success(), "the method was accepted");
+    assert!(stderr.contains("Linked load hook runs `cat`"), "{stderr}");
+}
+
+#[test]
 fn a_method_registered_under_a_computed_class_runs() {
     assert_blocks(
         "",

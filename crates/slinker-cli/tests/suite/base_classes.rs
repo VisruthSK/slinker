@@ -1,6 +1,6 @@
 use crate::common::{discover_r_home, r_executable};
 use slinker_core::base_classes::{
-    APPLIERS, CLASSLESS, CONDITIONS, FAMILIES, HOLDERS, OPTION_CONSUMERS,
+    APPLIERS, BINDERS, CLASSLESS, CONDITIONS, FAMILIES, HOLDERS, OPTION_CONSUMERS,
 };
 use std::path::Path;
 use std::process::Command;
@@ -13,6 +13,7 @@ fn base_functions_create_only_the_classes_slinker_lists() {
         .iter()
         .copied()
         .chain(APPLIERS.iter().map(|applier| applier.name))
+        .chain(BINDERS.iter().map(|(name, ..)| *name))
         .chain(OPTION_CONSUMERS.iter().map(|consumer| consumer.name))
         .map(str::to_owned)
         .chain(

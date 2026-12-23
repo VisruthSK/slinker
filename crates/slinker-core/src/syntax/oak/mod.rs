@@ -160,7 +160,7 @@ fn fixed_names(index: &SemanticIndex, calls: &[CallSite], effects: &[SyntaxEffec
     for scope in index.scope_ids() {
         for (_, definition) in index.definitions(scope).iter() {
             let name = index.symbols(scope).symbol(definition.symbol()).name();
-            if !seen.insert(name) {
+            if !seen.insert(name) || name == ".Class" {
                 rebound.insert(name.into());
             }
         }

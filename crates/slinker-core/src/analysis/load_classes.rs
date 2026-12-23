@@ -5,7 +5,7 @@ use super::resolution::{BindingTarget, MetadataBinding, Resolution};
 use super::state::{AnalyzerState, ParsedSite};
 use crate::Result;
 use crate::analysis::NodeId;
-use crate::base_classes::{APPLIERS, CLASSLESS, CONDITIONS, FAMILIES, HOLDERS, IMPLICIT};
+use crate::base_classes::{APPLIERS, BINDERS, CLASSLESS, CONDITIONS, FAMILIES, HOLDERS, IMPLICIT};
 use crate::package::{
     Atom, BindingName, ClassName, GenericName, HeldClasses, ObjectImage, PackageImage,
     PackageProvider, reachable_environment_labels,
@@ -23,6 +23,8 @@ pub(super) enum ClassSource {
     OptionPassedTo(GenericName),
     OptionInVariable,
     CallerFrame,
+    MayBindDispatchClass,
+    NextMethod,
     Dispatch(GenericName),
 }
 
@@ -58,6 +60,8 @@ impl ClassSource {
             Self::OptionPassedTo(generic) => format!("option passed to {generic}"),
             Self::OptionInVariable => "option in a variable".into(),
             Self::CallerFrame => "caller frame".into(),
+            Self::MayBindDispatchClass => ".Class".into(),
+            Self::NextMethod => "NextMethod".into(),
             Self::Dispatch(generic) => format!("UseMethod({generic})"),
         }
     }
@@ -101,15 +105,23 @@ impl OutsideMethods {
     pub(super) fn classes_from(&self, sources: &BTreeSet<ClassSource>) -> LoadClasses {
         let mut classes = BTreeSet::new();
         let mut generics = BTreeSet::new();
-        if sources.contains(&ClassSource::OptionInVariable)
-            && sources.contains(&ClassSource::CallerFrame)
+        let together = [
+            (ClassSource::OptionInVariable, ClassSource::CallerFrame),
+            (ClassSource::MayBindDispatchClass, ClassSource::NextMethod),
+        ];
+        if together
+            .iter()
+            .any(|(one, other)| sources.contains(one) && sources.contains(other))
         {
             return LoadClasses::Any;
         }
         for source in sources {
             match source {
                 ClassSource::Unknown(_) => return LoadClasses::Any,
-                ClassSource::OptionInVariable | ClassSource::CallerFrame => {}
+                ClassSource::OptionInVariable
+                | ClassSource::CallerFrame
+                | ClassSource::MayBindDispatchClass
+                | ClassSource::NextMethod => {}
                 ClassSource::OptionPassedTo(generic) => {
                     generics.insert(generic.clone());
                 }
@@ -323,7 +335,16 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 unknown
             });
         }
+        if let Some((_, formals, bound)) = BINDERS.iter().find(|(name, ..)| call.callee == *name) {
+            return Ok(match matched_static_arg(call, formals, bound) {
+                Some(StaticArg::String(name)) if name != ".Class" => Vec::new(),
+                _ => vec![ClassSource::MayBindDispatchClass],
+            });
+        }
         Ok(match call.callee.as_str() {
+            "NextMethod" if expression.fixed_names.contains(".Class") => {
+                vec![ClassSource::NextMethod]
+            }
             "structure" => named(structure_classes(expression, call)),
             "class<-" | "oldClass<-" => named(
                 call.arguments
@@ -415,6 +436,7 @@ fn depends_on_arguments(name: &str) -> bool {
             | ".Fortran"
             | "getOption"
             | "UseMethod"
+            | "NextMethod"
             | "registerS3method"
             | "baseenv"
             | "asNamespace"
@@ -422,6 +444,7 @@ fn depends_on_arguments(name: &str) -> bool {
             | "environment"
             | "parent.frame"
     ) || APPLIERS.iter().any(|applier| applier.name == name)
+        || BINDERS.iter().any(|(binder, ..)| *binder == name)
 }
 
 fn is_registration_target(expression: &ParsedExpression, call: &CallSite) -> bool {
