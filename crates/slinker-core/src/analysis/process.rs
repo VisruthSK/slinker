@@ -1,4 +1,4 @@
-use super::arguments::{matched_arg_index, matched_static_arg};
+use super::arguments::{looks_up_functions, matched_arg_index, matched_static_arg};
 use super::dependencies::MemberExecution;
 use super::dynamic_names::{CreatedName, CreatorOperation, NameCreator};
 use super::need::WorkKey;
@@ -19,7 +19,7 @@ use crate::profile::{self, Counter, Probe};
 use crate::syntax::{
     ActiveBindingDef, CallSite, FunctionSource, NameRefKind, NamespaceInfoReceiver,
     ParsedExpression, ParsedRFile, SemanticIssueKind, SourceId, SourceKey, Span, StaticArg,
-    StaticEnvironment, SyntaxEffect, SyntaxEffectKind,
+    StaticEnvironment, SyntaxEffect, SyntaxEffectKind, TextRange,
 };
 use crate::{Error, Result};
 use std::sync::Arc;
@@ -1021,6 +1021,8 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 .calls
                 .starting_at(reference.span.start)
                 .any(|call| call.callee.as_str() == reference.name.as_str())
+                && !(reference.name == "parent.env"
+                    && is_applied_to_elements(expression, reference.span))
             {
                 self.evaluator_value(
                     site.node,
@@ -1655,5 +1657,16 @@ fn uses_own_frame(expression: &ParsedExpression) -> bool {
                             | "sys.function"
                     )
             })
+    })
+}
+
+fn is_applied_to_elements(expression: &ParsedExpression, function: TextRange) -> bool {
+    expression.calls.iter().any(|call| {
+        looks_up_functions(&call.callee)
+            && !matches!(call.callee.as_str(), "do.call" | "match.fun")
+            && call
+                .arguments
+                .iter()
+                .any(|argument| argument.span == Some(function))
     })
 }
