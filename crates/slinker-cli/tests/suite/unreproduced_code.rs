@@ -99,11 +99,19 @@ fn code_in_do_call_arguments_that_looks_up_names_blocks() {
         "c(list(quote(get('hidden'))), 1)",
         "list(quote(base::get('hidden')))",
         "list(quote(stats::as.formula('y ~ x')))",
+        "list(quote(x('hidden')))",
+        "list(quote(inner(x('hidden'))))",
+        "list(quote(x$run('hidden')))",
+        "list(bquote(x(.(1))))",
+        "list(call('x', 'hidden'))",
+        "list(as.call(list(quote(x), 'hidden')))",
+        "list(quote(held('hidden')))",
+        "list(quote(1 %x% 2))",
     ];
     let code = arguments
         .iter()
         .enumerate()
-        .map(|(case, argument)| format!("export_{case} <- function(x) do.call(same, {argument})\n"))
+        .map(|(case, argument)| format!("export_{case} <- function(x) {{ held <- function(n) n; `%x%` <- x; do.call(same, {argument}) }}\n"))
         .collect::<String>();
     let calls = (0..arguments.len())
         .map(|case| format!("linkdep::export_{case}(x)"))

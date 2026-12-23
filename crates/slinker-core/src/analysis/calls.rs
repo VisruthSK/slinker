@@ -1280,6 +1280,10 @@ impl<P: PackageProvider> AnalyzerState<P> {
         for element in code_arguments(expression, call) {
             if builds_code_from_unread_names(&expression.calls, element)
                 || element.callee == "substitute" && !expression.parameters.is_empty()
+                || expression
+                    .quoted_local_calls
+                    .iter()
+                    .any(|local| element.span.contains_range(*local))
             {
                 return Ok(true);
             }

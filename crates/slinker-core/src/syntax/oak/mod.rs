@@ -34,6 +34,7 @@ mod guards;
 mod namespace;
 mod options;
 mod proofs;
+mod quoted_calls;
 mod removal;
 #[cfg(test)]
 #[path = "../../../tests/unit/syntax/oak/parser.rs"]
@@ -56,6 +57,7 @@ use namespace::{
 };
 use options::{collect_option_reads, collect_option_settings};
 use proofs::is_base_call;
+use quoted_calls::quoted_local_calls;
 use removal::{Removals, rebound_dispatch_state};
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -408,6 +410,7 @@ fn translate_index(
     );
     drop(effects_span);
     let quoted_names = quoted_names(index, &declarations);
+    let quoted_local_calls = quoted_local_calls(index, &expressions, &quoted_names);
 
     let parameters = statement_expressions(&root.statements())
         .find_map(|expression| outer_function(&expression))
@@ -464,6 +467,7 @@ fn translate_index(
                 fixed_names,
                 references: exact(references),
                 quoted_names,
+                quoted_local_calls,
                 package_refs: exact(package_refs),
                 resource_refs: exact(resource_refs),
                 calls,
