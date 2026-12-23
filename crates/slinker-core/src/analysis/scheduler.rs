@@ -101,6 +101,13 @@ impl<K: Eq + Hash + Clone> Machine<K> {
         }
     }
 
+    pub(super) fn is_running_here(&self, key: &K) -> bool {
+        matches!(
+            self.table().phases.get(key),
+            Some(Phase::Running(owner)) if *owner == std::thread::current().id()
+        )
+    }
+
     pub(super) fn release_claim(&self, key: &K) {
         let mut table = self.table();
         table.phases.insert(key.clone(), Phase::Done);

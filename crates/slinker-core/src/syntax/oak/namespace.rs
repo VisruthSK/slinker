@@ -1,3 +1,4 @@
+use super::enclosures::FunctionSources;
 use super::{
     Declarations, IfRegion, OakParseContext, Translation, ast_span, call_arguments, is_base_call,
     lexical_scope, node_name, node_range, phase_for_scope, sole_positional_argument, static_arg_of,
@@ -13,7 +14,6 @@ use crate::syntax::source::TextRange;
 use air_r_syntax::{AnyRExpression, RBinaryExpression, RNamespaceExpression};
 use biome_rowan::{AstNode, AstSeparatedList};
 use oak_semantic::semantic_index::{CallKind, NamespaceAccessKind, SemanticIndex};
-use oak_semantic::value_origins::ValueOrigins;
 use rustc_hash::FxHashMap;
 
 const NAMESPACE_INFO: &str = ".__NAMESPACE__.";
@@ -229,7 +229,7 @@ pub(super) fn namespace_access_facts(
 pub(super) fn collect_active_bindings(
     context: &OakParseContext,
     calls: &Calls,
-    values: &ValueOrigins<'_>,
+    sources: &FunctionSources<'_>,
     expressions: &[AnyRExpression],
     if_regions: &[IfRegion],
 ) -> Vec<ActiveBindingDef> {
@@ -249,7 +249,7 @@ pub(super) fn collect_active_bindings(
         let Some(target_argument) = call.arguments.get(2) else {
             continue;
         };
-        let target = environment_target(context, calls, values, expressions, target_argument);
+        let target = environment_target(context, calls, sources, expressions, target_argument);
         let Some(target) = target else {
             continue;
         };
@@ -273,7 +273,7 @@ pub(super) fn collect_active_bindings(
 fn environment_target(
     context: &OakParseContext,
     calls: &Calls,
-    values: &ValueOrigins<'_>,
+    sources: &FunctionSources<'_>,
     expressions: &[AnyRExpression],
     argument: &CallArgument,
 ) -> Option<StaticEnvironment> {
@@ -281,32 +281,18 @@ fn environment_target(
     let expression = expressions
         .iter()
         .find(|expression| node_range(*expression) == range)?;
-    let origins = values.of(expression);
+    let origins = sources.values.of(expression);
     let [producer] = origins.expressions.as_slice() else {
         return None;
     };
     if !origins.is_complete || !origins.free_names.is_empty() {
         return None;
     }
-    static_environment(context, calls.spanning(node_range(producer))?)
-}
-
-fn static_environment(context: &OakParseContext, call: &CallSite) -> Option<StaticEnvironment> {
-    if !is_base_call(context, call) {
-        return None;
-    }
-    match (
-        call.callee.as_str(),
-        call.arguments.first()?.value.as_ref()?,
-    ) {
-        ("asNamespace" | "getNamespace", StaticArg::String(package)) => {
-            Some(StaticEnvironment::Namespace(package.into()))
-        }
-        ("environment", StaticArg::Symbol(binding)) => {
-            Some(StaticEnvironment::ClosureBinding(binding.into()))
-        }
-        _ => None,
-    }
+    let call = calls.spanning(node_range(producer))?;
+    is_base_call(context, call)
+        .then(|| static_environment(call, sources, calls))
+        .flatten()
+        .filter(|target| *target != StaticEnvironment::Unproved)
 }
 
 fn formal_argument<'a>(
@@ -328,28 +314,32 @@ fn formal_argument<'a>(
 
 pub(super) fn collect_namespace_uses(
     expressions: &[AnyRExpression],
-    values: &ValueOrigins<'_>,
+    sources: &FunctionSources<'_>,
     calls: &Calls,
     declarations: &Declarations,
 ) -> Vec<NamespaceUse> {
     let mut uses = Vec::new();
-    if !calls
+    let producers = calls
         .iter()
-        .any(|call| static_environment_candidate(call).is_some())
-    {
+        .filter_map(|call| {
+            Some((
+                call.span,
+                (static_environment(call, sources, calls)?, call.id()),
+            ))
+        })
+        .collect::<FxHashMap<_, _>>();
+    if producers.is_empty() {
         return uses;
     }
-    let produced_by = |expression: &AnyRExpression| {
-        let call = calls.spanning(node_range(expression))?;
-        Some((static_environment_candidate(call)?, call.id()))
-    };
+    let produced_by = |expression: &AnyRExpression| producers.get(&node_range(expression)).cloned();
     for expression in expressions {
         let span = ast_span(expression);
         if declarations.is_inert(span.start) {
             continue;
         }
         let producers = match expression {
-            AnyRExpression::RIdentifier(_) => values
+            AnyRExpression::RIdentifier(_) => sources
+                .values
                 .of(expression)
                 .expressions
                 .iter()
@@ -416,9 +406,14 @@ pub(super) fn collect_namespace_uses(
                         .map(|(position, _)| (call, position))
                 })
             {
+                let peer = 1usize
+                    .checked_sub(argument)
+                    .and_then(|other| call.arguments.get(other)?.span)
+                    .and_then(|span| sources.producing_call(span, calls));
                 operation = NamespaceUseKind::Argument {
                     call: call.id(),
                     index: argument,
+                    peer,
                 };
             }
             uses.push(NamespaceUse {
@@ -432,7 +427,11 @@ pub(super) fn collect_namespace_uses(
     uses
 }
 
-fn static_environment_candidate(call: &CallSite) -> Option<StaticEnvironment> {
+fn static_environment(
+    call: &CallSite,
+    sources: &FunctionSources<'_>,
+    calls: &Calls,
+) -> Option<StaticEnvironment> {
     match call.callee.as_str() {
         "asNamespace" | "getNamespace" | "loadNamespace" => {
             let formals: &[&str] = match call.callee.as_str() {
@@ -454,12 +453,7 @@ fn static_environment_candidate(call: &CallSite) -> Option<StaticEnvironment> {
                 _ => Some(StaticEnvironment::Unproved),
             }
         }
-        "environment" => match formal_argument(call, &["fun"], "fun")?.value.as_ref()? {
-            StaticArg::Symbol(binding) => {
-                Some(StaticEnvironment::ClosureBinding(binding.as_str().into()))
-            }
-            _ => None,
-        },
+        "environment" => sources.environment(formal_argument(call, &["fun"], "fun")?.span?, calls),
         "baseenv" | "baseNamespaceEnv" => Some(StaticEnvironment::Namespace("base".into())),
         _ => None,
     }
