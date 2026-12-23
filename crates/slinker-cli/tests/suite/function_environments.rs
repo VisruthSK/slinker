@@ -158,6 +158,29 @@ fn a_function_reads_its_own_namespace_through_its_enclosure() {
 }
 
 #[test]
+fn a_nested_function_reads_its_namespace_through_both_enclosures() {
+    let fixture = fixture(&format!(
+        "{HELPERS}run <- function() (function() parent.env(parent.env(environment()))$secret())()\n"
+    ));
+    assert_success(&fixture.build(), "build nested enclosures");
+    fixture.assert_behavior("stopifnot(identical(linkroot::use(), 42))");
+}
+
+#[test]
+fn a_function_that_returns_a_namespace_blocks_as_a_value() {
+    for body in [
+        "{ enclosing <- topenv; enclosing()$secret() }",
+        "do.call('topenv', list())$secret()",
+        "{ enclosing <- parent.env; enclosing(environment())$secret() }",
+    ] {
+        assert_blocks(
+            &format!("{HELPERS}run <- function() {body}\n"),
+            "is used as a value",
+        );
+    }
+}
+
+#[test]
 fn an_enclosing_namespace_only_has_proven_uses() {
     for body in [
         "length(as.list(topenv(), all.names = TRUE))",

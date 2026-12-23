@@ -635,6 +635,14 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     problem =
                         Some("writes a platform namespace; semantic callees are not stable".into());
                 }
+                (NamespaceTarget::Base, NamespaceAction::Read(name)) => self.evaluator_value(
+                    observation.node,
+                    observation.owner,
+                    None,
+                    &Resolution::Static(BindingTarget::Base),
+                    &name,
+                    &usage.span.in_source(observation.source),
+                ),
                 (NamespaceTarget::Base | NamespaceTarget::Complete, _) => {}
                 (NamespaceTarget::Package(package), NamespaceAction::Write(name)) => {
                     if self.packages.is_external(package) {

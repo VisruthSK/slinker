@@ -963,6 +963,20 @@ impl<P: PackageProvider> AnalyzerState<P> {
             }) {
                 continue;
             }
+            if site.package == self.root
+                && reference.kind == NameRefKind::External
+                && super::namespace_use::changed_root_binding(&reference.name)
+            {
+                self.diagnostic(
+                    site.node,
+                    site.package,
+                    Some(site.binding),
+                    RejectCode::UnsupportedRootTransformation,
+                    "observes generated Root support bindings",
+                    Some(reference.span.in_source(site.source)),
+                );
+                continue;
+            }
             let resolved = self.resolve_lexical_name(
                 site.package,
                 site.image,
@@ -1062,7 +1076,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
             )?;
             let platform_value = match reference.package.as_str() {
                 "base" => Some(BindingTarget::Base),
-                "utils" => {
+                "methods" | "utils" => {
                     self.known_package(&reference.package)
                         .map(|package| BindingTarget::External {
                             package,

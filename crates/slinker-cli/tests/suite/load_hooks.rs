@@ -63,6 +63,15 @@ fn a_load_hook_may_not_change_the_session() {
         ("state$option <- l10n_info()", "l10n_info"),
         ("state$option <- Sys.localeconv()", "Sys.localeconv"),
         ("close(pipe('echo hook'))", "pipe"),
+        ("print.function(anchor)", "print.function"),
+        ("traceback(1)", "traceback"),
+        ("dump('anchor', '')", "dump"),
+        (".NotYetUsed('a', error = FALSE)", ".NotYetUsed"),
+        ("methods::show(1)", "show"),
+        ("utils::write.table(1)", "write.table"),
+        ("utils::write.csv(1)", "write.csv"),
+        ("utils::timestamp()", "timestamp"),
+        ("utils::txtProgressBar()", "txtProgressBar"),
     ] {
         assert_blocks(effect, operation);
     }

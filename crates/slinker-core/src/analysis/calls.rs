@@ -2,7 +2,8 @@ use super::arguments::{
     affects_or_reads_the_session, call_affects_or_reads_the_session, declared_callables,
     declared_strings, default_function, evaluates_its_arguments, looks_up_functions,
     matched_arg_index, matched_static_arg, namespace_formal, only_package_argument,
-    reflective_name_formals, static_package_arg, static_string_arg,
+    queries_the_library_or_session, reflective_name_formals, returns_a_namespace,
+    static_package_arg, static_string_arg, takes_a_package_name,
 };
 use super::discovery::Discovered;
 use super::dynamic_names::{CreatedName, CreatorOperation, NameCreator};
@@ -436,6 +437,12 @@ impl<P: PackageProvider> AnalyzerState<P> {
             "packageVersion" => self.identity_query(caller.source, from, current, call, true),
             "packageDescription" => self.package_description(caller, call),
             "getFromNamespace" => {
+                self.fetched_platform_value(
+                    caller,
+                    call,
+                    &["x", "ns", "pos", "envir"],
+                    ("ns", "x"),
+                );
                 self.namespace_argument(caller, call, &["x", "ns", "pos", "envir"], "ns")
             }
             "assignInNamespace" => {
@@ -450,7 +457,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 );
                 self.namespace_argument(caller, call, &["x", "value", "ns", "pos", "envir"], "ns")
             }
-            "installed.packages" | "sessionInfo" | "getAnywhere" | "argsAnywhere" => {
+            name if queries_the_library_or_session("utils", name) => {
                 self.reflection.lock().observe_registry(ProcessObservation {
                     node: from,
                     package: current,
@@ -461,19 +468,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 Ok(())
             }
             "citation" => self.installed_package_query(caller, call, &["package"], "package"),
-            "str" => {
-                self.reflection
-                    .lock()
-                    .process_observations
-                    .push(ProcessObservation {
-                        node: from,
-                        package: current,
-                        binding: caller.binding.into(),
-                        operation: call.callee.as_str().into(),
-                        span: call.span.in_source(caller.source),
-                    });
-                Ok(())
-            }
+            "maintainer" => self.installed_package_query(caller, call, &["pkg"], "pkg"),
             "vignette" | "help" => {
                 self.installed_package_query(caller, call, &["topic", "package"], "package")
             }
@@ -761,28 +756,51 @@ impl<P: PackageProvider> AnalyzerState<P> {
         if matches!(resolved, Resolution::Static(BindingTarget::Base)) {
             self.option_value(from, current, binding, name, span);
         }
-        let observed = match resolved {
-            Resolution::Static(BindingTarget::Base) => affects_or_reads_the_session(name),
+        let (provider, name) = match resolved {
+            Resolution::Static(BindingTarget::Base) => ("base".into(), name),
             Resolution::Static(BindingTarget::External { package, binding }) => {
-                self.packages.name(*package) == "utils" && binding == "str"
+                (self.packages.name(*package), binding.as_str())
             }
-            _ => false,
+            _ => return,
         };
-        if observed {
+        let provider = provider.as_str();
+        let observation = || ProcessObservation {
+            node: from,
+            package: current,
+            binding: binding.unwrap_or(name).into(),
+            operation: name.into(),
+            span: span.clone(),
+        };
+        if affects_or_reads_the_session(provider, name) {
             self.reflection
                 .lock()
                 .process_observations
-                .push(ProcessObservation {
-                    node: from,
-                    package: current,
-                    binding: binding.unwrap_or(name).into(),
-                    operation: name.into(),
-                    span: span.clone(),
-                });
+                .push(observation());
         }
-        if matches!(resolved, Resolution::Static(BindingTarget::Base))
-            && evaluates_its_arguments(name)
-        {
+        if queries_the_library_or_session(provider, name) {
+            self.reflection.lock().observe_registry(observation());
+        }
+        if takes_a_package_name(provider, name) {
+            self.diagnostic(
+                from,
+                current,
+                binding,
+                RejectCode::DynamicPackageDiscovery,
+                format!("{name}() is used as a value, so it can name a Linked package"),
+                Some(span.clone()),
+            );
+        }
+        if returns_a_namespace(provider, name) {
+            self.diagnostic(
+                from,
+                current,
+                binding,
+                RejectCode::DynamicLookup,
+                format!("{name}() is used as a value, so the namespace it returns is unknown"),
+                Some(span.clone()),
+            );
+        }
+        if provider == "base" && evaluates_its_arguments(name) {
             self.diagnostic(
                 from,
                 current,
@@ -792,6 +810,39 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 Some(span.clone()),
             );
         }
+    }
+
+    fn fetched_platform_value(
+        &self,
+        caller: Caller<'_>,
+        call: &CallSite,
+        formals: &[&str],
+        (namespace, name): (&str, &str),
+    ) {
+        let (Some(StaticArg::String(namespace)), Some(StaticArg::String(name))) = (
+            matched_static_arg(call, formals, namespace),
+            matched_static_arg(call, formals, name),
+        ) else {
+            return;
+        };
+        let target = if namespace == "base" {
+            BindingTarget::Base
+        } else if let Some(package) = self.known_package(namespace) {
+            BindingTarget::External {
+                package,
+                binding: name.as_str().into(),
+            }
+        } else {
+            return;
+        };
+        self.evaluator_value(
+            caller.node,
+            caller.package,
+            Some(caller.binding),
+            &Resolution::Static(target),
+            name,
+            &call.span.in_source(caller.source),
+        );
     }
 
     pub(super) fn retain_reflective_name(
@@ -922,7 +973,20 @@ impl<P: PackageProvider> AnalyzerState<P> {
             } = fact.callee()
             {
                 self.reject_external_caller_reflection(site, *package, external_binding, call)?;
-                match self.packages.name(*package).as_str() {
+                let provider = self.packages.name(*package);
+                if call_affects_or_reads_the_session(&provider, external_binding, call) {
+                    self.reflection
+                        .lock()
+                        .process_observations
+                        .push(ProcessObservation {
+                            node: from,
+                            package: current,
+                            binding: binding.into(),
+                            operation: external_binding.as_str().into(),
+                            span: call.span.in_source(site.source),
+                        });
+                }
+                match provider.as_str() {
                     "utils" => self.utils_call(caller, call)?,
                     "rlang" => self.rlang_call(caller, call)?,
                     _ => {}
@@ -962,7 +1026,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 },
             );
         }
-        if call_affects_or_reads_the_session(call) {
+        if call_affects_or_reads_the_session("base", &call.callee, call) {
             self.reflection
                 .lock()
                 .process_observations
@@ -1050,6 +1114,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 self.namespace_info_query(caller, call)?;
             }
             "getExportedValue" => {
+                self.fetched_platform_value(caller, call, &["ns", "name"], ("ns", "name"));
                 self.namespace_argument(caller, call, &["ns", "name"], "ns")?;
             }
             "getNamespaceExports" | "getNamespaceName" | "getNamespaceVersion" => {
