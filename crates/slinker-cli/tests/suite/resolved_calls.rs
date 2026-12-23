@@ -702,6 +702,16 @@ fn root_namespace_enumeration_and_support_reads_block() {
     }
 }
 
+        (
+            "hookroot",
+            "run <- function() exists('.onLoad')\n",
+            "stopifnot(!hookroot::run())",
+        ),
+        (
+            "runtimeroot",
+            "run <- function() is.null(get0('.slinker_runtime'))\n",
+            "stopifnot(runtimeroot::run())",
+        ),
 #[test]
 fn namespace_enumeration_through_closure_and_partial_arguments_blocks() {
     for (name, code) in [

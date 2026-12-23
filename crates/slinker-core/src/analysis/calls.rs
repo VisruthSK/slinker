@@ -803,6 +803,17 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 | "getNamespaceImports"
                 | "getNamespaceInfo"
                 | ".Call"
+        if current == self.root && super::namespace_use::changed_root_binding(name) {
+            self.diagnostic(
+                from,
+                current,
+                None,
+                RejectCode::UnsupportedRootTransformation,
+                "observes generated Root support bindings",
+                Some(span.clone()),
+            );
+            return Ok(());
+        }
                 | ".External"
                 | ".External2"
                 | ".C"
