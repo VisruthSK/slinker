@@ -2,9 +2,9 @@ use crate::package::{Atom, BindingName, PackageName};
 use crate::profile::{self, Probe};
 use crate::syntax::facts::{
     CallArgument, CallSite, CallableName, CalleeKind, Calls, EvalPhase, FixedNames, FunctionFrame,
-    FunctionOrigin, LexicalBindingId, LexicalScopeId, NameRef, NameRefKind, ParsedExpression,
-    ParsedRFile, PinnedDefault, QuotedName, ResourceArguments, ResourcePackage, ResourceRef,
-    SemanticIssue, SemanticIssueKind, StaticArg, SyntaxEffect, SyntaxEffectKind,
+    FunctionOrigin, LexicalBindingId, LexicalScopeId, NameRef, NameRefKind, PackageRef,
+    ParsedExpression, ParsedRFile, PinnedDefault, QuotedName, ResourceArguments, ResourcePackage,
+    ResourceRef, SemanticIssue, SemanticIssueKind, StaticArg, SyntaxEffect, SyntaxEffectKind,
 };
 use crate::syntax::source::{SourceId, TextRange};
 use air_r_parser::{RParserOptions, parse};
@@ -31,6 +31,7 @@ mod guards;
 mod namespace;
 mod options;
 mod proofs;
+mod removal;
 #[cfg(test)]
 #[path = "../../../tests/unit/syntax/oak/parser.rs"]
 mod tests;
@@ -50,6 +51,7 @@ use namespace::{
 };
 use options::collect_option_settings;
 use proofs::is_base_call;
+use removal::{Removals, rebound_dispatch_state};
 
 #[derive(Debug, Default, Clone, Copy)]
 pub struct OakParser;
@@ -185,14 +187,14 @@ fn fixed_names(
         .iter()
         .filter(|effect| effect.kind == SyntaxEffectKind::SuperAssignment)
         .filter_map(|effect| effect.target.as_deref().map(Atom::from))
-        .collect::<BTreeSet<_>>();
-    for scope in index.scope_ids() {
         .chain(
             expressions
                 .iter()
                 .filter_map(modified_name)
                 .map(|name| Atom::from(name.as_str())),
         )
+        .collect::<BTreeSet<_>>();
+    for scope in index.scope_ids() {
         for (_, definition) in index.definitions(scope).iter() {
             let name = index.symbols(scope).symbol(definition.symbol()).name();
             if !seen.insert(name) {
@@ -314,7 +316,8 @@ fn translate_index(
     let declarations = profile::scoped(Probe::ParseDeclarations, || {
         collect_declarations(&function_calls, context, index)
     });
-    let live_uses = collect_live_uses(index, context, &declarations);
+    let removals = Removals::collect(&function_calls, context, index);
+    let live_uses = collect_live_uses(index, context, &declarations, &removals);
     let values = ValueOrigins::new(root, index);
 
     let calls_by_use = function_calls
@@ -402,6 +405,8 @@ fn translate_index(
     let namespace_info_reads = collect_namespace_info_reads(&expressions, &declarations);
     let mut issues = translate_diagnostics(index);
     issues.extend(declarations.issues);
+    issues.extend(removals.issues);
+    issues.extend(rebound_dispatch_state(index, &function_calls));
     issues.extend(shadowed_control_forms(
         context,
         &nodes,
@@ -489,6 +494,7 @@ fn collect_live_uses<'a>(
     index: &'a SemanticIndex,
     context: &OakParseContext,
     declarations: &Declarations,
+    removals: &Removals,
 ) -> Vec<LiveUse<'a>> {
     let mut live_uses = Vec::new();
     let syntax_uses = index
@@ -514,7 +520,7 @@ fn collect_live_uses<'a>(
             let range = use_site.range();
             let start = text_offset(range.start());
             let end = text_offset(range.end());
-            live_uses.push(LiveUse {
+            let mut live_use = LiveUse {
                 name,
                 start,
                 end,
@@ -522,7 +528,13 @@ fn collect_live_uses<'a>(
                 use_id,
                 callee_kind: callee_kind(index, scope, use_id),
                 phase,
-            });
+            };
+            if live_use.callee_kind == CalleeKind::DefinitelyLexical
+                && removals.may_unbind(index, &live_use)
+            {
+                live_use.callee_kind = CalleeKind::ConditionalFallthrough;
+            }
+            live_uses.push(live_use);
         }
     }
     live_uses

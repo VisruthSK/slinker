@@ -1,0 +1,75 @@
+use crate::common::{LinkedFixture, assert_success};
+
+fn fixture(linked: &str) -> LinkedFixture {
+    LinkedFixture::new(
+        ("export(run)\n", linked),
+        ("export(use)\n", "use <- function(...) linkdep::run(...)\n"),
+    )
+}
+
+#[test]
+fn a_removed_local_uncovers_the_namespace_binding() {
+    let fixture = fixture(
+        r#"
+called <- function() "namespace"
+value <- "namespace"
+listed <- "namespace"
+looped <- "namespace"
+run <- function() {
+  called <- function() "local"
+  value <- "local"
+  listed <- "local"
+  rm(called, "value")
+  rm(list = c("listed"))
+  seen <- character()
+  for (turn in 1:2) {
+    if (turn == 1) looped <- "local"
+    seen <- c(seen, looped)
+    if (turn == 1) rm(looped)
+  }
+  c(called(), value, listed, seen)
+}
+"#,
+    );
+    assert_success(&fixture.build(), "build removed locals");
+    fixture.assert_behavior(
+        "stopifnot(identical(linkroot::use(), c('namespace', 'namespace', 'namespace', 'local', 'namespace')))",
+    );
+}
+
+#[test]
+fn a_removed_local_uncovers_an_imported_binding() {
+    let fixture = LinkedFixture::new(
+        ("export(shared)\n", "shared <- function() 'imported'\n"),
+        (
+            "importFrom(linkdep, shared)\nexport(use)\n",
+            "use <- function() {\n  shared <- function() 'local'\n  rm(shared)\n  tryCatch(shared(), error = function(e) 'removed')\n}\n",
+        ),
+    );
+    assert_success(&fixture.build(), "build an uncovered import");
+    fixture.assert_behavior("stopifnot(identical(linkroot::use(), 'imported'))");
+}
+
+#[test]
+fn removing_a_computed_local_name_blocks() {
+    let fixture = fixture(
+        "value <- 'namespace'\nrun <- function(name) { value <- 'local'; rm(list = name); value }\n",
+    );
+    let result = fixture.build();
+    assert!(!result.status.success());
+    assert!(!fixture.output().exists());
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(
+        stderr.contains("removes local names computed at run time"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn removing_a_computed_name_from_another_environment_builds() {
+    let fixture = fixture(
+        "store <- new.env()\nrun <- function(name) { assign('kept', 1, envir = store); rm(list = name, envir = store); length(ls(store)) }\n",
+    );
+    assert_success(&fixture.build(), "build removal from a private environment");
+    fixture.assert_behavior("stopifnot(identical(linkroot::use('kept'), 0L))");
+}
