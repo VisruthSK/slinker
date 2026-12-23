@@ -66,6 +66,60 @@ fn an_unreached_external_import_of_a_package_reached_only_by_name_blocks() {
 }
 
 #[test]
+fn a_reached_external_import_loads_in_the_original_order() {
+    for (imports, seen, method) in [
+        (
+            "importFrom(linkdep, item, seen)\nimportFrom(extdep, unused)\n",
+            "nothing",
+            "external method",
+        ),
+        (
+            "importFrom(extdep, unused)\nimportFrom(linkdep, item, seen)\n",
+            "extdep",
+            "linked method",
+        ),
+    ] {
+        let fixture = LinkedFixture::with_external(
+            (
+                "export(item, seen)\nS3method(format, linkitem)\n",
+                &format!("{LINKED}format.linkitem <- function(x, ...) 'linked method'\n"),
+            ),
+            EXTERNAL,
+            (
+                &format!("{imports}export(use)\n"),
+                "use <- function() list(unused(), seen(), format(item()))\n",
+            ),
+        );
+        assert_success(
+            &fixture.build_with(&["--external", "extdep"]),
+            "build with a reached External import",
+        );
+        fixture.assert_behavior(&format!(
+            "stopifnot(identical(linkroot::use(), list(NULL, '{seen}', '{method}')))"
+        ));
+    }
+}
+
+#[test]
+fn a_linked_hook_runs_before_the_root_registers_methods() {
+    let fixture = LinkedFixture::new(
+        (
+            "export(run)\n",
+            "state <- new.env()\n.onLoad <- function(libname, pkgname) state$n <- length(sapply(structure(list(1), class = 'noisy'), identity))\nrun <- function() state$n\n",
+        ),
+        (
+            "importFrom(linkdep, run)\nS3method(as.list, noisy)\nexport(use)\n",
+            "as.list.noisy <- function(x, ...) list(1, 2, 3)\nuse <- function() run()\n",
+        ),
+    );
+    assert_success(
+        &fixture.build(),
+        "build with a Root method a hook could reach",
+    );
+    fixture.assert_behavior("stopifnot(identical(linkroot::use(), 1L))");
+}
+
+#[test]
 fn a_root_method_replaces_the_one_a_linked_package_registers() {
     let root = (
         "importFrom(linkdep, item)\nS3method(format, linkitem)\nexport(use)\n",

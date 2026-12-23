@@ -375,11 +375,12 @@ fn import_binding(
     local: &BindingName,
     target: BindingId,
 ) -> RExpr {
-    let delayed = match program.binding(target).state {
+    let copies_unevaluated = match program.binding(target).state {
         LinkBindingState::Source { code, .. } => program.code(code).form() == CodeForm::Delayed,
+        LinkBindingState::External { access, .. } => access == ExternalBindingAccess::Exported,
         _ => false,
     };
-    RExpr::new(if delayed {
+    RExpr::new(if copies_unevaluated {
         format!(
             "importIntoEnv({imports}, {}, {}, {})",
             r_string(local),
