@@ -50,6 +50,27 @@ is sound. All three are needed: leaving any one out leaves 40 to 56 effects.
 
 The two effects left are `options()` in `.onLoad` and `cat()` in `ansi_show_cursor()`.
 
+## Order of work
+
+None of the three fixes is built. Do them on one branch, and recount after each with
+`cargo dev load cli::ansi_strip` and `cargo dev blockers cli::ansi_strip`. The count barely
+moves until all three are in.
+
+1. **List members.** Record element names in the worker (`walk.rs`, `package/image.rs`).
+   Reuse `member_access` in `syntax/oak/namespace.rs` to read the field. `$` matches names
+   partially, so accept only an exact, unique name. Test a class with its own `$` method, a
+   list also used whole, a missing name, a duplicate name and a computed name.
+2. **The callr handler.** Follow fixed strings through parameters in `analysis/options.rs`,
+   only when every caller is known. Test a caller that passes a computed name.
+3. **S3 methods.** The registration edges come from `process_s3` in `analysis/activation.rs`,
+   and `load_reach` in `analysis/dependencies.rs` follows them. The classes and the reach
+   depend on each other, so repeat until neither grows. Methods for implicit classes and
+   `default` always count. Write one test for each source of classes listed above, and first
+   check that each one fails with the rule left out.
+
+Each fix accepts programs that block today, so compare original and generated behavior with
+the dependency absent, installed and loaded.
+
 ## The other blockers
 
 - `Sys.time()` and the timer thread in the load hook.
