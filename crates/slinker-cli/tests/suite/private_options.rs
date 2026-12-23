@@ -108,3 +108,45 @@ fn an_option_needs_a_matching_declaration() {
         "{stderr}"
     );
 }
+
+fn reads_through_a_parameter(code: &str) -> LinkedFixture {
+    LinkedFixture::new(
+        (
+            "export(run)\n",
+            &format!("{SETTER}\nrun <- function(name = 'none') pick(name)\n{code}\n"),
+        ),
+        (
+            "importFrom(linkdep, run)\nexport(use)\n",
+            "use <- function(name) run(name)\n",
+        ),
+    )
+}
+
+#[test]
+fn an_option_is_dropped_when_every_caller_passes_another_fixed_name() {
+    let fixture = reads_through_a_parameter(
+        "read <- function(option) getOption(option, 'unset')\nforward <- function(which) read(which)\npick <- function(name) c(read('reader.theme'), forward('reader.size'))",
+    );
+    assert_success(&fixture.build_with(&FLAG), "build");
+    let code = fixture.generated_code();
+    assert!(!code.contains("toupper"), "{code}");
+    fixture.assert_behavior(
+        "options(reader.theme = 'dark'); stopifnot(identical(linkroot::use('x'), c('dark', 'unset')))",
+    );
+}
+
+#[test]
+fn an_option_is_kept_when_a_caller_may_pass_its_name() {
+    for code in [
+        "read <- function(option) getOption(option)\npick <- function(name) { read('reader.theme'); read('reader.handler_message')('x') }",
+        "read <- function(option) getOption(option)\npick <- function(name) { read('reader.theme'); read(paste0('reader.', 'handler_message'))('x') }",
+        "read <- function(option) getOption(option)\npick <- function(name) { read('reader.theme'); lapply('reader.handler_message', read)[[1]]('x') }",
+        "read <- function(option) { option <- sub('theme', 'handler_message', option); getOption(option) }\npick <- function(name) read('reader.theme')('x')",
+        "read <- function(option = 'reader.handler_message') getOption(option)\npick <- function(name) { read('reader.theme'); read()('x') }",
+    ] {
+        let fixture = reads_through_a_parameter(code);
+        assert_success(&fixture.build_with(&FLAG), code);
+        assert!(fixture.generated_code().contains("toupper"), "{code}");
+        fixture.assert_behavior("stopifnot(identical(linkroot::use('x'), 'shown X'))");
+    }
+}

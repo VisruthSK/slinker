@@ -59,6 +59,7 @@ def manifest(checkout, revision):
     for name, spec in sorted(crate["dependencies"].items()):
         resolved = dependency(name, spec, workspace["dependencies"], revision)
         lines.append(f"{name} = {inline(resolved)}")
+    lines += ["", "[workspace]"]
     return "\n".join(lines) + "\n"
 
 

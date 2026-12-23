@@ -95,6 +95,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     "effectful runtime namespace activation has no established original import load boundary", None);
             }
         }
+        self.settle_member_calls()?;
         self.finalize_process_observations();
         let root = self.root;
         let retained = self
@@ -1045,6 +1046,40 @@ impl<P: PackageProvider> AnalyzerState<P> {
         let mut order = Vec::new();
         visit(self, self.root, namespaces, &mut HashSet::new(), &mut order)?;
         Ok(order)
+    }
+
+    fn settle_member_calls(&self) -> Result<()> {
+        if !self.dependencies.lock().has_member_calls() {
+            return Ok(());
+        }
+        let mut methods = HashSet::new();
+        let mut packages = self
+            .encountered
+            .lock()
+            .union(&self.external.lock())
+            .copied()
+            .collect::<BTreeSet<_>>();
+        for name in ["graphics", "grDevices", "methods", "stats", "utils"] {
+            packages.extend(self.packages.resolve(name)?);
+        }
+        packages.retain(|package| self.packages.name(*package) != "base");
+        for package in packages {
+            let index = self.packages.index(package)?;
+            methods.extend(index.binding_names.iter().cloned());
+            methods.extend(index.s3.iter().map(|registration| {
+                BindingName::from(format!(
+                    "{}.{}",
+                    registration.generic.name, registration.class
+                ))
+            }));
+        }
+        let dynamic_names = self.dynamic_names.lock();
+        self.dependencies.lock().settle_member_calls(|method| {
+            methods.contains(method)
+                || self.packages.is_base_binding(method)
+                || dynamic_names.can_create(method)
+        });
+        Ok(())
     }
 
     fn finalize_process_observations(&self) {

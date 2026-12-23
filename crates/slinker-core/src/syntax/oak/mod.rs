@@ -43,8 +43,8 @@ use context::SlinkerImportsResolver;
 use declarations::{Declarations, callable_name, collect_declarations, sole_positional_argument};
 use guards::{apply_guard_regions, hook_guard_regions, if_guard_regions};
 use namespace::{
-    collect_active_bindings, collect_namespace_info_reads, collect_namespace_uses,
-    namespace_access_facts,
+    collect_active_bindings, collect_member_calls, collect_namespace_info_reads,
+    collect_namespace_uses, namespace_access_facts,
 };
 use options::collect_option_settings;
 use proofs::is_base_call;
@@ -329,6 +329,7 @@ fn translate_index(
         collect_active_bindings(context, &calls, &values, &expressions, &if_regions);
     let option_settings = collect_option_settings(root, context, &calls);
     let namespace_uses = collect_namespace_uses(&expressions, &values, &calls, &declarations);
+    let member_calls = collect_member_calls(&expressions, &calls, index);
     drop(guards_span);
 
     let effects_span = profile::span(Probe::ParseEffects);
@@ -390,6 +391,7 @@ fn translate_index(
                 effects: exact(effects),
                 namespace_info_reads,
                 namespace_uses,
+                member_calls,
             }],
             issues,
             scope_parents: index

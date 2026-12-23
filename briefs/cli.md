@@ -23,53 +23,57 @@ graph edges and counts again, using `cargo dev load`:
 These are simulated counts. They show what a fix could clear, not that ignoring the edges
 is sound. All three are needed: leaving any one out leaves 40 to 56 effects.
 
-1. **List members.** `.onLoad` calls `err$onload_hook()`. `err` is a list of functions, and
-   reading it counts every member as run. The syntax side can name the field in `err$x`, but
-   the worker does not record element names. `err` has a class, so a `$` method for that
-   class must be ruled out. Any other use of `err` must still count every member.
-2. **The callr handler.** `--private-option` drops the handler only if no Linked code may
-   read the option. `code_theme_opt()` calls `getOption(option)` with a parameter, which may
-   name any option. Following the fixed strings its callers pass would settle it.
-3. **S3 methods.** Activating a namespace counts its registered methods as run. Calls to
-   `UseMethod()` and dispatching primitives add their own edges, but base closures do not:
-   `sapply()` can call an `as.list` method. The registration edges are the only protection
-   against that, so they cannot simply be removed.
+List members and the callr handler are built. A called list member is the only one counted at
+load, and fixed option names are followed through parameters. S3 methods are left:
 
-   **Decided:** count a registered method only if an object of its class could exist during
-   load. If slinker cannot tell which classes could exist, every method counts.
+Activating a namespace counts its registered methods as run. Calls to
+`UseMethod()` and dispatching primitives add their own edges, but base closures do not:
+`sapply()` can call an `as.list` method. The registration edges are the only protection
+against that, so they cannot simply be removed.
 
-   With the first two causes ignored, 73 cli functions remain in the reach. Scanning their
-   bodies for `structure()`, `class<-`, `attr<-` and similar calls found one class,
-   `cli-progress-bar`, and cli has no method for it. `cli_format()` methods for `character`,
-   `numeric` and `default` always count, because ordinary values dispatch to them. Keeping
-   those three still leaves 2 effects. The scan is a measurement, not a proof. A sound rule also has to
-   cover classes that come from:
-   - stored objects the load code reads, including the attributes of their members;
-   - values from outside the package, such as options, and results of External functions;
-   - C code, and class names that are computed.
+**Decided:** count a registered method only if an object of its class could exist during
+load. If slinker cannot tell which classes could exist, every method counts.
+
+With the first two causes ignored, 73 cli functions remain in the reach. Scanning their
+bodies for `structure()`, `class<-`, `attr<-` and similar calls found one class,
+`cli-progress-bar`, and cli has no method for it. `cli_format()` methods for `character`,
+`numeric` and `default` always count, because ordinary values dispatch to them. Keeping
+those three still leaves 2 effects. The scan is a measurement, not a proof. A sound rule also has to
+cover classes that come from:
+- stored objects the load code reads, including the attributes of their members;
+- values from outside the package, such as options, and results of External functions;
+- C code, and class names that are computed.
+
+**Decided on 2026-12-22:**
+
+- C code must declare the classes its results can have, in a new field of its
+  `SLINKER_NATIVE_SUMMARIES` entry. Without the declaration, every method counts. cli's count
+  therefore drops only once its C code has a summary.
+- An option value is harmless only if slinker proves it goes solely to base functions that do
+  not dispatch, such as `is.null()` and `identical()`. `isTRUE()` calls `length()` and
+  `is.na()`, which can dispatch, so methods of those two generics still count. Any other use
+  makes every method count.
+
+In the reach that is left, options are read by `is_dynamic_tty()`, `is_interactive()` and
+`get_spinner()`, and `.onLoad` calls `.Call()`, `getRversion()`, `Sys.time()`,
+`asNamespace()` and `environment()`. Each needs a rule for the classes it can return.
 
 The two effects left are `options()` in `.onLoad` and `cat()` in `ansi_show_cursor()`.
 
-## Order of work
+## Building the S3 rule
 
-None of the three fixes is built. Do them on one branch, and recount after each with
-`cargo dev load cli::ansi_strip` and `cargo dev blockers cli::ansi_strip`. The count barely
-moves until all three are in.
+The registration edges come from `process_s3` in `analysis/activation.rs`, and `load_reach` in
+`analysis/dependencies.rs` follows them. The classes and the reach depend on each other, so
+repeat until neither grows. Methods for implicit classes and `default` always count. Write one
+test for each source of classes listed above, and first check that each one fails with the
+rule left out. Compare original and generated behavior with the dependency absent, installed
+and loaded.
 
-1. **List members.** Record element names in the worker (`walk.rs`, `package/image.rs`).
-   Reuse `member_access` in `syntax/oak/namespace.rs` to read the field. `$` matches names
-   partially, so accept only an exact, unique name. Test a class with its own `$` method, a
-   list also used whole, a missing name, a duplicate name and a computed name.
-2. **The callr handler.** Follow fixed strings through parameters in `analysis/options.rs`,
-   only when every caller is known. Test a caller that passes a computed name.
-3. **S3 methods.** The registration edges come from `process_s3` in `analysis/activation.rs`,
-   and `load_reach` in `analysis/dependencies.rs` follows them. The classes and the reach
-   depend on each other, so repeat until neither grows. Methods for implicit classes and
-   `default` always count. Write one test for each source of classes listed above, and first
-   check that each one fails with the rule left out.
+Check first whether a hook that never mentions its own namespace can already miss a method:
+`sapply()` on a classed list can call a registered `as.list` method, and the registration
+edges are followed only when the hook reaches its namespace.
 
-Each fix accepts programs that block today, so compare original and generated behavior with
-the dependency absent, installed and loaded.
+`cargo dev load cli::ansi_strip --nodes` lists the reach, and `--why cli::NAME` shows a path.
 
 ## The other blockers
 

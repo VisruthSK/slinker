@@ -1,6 +1,6 @@
 use regex::Regex;
 use serde_json::Value;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 struct Node {
     label: String,
@@ -149,6 +149,54 @@ impl LoadGraph {
         seen
     }
 
+    fn is_cut(&self, cuts: &[Cut], from: u64, to: u64) -> bool {
+        cuts.iter().any(|cut| {
+            cut.from.is_match(&self.nodes[&from].label) && cut.to.is_match(&self.nodes[&to].label)
+        })
+    }
+
+    pub fn reached_labels(&self, cuts: &[Cut]) -> Vec<&str> {
+        let is_cut = |from: u64, to: u64| self.is_cut(cuts, from, to);
+        let mut nodes = self.walk(&is_cut, false);
+        if nodes.iter().any(|node| self.nodes[node].active) {
+            nodes = self.walk(&is_cut, true);
+        }
+        let mut labels = nodes
+            .iter()
+            .map(|node| self.nodes[node].label.as_str())
+            .collect::<Vec<_>>();
+        labels.sort_unstable();
+        labels
+    }
+
+    pub fn path_to(&self, cuts: &[Cut], label: &str) -> Option<Vec<&str>> {
+        let is_cut = |from: u64, to: u64| self.is_cut(cuts, from, to);
+        [false, true].into_iter().find_map(|runs_stored| {
+            let mut from = HashMap::new();
+            let mut pending = VecDeque::from(self.hooks.clone());
+            let mut seen = self.hooks.iter().copied().collect::<HashSet<_>>();
+            while let Some(node) = pending.pop_front() {
+                if self.nodes[&node].label == label {
+                    let mut path = vec![label_of(self, node)];
+                    let mut current = node;
+                    while let Some(previous) = from.get(&current) {
+                        path.push(label_of(self, *previous));
+                        current = *previous;
+                    }
+                    path.reverse();
+                    return Some(path);
+                }
+                for (to, stored) in self.edges.get(&node).into_iter().flatten() {
+                    if (runs_stored || !stored) && !is_cut(node, *to) && seen.insert(*to) {
+                        from.insert(*to, node);
+                        pending.push_back(*to);
+                    }
+                }
+            }
+            None
+        })
+    }
+
     pub fn gateways(&self) -> Vec<(usize, &str)> {
         let total = self.reach(&[]).effects.len();
         let mut gateways = self
@@ -164,6 +212,10 @@ impl LoadGraph {
         gateways.sort_unstable_by(|left, right| right.0.cmp(&left.0).then(left.1.cmp(right.1)));
         gateways
     }
+}
+
+fn label_of(graph: &LoadGraph, node: u64) -> &str {
+    graph.nodes[&node].label.as_str()
 }
 
 pub fn report(graph: &LoadGraph, cuts: &[Cut]) {

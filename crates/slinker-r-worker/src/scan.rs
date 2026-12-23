@@ -10,7 +10,8 @@ use slinker_core::package::{
     PrivateEnvironmentImage, UnsupportedObject,
 };
 use slinker_core::worker::protocol::{NormalizedSource, WorkerNormalization};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::num::NonZeroUsize;
 
 const MAX_DEPTH: usize = 128;
 
@@ -317,6 +318,7 @@ impl<'a> ObjectScanner<'a> {
             .into_iter()
             .map(ClassName::from)
             .collect();
+        image.uniquely_named_closures = uniquely_named_closures(&object);
         Ok(image)
     }
 
@@ -546,6 +548,28 @@ impl<'a> ObjectScanner<'a> {
         );
         Ok(())
     }
+}
+
+fn uniquely_named_closures(object: &RObject) -> BTreeMap<BindingName, NonZeroUsize> {
+    if harp::utils::r_typeof(object.sexp) != libr::VECSXP || object.is_s4() || object.is_altrep() {
+        return BTreeMap::new();
+    }
+    let names = object.names().unwrap_or_default();
+    let mut uses = HashMap::<&str, usize>::new();
+    for name in names.iter().flatten() {
+        *uses.entry(name).or_default() += 1;
+    }
+    names
+        .iter()
+        .zip(0..harp::object::r_length(object.sexp))
+        .filter_map(|(name, index)| {
+            let name = name.as_deref().filter(|name| !name.is_empty())?;
+            let is_closure =
+                harp::utils::r_typeof(harp::object::list_get(object.sexp, index)) == libr::CLOSXP;
+            let position = NonZeroUsize::new(usize::try_from(index).ok()?.checked_add(1)?)?;
+            (is_closure && uses[name] == 1).then(|| (BindingName::from(name), position))
+        })
+        .collect()
 }
 
 fn member_issue(path: &MemberPath, kind: ObjectIssueKind, detail: &str) -> ObjectIssue {
