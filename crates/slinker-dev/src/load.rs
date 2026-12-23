@@ -1,22 +1,37 @@
 use regex::Regex;
 use serde_json::Value;
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
 struct Node {
     label: String,
-    active: bool,
+    runs_when_read: Vec<u64>,
 }
 
 struct Effect {
     node: u64,
     operation: String,
-    stored: bool,
+    stored_in: Option<u64>,
+}
+
+struct Edge {
+    to: u64,
+    stored_in: Vec<u64>,
+}
+
+impl Edge {
+    fn runs(&self, running: &BTreeSet<u64>) -> bool {
+        self.stored_in.is_empty()
+            || self
+                .stored_in
+                .iter()
+                .any(|function| running.contains(function))
+    }
 }
 
 pub struct LoadGraph {
     hooks: Vec<u64>,
     nodes: HashMap<u64, Node>,
-    edges: HashMap<u64, Vec<(u64, bool)>>,
+    edges: HashMap<u64, Vec<Edge>>,
     effects: Vec<Effect>,
 }
 
@@ -58,12 +73,14 @@ pub struct Reached<'a> {
 impl LoadGraph {
     pub fn read(document: &Value) -> Option<Self> {
         let list = |name: &str| document[name].as_array();
-        let mut edges = HashMap::<u64, Vec<(u64, bool)>>::new();
+        let functions =
+            |value: &Value| Some(value.as_array()?.iter().filter_map(Value::as_u64).collect());
+        let mut edges = HashMap::<u64, Vec<Edge>>::new();
         for edge in list("edges")? {
-            edges
-                .entry(edge["from"].as_u64()?)
-                .or_default()
-                .push((edge["to"].as_u64()?, edge["stored"].as_bool()?));
+            edges.entry(edge["from"].as_u64()?).or_default().push(Edge {
+                to: edge["to"].as_u64()?,
+                stored_in: functions(&edge["stored_in"])?,
+            });
         }
         Some(Self {
             hooks: list("hooks")?.iter().filter_map(Value::as_u64).collect(),
@@ -74,7 +91,7 @@ impl LoadGraph {
                         node["id"].as_u64()?,
                         Node {
                             label: node["label"].as_str()?.to_owned(),
-                            active: node["active"].as_bool()?,
+                            runs_when_read: functions(&node["runs_when_read"])?,
                         },
                     ))
                 })
@@ -86,7 +103,7 @@ impl LoadGraph {
                     Some(Effect {
                         node: effect["node"].as_u64()?,
                         operation: effect["operation"].as_str()?.to_owned(),
-                        stored: effect["stored"].as_bool()?,
+                        stored_in: effect["stored_in"].as_u64(),
                     })
                 })
                 .collect(),
@@ -103,24 +120,25 @@ impl LoadGraph {
     }
 
     fn reach_without(&self, is_cut: impl Fn(u64, u64) -> bool) -> Reached<'_> {
-        let mut nodes = self.walk(&is_cut, false);
+        let (nodes, running) = self.walk(&is_cut);
         let mut reads_active = nodes
             .iter()
-            .filter(|node| self.nodes[node].active)
+            .filter(|node| !self.nodes[node].runs_when_read.is_empty())
             .map(|node| self.nodes[node].label.as_str())
             .collect::<Vec<_>>();
         reads_active.sort_unstable();
-        let runs_stored = !reads_active.is_empty();
-        if runs_stored {
-            nodes = self.walk(&is_cut, true);
-        }
         Reached {
             nodes: nodes.len(),
             reads_active,
             effects: self
                 .effects
                 .iter()
-                .filter(|effect| nodes.contains(&effect.node) && (runs_stored || !effect.stored))
+                .filter(|effect| {
+                    nodes.contains(&effect.node)
+                        && effect
+                            .stored_in
+                            .is_none_or(|function| running.contains(&function))
+                })
                 .map(|effect| {
                     (
                         effect.operation.as_str(),
@@ -131,7 +149,27 @@ impl LoadGraph {
         }
     }
 
-    fn walk(&self, is_cut: &impl Fn(u64, u64) -> bool, runs_stored: bool) -> HashSet<u64> {
+    fn walk(&self, is_cut: &impl Fn(u64, u64) -> bool) -> (HashSet<u64>, BTreeSet<u64>) {
+        let mut running = BTreeSet::new();
+        loop {
+            let nodes = self.walk_while(is_cut, &running);
+            let known = running.len();
+            running.extend(
+                nodes
+                    .iter()
+                    .flat_map(|node| &self.nodes[node].runs_when_read),
+            );
+            if running.len() == known {
+                return (nodes, running);
+            }
+        }
+    }
+
+    fn walk_while(
+        &self,
+        is_cut: &impl Fn(u64, u64) -> bool,
+        running: &BTreeSet<u64>,
+    ) -> HashSet<u64> {
         let mut seen = HashSet::new();
         let mut pending = self.hooks.clone();
         while let Some(node) = pending.pop() {
@@ -141,8 +179,8 @@ impl LoadGraph {
                         .get(&node)
                         .into_iter()
                         .flatten()
-                        .filter(|(to, stored)| (runs_stored || !stored) && !is_cut(node, *to))
-                        .map(|(to, _)| *to),
+                        .filter(|edge| edge.runs(running) && !is_cut(node, edge.to))
+                        .map(|edge| edge.to),
                 );
             }
         }
@@ -157,10 +195,7 @@ impl LoadGraph {
 
     pub fn reached_labels(&self, cuts: &[Cut]) -> Vec<&str> {
         let is_cut = |from: u64, to: u64| self.is_cut(cuts, from, to);
-        let mut nodes = self.walk(&is_cut, false);
-        if nodes.iter().any(|node| self.nodes[node].active) {
-            nodes = self.walk(&is_cut, true);
-        }
+        let (nodes, _) = self.walk(&is_cut);
         let mut labels = nodes
             .iter()
             .map(|node| self.nodes[node].label.as_str())
@@ -171,7 +206,8 @@ impl LoadGraph {
 
     pub fn path_to(&self, cuts: &[Cut], label: &str) -> Option<Vec<&str>> {
         let is_cut = |from: u64, to: u64| self.is_cut(cuts, from, to);
-        [false, true].into_iter().find_map(|runs_stored| {
+        let (_, running) = self.walk(&is_cut);
+        [BTreeSet::new(), running].iter().find_map(|running| {
             let mut from = HashMap::new();
             let mut pending = VecDeque::from(self.hooks.clone());
             let mut seen = self.hooks.iter().copied().collect::<HashSet<_>>();
@@ -186,10 +222,10 @@ impl LoadGraph {
                     path.reverse();
                     return Some(path);
                 }
-                for (to, stored) in self.edges.get(&node).into_iter().flatten() {
-                    if (runs_stored || !stored) && !is_cut(node, *to) && seen.insert(*to) {
-                        from.insert(*to, node);
-                        pending.push_back(*to);
+                for edge in self.edges.get(&node).into_iter().flatten() {
+                    if edge.runs(running) && !is_cut(node, edge.to) && seen.insert(edge.to) {
+                        from.insert(edge.to, node);
+                        pending.push_back(edge.to);
                     }
                 }
             }
@@ -239,7 +275,7 @@ pub fn report(graph: &LoadGraph, cuts: &[Cut]) {
     line("now", &now);
     if !now.reads_active.is_empty() {
         println!(
-            "     stored functions count as run because load reads: {}",
+            "     active bindings load reads, whose functions run: {}",
             now.reads_active.join(", ")
         );
     }
