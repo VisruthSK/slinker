@@ -242,6 +242,7 @@ these before writing a one-off script:
 | `cargo dev cold cli::rule` | Run from an empty cache. Stops hangs and runaway memory. |
 | `cargo dev test NAME` | Run matching tests and print only failures. Add `--test FILE` to compile one test file. |
 | `cargo dev check` | Check formatting and lints. |
+| `cargo dev census` | Analyze about 60 installed packages and show which counts changed. |
 | `cargo dev ci` | Summarize the pull request's checks and print the errors of failed jobs. `--wait` waits for the rest. |
 
 Find what causes a package's blockers before building a fix, and count again after it. One
