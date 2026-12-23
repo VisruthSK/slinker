@@ -17,6 +17,5 @@ startup = ["target/release/slinker", "analyze", "testthat", "--threads", "4", "-
 
 # Successful source staging, preflight and publication. This Root has no third-party imports.
 [benchmarks.build-pkgconfig-warm]
-repetitions = 12
 startup = ["target/release/slinker", "build", "crates/slinker-cli/tests/fixtures/pkgconfig", "--output", "target/foil-pkgconfig", "--json"]
 command = ["target/release/slinker", "build", "crates/slinker-cli/tests/fixtures/pkgconfig", "--output", "target/foil-pkgconfig", "--json"]
