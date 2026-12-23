@@ -28,9 +28,10 @@ member is the only one counted at load, and fixed option names are followed thro
 parameters. Using an active binding counts only its own function. `docs/semantics.md`
 describes the S3 rule.
 
-cli still has 54 effects over 523 nodes, because every method counts. A trial summary of its
-C code changes nothing by itself. Neither does adding
-`--private-option cli::callr.condition_handler_cli_message`, which leaves 53.
+cli still has 70 effects over 523 nodes, because every method counts. Before slinker saw the
+base calls behind cli's `NULL` values, and before it watched more functions, that was 54. In
+that earlier measurement, a trial summary of its C code changed nothing by itself. Neither
+did adding `--private-option cli::callr.condition_handler_cli_message`, which left 53.
 
 The callr handler reaches most of the package, and that code reads options under computed
 names, so the handler has to stay. Leaving out the handler and the methods by hand gives 2
@@ -52,9 +53,10 @@ Each needs a rule before a C code summary can lower the count.
 - An option value passed to a base function such as `tolower()` counts only the methods of the
   generics that function can call. Any other use makes every method count.
 
-cli stores `.Call <- NULL` in its namespace. R skips it when it looks up a function to call,
-but slinker resolves `.Call()` to it. Until that is fixed, the list of causes for cli leaves
-out its C calls.
+cli stores `NULL` under `.Call`, `Sys.time`, `system` and seven other base names. R skips
+those when it looks up a function to call, and slinker does too, so their calls count as load
+effects. Each name also blocks once, because cli's dependencies create names slinker cannot
+read, and one of those could be a function stored under it.
 
 The two effects left are `options()` in `.onLoad` and `cat()` in `ansi_show_cursor()`.
 
