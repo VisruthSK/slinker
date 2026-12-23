@@ -262,8 +262,25 @@ impl Dependencies {
         reach: &LoadReach,
         label: impl Fn(NodeId) -> String,
         binding_of: impl Fn(NodeId) -> Option<(PackageId, BindingName)>,
+        classes_from: impl Fn(&BTreeSet<ClassSource>) -> LoadClasses,
         observations: impl Iterator<Item = (NodeId, String, Span)>,
     ) -> serde_json::Value {
+        let stored_in = |timing: &Timing| match timing {
+            Timing::Unread => None,
+            Timing::Stored(functions) => Some(
+                functions
+                    .iter()
+                    .map(|function| function.0)
+                    .collect::<Vec<_>>(),
+            ),
+            Timing::Immediate => Some(Vec::new()),
+        };
+        let opens = |source: &ClassSource| {
+            matches!(
+                classes_from(&BTreeSet::from([source.clone()])),
+                LoadClasses::Any
+            )
+        };
         let nodes = self
             .edges
             .iter()
@@ -284,17 +301,26 @@ impl Dependencies {
                     .collect::<Vec<_>>(),
             })).collect::<Vec<_>>(),
             "edges": self.edges.iter().flat_map(|(from, next)| next.iter().filter_map(|(to, timing)| {
-                let stored_in = match timing {
-                    Timing::Unread => return None,
-                    Timing::Stored(functions) => functions.iter().map(|function| function.0).collect(),
-                    Timing::Immediate => Vec::new(),
-                };
+                let stored_in = stored_in(timing)?;
                 Some(serde_json::json!({"from": from.0, "to": to.0, "stored_in": stored_in}))
             })).chain(hooks.iter().flat_map(|hook| {
                 reach.roots.iter().skip(hooks.len()).map(|method| {
                     serde_json::json!({"from": hook.0, "to": method.0, "stored_in": []})
                 })
             })).collect::<Vec<_>>(),
+            "running": self.dispatched.iter()
+                .filter(|(_, function)| reach.running.contains(function))
+                .map(|(_, function)| function.0)
+                .collect::<Vec<_>>(),
+            "open_sources": self.created.iter().flat_map(|(node, sources)| {
+                sources.iter().filter(|(source, _)| opens(source)).filter_map(|(source, timing)| {
+                    Some(serde_json::json!({
+                        "node": node.0,
+                        "source": source.label(),
+                        "stored_in": stored_in(timing)?,
+                    }))
+                })
+            }).collect::<Vec<_>>(),
             "effects": observations.map(|(node, operation, span)| serde_json::json!({
                 "node": node.0,
                 "operation": operation,

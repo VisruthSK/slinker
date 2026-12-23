@@ -1125,6 +1125,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                         format!("{package}::{name}")
                     },
                     binding_of,
+                    |sources| outside.classes_from(sources),
                     observations.iter().map(|observation| {
                         (
                             observation.node,

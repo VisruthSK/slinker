@@ -7,8 +7,8 @@ use crate::Result;
 use crate::analysis::NodeId;
 use crate::base_classes::{APPLIERS, CLASSLESS, CONDITIONS, FAMILIES, HOLDERS, IMPLICIT};
 use crate::package::{
-    BindingName, ClassName, GenericName, HeldClasses, ObjectImage, PackageImage, PackageProvider,
-    reachable_environment_labels,
+    Atom, BindingName, ClassName, GenericName, HeldClasses, ObjectImage, PackageImage,
+    PackageProvider, reachable_environment_labels,
 };
 use crate::syntax::{CallSite, CalleeKind, OptionUses, ParsedExpression, StaticArg};
 use std::collections::BTreeSet;
@@ -18,7 +18,7 @@ const SOURCE_ATTRIBUTES: [&str; 3] = ["srcref", "srcfile", "wholeSrcref"];
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(super) enum ClassSource {
-    Unknown,
+    Unknown(Atom),
     Class(ClassName),
     OptionPassedTo(GenericName),
     OptionInVariable,
@@ -47,6 +47,20 @@ pub(super) enum LoadClasses {
         classes: BTreeSet<ClassName>,
         generics: BTreeSet<GenericName>,
     },
+}
+
+impl ClassSource {
+    #[cfg(feature = "profile")]
+    pub(super) fn label(&self) -> String {
+        match self {
+            Self::Unknown(name) => name.to_string(),
+            Self::Class(class) => format!("class {class}"),
+            Self::OptionPassedTo(generic) => format!("option passed to {generic}"),
+            Self::OptionInVariable => "option in a variable".into(),
+            Self::CallerFrame => "caller frame".into(),
+            Self::Dispatch(generic) => format!("UseMethod({generic})"),
+        }
+    }
 }
 
 impl LoadClasses {
@@ -94,7 +108,7 @@ impl OutsideMethods {
         }
         for source in sources {
             match source {
-                ClassSource::Unknown => return LoadClasses::Any,
+                ClassSource::Unknown(_) => return LoadClasses::Any,
                 ClassSource::OptionInVariable | ClassSource::CallerFrame => {}
                 ClassSource::OptionPassedTo(generic) => {
                     generics.insert(generic.clone());
@@ -144,6 +158,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
         for name in ["graphics", "grDevices", "methods", "stats", "utils"] {
             packages.extend(self.packages.resolve(name)?);
         }
+        packages.retain(|package| self.packages.name(*package) != "base");
         for package in packages {
             for registration in &self.packages.index(package)?.s3 {
                 outside.classes.insert(registration.class.clone());
@@ -182,7 +197,9 @@ impl<P: PackageProvider> AnalyzerState<P> {
         }
         let mut dependencies = self.dependencies.lock();
         match held {
-            HeldClasses::Unknown => dependencies.create_class(node, ClassSource::Unknown, None),
+            HeldClasses::Unknown => {
+                dependencies.create_class(node, ClassSource::Unknown("stored object".into()), None);
+            }
             HeldClasses::Known(classes) => {
                 for class in classes {
                     dependencies.create_class(node, ClassSource::Class(class), None);
@@ -222,7 +239,9 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 }
             }
             Resolution::Static(BindingTarget::External { .. } | BindingTarget::Metadata { .. })
-            | Resolution::OpenDynamic(_) => self.create_class(site, ClassSource::Unknown, span),
+            | Resolution::OpenDynamic(_) => {
+                self.create_class(site, ClassSource::Unknown(name.into()), span);
+            }
         }
     }
 
@@ -236,7 +255,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     self.create_class(site, ClassSource::Class((*class).into()), span);
                 }
             }
-            None => self.create_class(site, ClassSource::Unknown, span),
+            None => self.create_class(site, ClassSource::Unknown(name.into()), span),
         }
     }
 
@@ -256,7 +275,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
         let target = match resolved.callee() {
             ResolvedCallee::Local => {
                 if site.lexical_environment.is_unsupported() {
-                    self.create_class(site, ClassSource::Unknown, call.span);
+                    self.create_class(site, ClassSource::Unknown(call.callee.clone()), call.span);
                 }
                 return Ok(());
             }
@@ -283,10 +302,10 @@ impl<P: PackageProvider> AnalyzerState<P> {
         expression: &ParsedExpression,
         call: &CallSite,
     ) -> Result<Vec<ClassSource>> {
-        let unknown = vec![ClassSource::Unknown];
+        let unknown = vec![ClassSource::Unknown(call.callee.clone())];
         let named = |classes: Option<BTreeSet<ClassName>>| match classes {
             Some(classes) => classes.into_iter().map(ClassSource::Class).collect(),
-            None => vec![ClassSource::Unknown],
+            None => vec![ClassSource::Unknown(call.callee.clone())],
         };
         let own_namespace = |name: &str| {
             self.known_package(name)
@@ -419,16 +438,14 @@ fn is_registration_target(expression: &ParsedExpression, call: &CallSite) -> boo
     })
 }
 
-fn with_operator_groups(
-    generics: &BTreeSet<crate::package::Atom>,
-) -> impl Iterator<Item = ClassSource> + '_ {
+fn with_operator_groups(generics: &BTreeSet<Atom>) -> impl Iterator<Item = ClassSource> + '_ {
     let groups = GROUP_GENERICS
         .into_iter()
         .filter(|(_, members)| members.iter().any(|member| generics.contains(*member)))
         .map(|(group, _)| group);
     generics
         .iter()
-        .map(crate::package::Atom::as_str)
+        .map(Atom::as_str)
         .chain(groups)
         .map(|generic| ClassSource::OptionPassedTo(generic.into()))
 }

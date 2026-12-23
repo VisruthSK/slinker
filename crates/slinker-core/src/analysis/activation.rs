@@ -1,3 +1,4 @@
+use super::load_classes::ClassSource;
 use super::namespace::OptionalRegistration;
 use super::resolution::{BindingTarget, Resolution};
 use super::state::AnalyzerState;
@@ -182,6 +183,11 @@ impl<P: PackageProvider> AnalyzerState<P> {
             package: id,
             dataset: dataset.clone(),
         });
+        self.dependencies.lock().create_class(
+            node,
+            ClassSource::Unknown(dataset.as_str().into()),
+            None,
+        );
         if !image.index.data.defines(dataset) {
             self.diagnostic(
                 node,

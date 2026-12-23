@@ -252,7 +252,6 @@ pub const CLASSLESS: &[&str] = &[
     "tempdir",
     "tempfile",
     "tolower",
-    "topenv",
     "toupper",
     "trimws",
     "tryCatch",

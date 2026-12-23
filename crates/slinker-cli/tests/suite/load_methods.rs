@@ -2,7 +2,7 @@ use crate::common::{LinkedFixture, assert_success};
 
 const NAMESPACE: &str = "S3method(as.list, noisy)\n";
 const METHOD: &str = "as.list.noisy <- function(x, ...) { cat('ran\\n'); unclass(x) }";
-const REACHES_NAMESPACE: &str = "ns <- topenv(environment())";
+const REACHES_NAMESPACE: &str = "asNamespace('linkdep')$run";
 
 fn fixture(namespace: &str, code: &str, hook: &str) -> LinkedFixture {
     LinkedFixture::new(
@@ -75,6 +75,18 @@ fn an_object_in_a_stored_environment_runs_the_method() {
 }
 
 #[test]
+fn a_stored_object_read_through_the_namespace_runs_the_method() {
+    assert_blocks(
+        "held <- structure(list(1), class = 'noisy')",
+        "sapply(topenv(environment())$held, identity)",
+    );
+    assert_blocks(
+        "held <- structure(list(1), class = 'noisy')",
+        "sapply(asNamespace('linkdep')$held, identity)",
+    );
+}
+
+#[test]
 fn a_stored_object_the_hook_does_not_reach_does_not_run_the_method() {
     assert_accepts(
         "held <- structure(list(1), class = 'noisy')",
@@ -103,7 +115,7 @@ fn a_computed_class_runs_the_method() {
 fn another_class_does_not_run_the_method() {
     assert_accepts(
         "",
-        "x <- structure(list(1), class = 'quiet'); sapply(x, identity)",
+        "x <- structure(list(1), class = 'quiet'); base::sapply(x, base::identity)",
     );
 }
 
