@@ -978,11 +978,6 @@ impl<P: PackageProvider> AnalyzerState<P> {
             return self.reflective_lookup(site, parsed, expression, call, formals, target);
         }
         match call.callee.as_str() {
-            "::" | ":::" => self.diagnostic(
-                from, current, Some(binding), RejectCode::DynamicLookup,
-                format!("{}() is called as a function, so the package it reads is not established", call.callee),
-                Some(call.span.in_source(site.source)),
-            ),
             "eval" => self.diagnostic(
                 from, current, Some(binding), RejectCode::SemanticAmbiguity,
                 "eval() executable code and environment are not established by the target frontend",
@@ -1043,6 +1038,11 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     NamespaceCall::Operation(NamespaceOperation::As),
                 )?;
             }
+            "::" | ":::" => self.diagnostic(
+                from, current, Some(binding), RejectCode::DynamicLookup,
+                format!("{}() is called as a function, so the package it reads is not established", call.callee),
+                Some(call.span.in_source(site.source)),
+            ),
             "getNamespaceImports" => {
                 self.namespace_argument(caller, call, &["ns"], "ns")?;
             }
