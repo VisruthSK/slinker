@@ -14,14 +14,10 @@ Correctness and semantic soundness come before ecosystem coverage and performanc
 
 `docs/` describes behavior implemented now.
 
-`work to materialize.md` describes unfinished work and intended behavior. Do not assume planned behavior already exists.
+`roadmap.md` describes unfinished work and intended behavior. Do not assume planned behavior already exists.
 
-When working from the plan, read only:
-
-1. `Next up`;
-2. the relevant track;
-3. its acceptance criteria;
-4. any referenced traps or invariants.
+When working from the roadmap, read only the relevant release section, the linked
+brief and its acceptance criteria, and any referenced traps or invariants.
 
 The plan may deliberately replace an existing invariant. In that case, implement the plan's acceptance criteria and remove the superseded mechanism.
 
@@ -169,6 +165,8 @@ Do not add tests merely because a helper, function, type, or module was introduc
 
 Prefer one regression test that fails because of the original broken mechanism over several tests of implementation details.
 
+Prefer small tests that prove the relevant semantic property over large snapshots that can change for unrelated reasons.
+
 Do not weaken, delete, skip, or rewrite a test merely to make a change pass unless the behavior it asserts is intentionally being replaced.
 
 Required fixtures, R installations, packages, and other dependencies must not silently turn a test into a skip.
@@ -219,7 +217,7 @@ Follow existing project mechanisms for errors, logging, serialization, concurren
 
 Read the smallest amount of repository context needed to establish the relevant behavior and mechanism.
 
-Do not read the entire forward plan when one track is sufficient.
+Follow the relevant roadmap link instead of reading every brief.
 
 Prefer symbol and reference navigation for code relationships. Use text search for literals, diagnostics, protocol fields, generated text, and cross-language strings.
 

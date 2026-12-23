@@ -1791,7 +1791,7 @@ fourth crate by itself does not reduce implementation size.
 
 ## Implementation and test ownership
 
-The sequence and acceptance gates live in [the forward plan](work%20to%20materialize.md).
+The [roadmap](roadmap.md) links to the work briefs and their acceptance criteria.
 Group repairs by semantic owner; convert the failing original-R probes into
 focused regressions before changing that mechanism. Preserve function-level
 selection, private namespaces, native linking, passive datasets, and the accepted
