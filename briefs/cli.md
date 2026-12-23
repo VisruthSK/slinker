@@ -33,8 +33,18 @@ is sound. All three are needed: leaving any one out leaves 40 to 56 effects.
 3. **S3 methods.** Activating a namespace counts its registered methods as run. Calls to
    `UseMethod()` and dispatching primitives add their own edges, but base closures do not:
    `sapply()` can call an `as.list` method. The registration edges are the only protection
-   against that, so removing them is unsound. **This needs a design decision.** One option is
-   to count a method only if an object of its class could exist during load.
+   against that, so they cannot simply be removed.
+
+   **Decided:** count a registered method only if an object of its class could exist during
+   load. If slinker cannot tell which classes could exist, every method counts.
+
+   With the first two causes ignored, 73 cli functions remain in the reach. Scanning their
+   bodies for `structure()`, `class<-`, `attr<-` and similar calls found one class,
+   `cli-progress-bar`. The scan is a measurement, not a proof. A sound rule also has to
+   cover classes that come from:
+   - stored objects the load code reads, including the attributes of their members;
+   - values from outside the package, such as options, and results of External functions;
+   - C code, and class names that are computed.
 
 The two effects left are `options()` in `.onLoad` and `cat()` in `ansi_show_cursor()`.
 
