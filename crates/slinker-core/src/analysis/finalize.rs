@@ -221,7 +221,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 dependencies.entry(owner).or_default().insert(dependency);
             }
         }
-        let mut import_order = self.import_load_order(&namespaces.ids)?;
+        let mut import_order = self.import_load_order(&namespaces.ids, &mut issues)?;
         for (namespace, (exports, removed_bindings)) in activation_order(
             linked_contents,
             &dependencies,
@@ -1042,6 +1042,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
     fn import_load_order(
         &self,
         namespaces: &HashMap<PackageName, FinalizedNamespace>,
+        issues: &mut Vec<FinalizationIssue>,
     ) -> Result<ImportOrder> {
         fn visit<P: PackageProvider>(
             state: &AnalyzerState<P>,
@@ -1076,15 +1077,68 @@ impl<P: PackageProvider> AnalyzerState<P> {
             Ok(())
         }
         let mut order = ImportOrder::default();
+        let mut seen = HashSet::new();
         visit(
             self,
             self.root,
             namespaces,
-            &mut HashSet::new(),
+            &mut seen,
             &mut Vec::new(),
             &mut order,
         )?;
+        self.block_delayed_external_loads(&seen, &order, issues)?;
         Ok(order)
+    }
+
+    fn block_delayed_external_loads(
+        &self,
+        loaded_with_the_root: &HashSet<PackageId>,
+        order: &ImportOrder,
+        issues: &mut Vec<FinalizationIssue>,
+    ) -> Result<()> {
+        let encountered = self
+            .encountered
+            .lock()
+            .iter()
+            .copied()
+            .collect::<BTreeSet<_>>();
+        for package in encountered {
+            if self.packages.role(package) != LinkedPackageRole::Linked
+                || loaded_with_the_root.contains(&package)
+            {
+                continue;
+            }
+            let image = self.image(package)?;
+            let imported = image
+                .index
+                .imports
+                .iter()
+                .filter_map(|import| match import {
+                    ImportSpec::All { package, .. } | ImportSpec::From { package, .. } => {
+                        self.known_package(package)
+                    }
+                })
+                .collect::<BTreeSet<_>>();
+            for external in imported {
+                let is_loaded = self.packages.is_platform(external)
+                    || order
+                        .external_loads
+                        .values()
+                        .any(|loads| loads.contains(&external))
+                    || self
+                        .external_bindings
+                        .lock()
+                        .keys()
+                        .any(|(reached, _)| *reached == external);
+                if self.packages.is_external(external) && !is_loaded {
+                    issues.push(FinalizationIssue::DelayedExternalLoad {
+                        package: self.packages.name(package),
+                        import: self.packages.name(external),
+                    });
+                }
+            }
+        }
+        Ok(())
     }
 
     fn settle_member_calls(&self) -> Result<()> {
@@ -1478,6 +1532,10 @@ pub(super) enum FinalizationIssue {
     UnreachedExternal(PackageName),
     OnLoadNotRetained(PackageName),
     CyclicLinkedImports,
+    DelayedExternalLoad {
+        package: PackageName,
+        import: PackageName,
+    },
     RootOnLoadNotRelocatable,
     NonRelocatableCode {
         package: PackageName,
@@ -1517,6 +1575,10 @@ impl std::fmt::Display for FinalizationIssue {
             ),
             Self::CyclicLinkedImports => f.write_str(
                 "Linked namespaces import each other or refer to each other's namespace from payloads cyclically, which R cannot load",
+            ),
+            Self::DelayedExternalLoad { package, import } => write!(
+                f,
+                "Linked `{package}` is reached only through `{package}::`, and it imports External `{import}`, which nothing reaches, so `{import}` would not load when `{package}` first does"
             ),
             Self::PayloadOutsideProgram { package, namespace } => write!(
                 f,

@@ -46,6 +46,26 @@ fn an_unreached_external_import_of_a_linked_package_loads_before_its_hook() {
 }
 
 #[test]
+fn an_unreached_external_import_of_a_package_reached_only_by_name_blocks() {
+    let fixture = LinkedFixture::with_external(
+        ("import(extdep)\nexport(item, seen)\n", LINKED),
+        EXTERNAL,
+        (
+            "export(use)\n",
+            "use <- function() list(format(linkdep::item()), getOption('import.loading'))\n",
+        ),
+    );
+    let result = fixture.build_with(&["--external", "extdep"]);
+    assert!(!result.status.success());
+    assert!(!fixture.output().exists());
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(
+        stderr.contains("imports External `extdep`, which nothing reaches"),
+        "{stderr}"
+    );
+}
+
+#[test]
 fn a_root_method_replaces_the_one_a_linked_package_registers() {
     let root = (
         "importFrom(linkdep, item)\nS3method(format, linkitem)\nexport(use)\n",
