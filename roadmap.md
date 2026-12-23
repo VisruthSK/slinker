@@ -8,8 +8,8 @@ The first release can support a narrow subset of R. It has no CRAN coverage quot
 
 ### Next up
 
-1. [Audit inference](briefs/inference-audit.md). Find where slinker loses facts
-   Oak already supplies and which proofs need new work.
+1. Act on the [inference findings](briefs/inference-findings.md). Fix the builds that
+   change behavior, then resolve functions passed by name.
 2. [Challenge successful builds](briefs/adversarial-review.md). Reproduce silent
    changes in behavior. Fix them or block the affected programs before expanding coverage.
 3. [Build verification](briefs/differential-testing.md) in the library and expose it
