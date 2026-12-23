@@ -4,12 +4,12 @@ pub mod source;
 
 pub use facts::{
     ActiveBindingDef, BindingDeclaration, CallArgument, CallId, CallSite, CallableName, CalleeKind,
-    DeclaredDomain, EvalPhase, FixedNames, FunctionFrame, FunctionOrigin, LexicalBindingId,
-    LexicalScopeId, MemberCall, NameRef, NameRefKind, NamespaceInfoRead, NamespaceInfoReceiver,
-    NamespaceUse, NamespaceUseKind, OptionRead, OptionSetting, OptionUses, PackageGuard,
-    PackageRef, ParsedExpression, ParsedRFile, PinnedDefault, QualifiedCall, ResourceArguments,
-    ResourcePackage, ResourceRef, SemanticIssue, SemanticIssueKind, StaticArg, StaticEnvironment,
-    SyntaxEffect, SyntaxEffectKind,
+    DeclaredDomain, EvalPhase, FixedNames, FunctionFrame, FunctionOrigin, FunctionSource,
+    LexicalBindingId, LexicalScopeId, MemberCall, NameRef, NameRefKind, NamespaceInfoRead,
+    NamespaceInfoReceiver, NamespaceUse, NamespaceUseKind, OptionRead, OptionSetting, OptionUses,
+    PackageGuard, PackageRef, ParsedExpression, ParsedRFile, PinnedDefault, QualifiedCall,
+    ResourceArguments, ResourcePackage, ResourceRef, ReturnedFrame, SemanticIssue,
+    SemanticIssueKind, StaticArg, StaticEnvironment, SyntaxEffect, SyntaxEffectKind,
 };
 pub(crate) use oak::SharedNames;
 pub(crate) use oak::{NamespaceImportResolution, NamespaceImports};

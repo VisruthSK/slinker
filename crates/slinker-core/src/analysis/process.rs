@@ -18,9 +18,9 @@ use crate::package::{
 };
 use crate::profile::{self, Counter, Probe};
 use crate::syntax::{
-    ActiveBindingDef, CallSite, NameRefKind, NamespaceInfoReceiver, ParsedExpression, ParsedRFile,
-    SemanticIssueKind, SourceId, SourceKey, Span, StaticArg, StaticEnvironment, SyntaxEffect,
-    SyntaxEffectKind,
+    ActiveBindingDef, CallSite, FunctionSource, NameRefKind, NamespaceInfoReceiver,
+    ParsedExpression, ParsedRFile, SemanticIssueKind, SourceId, SourceKey, Span, StaticArg,
+    StaticEnvironment, SyntaxEffect, SyntaxEffectKind,
 };
 use crate::{Error, Result};
 use std::sync::Arc;
@@ -1454,8 +1454,16 @@ impl<P: PackageProvider> AnalyzerState<P> {
             StaticEnvironment::Namespace(name) => {
                 name.as_str() == self.packages.name(package).as_str()
             }
-            StaticEnvironment::ClosureBinding(name) => {
-                match self.resolve_lexical_name(package, image, lexical_environment, name)? {
+            StaticEnvironment::Enclosure(sources) => {
+                let [FunctionSource::Named(callable)] = &**sources else {
+                    return Ok(false);
+                };
+                match self.declared_callable_resolution(
+                    package,
+                    image,
+                    lexical_environment,
+                    callable,
+                )? {
                     Resolution::Static(BindingTarget::Namespace {
                         package: owner,
                         binding,

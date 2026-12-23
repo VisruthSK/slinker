@@ -10,6 +10,7 @@ mod delayed_bindings;
 mod dependency_images;
 mod frontend;
 mod function_bodies;
+mod function_environments;
 mod functions_by_name;
 mod harp_runtime;
 mod load_hooks;

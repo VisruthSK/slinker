@@ -26,6 +26,7 @@ use census::{
 };
 mod context;
 mod declarations;
+mod enclosures;
 mod guards;
 mod namespace;
 mod options;
@@ -41,6 +42,7 @@ pub(crate) use context::{NamespaceImportResolution, NamespaceImports};
 
 use context::SlinkerImportsResolver;
 use declarations::{Declarations, callable_name, collect_declarations, sole_positional_argument};
+use enclosures::FunctionSources;
 use guards::{apply_guard_regions, hook_guard_regions, if_guard_regions};
 use namespace::{
     collect_active_bindings, collect_member_calls, collect_namespace_info_reads,
@@ -325,11 +327,19 @@ fn translate_index(
     );
 
     let resource_refs = collect_resources(context, &calls);
-    let active_bindings =
-        collect_active_bindings(context, &calls, &values, &expressions, &if_regions);
+    let function_sources = FunctionSources::new(context, index, &nodes, &values, &expressions);
+    let active_bindings = collect_active_bindings(
+        context,
+        &calls,
+        &function_sources,
+        &expressions,
+        &if_regions,
+    );
     let option_settings = collect_option_settings(root, context, &calls);
     let option_reads = collect_option_reads(&expressions, context, index, &calls);
-    let namespace_uses = collect_namespace_uses(&expressions, &values, &calls, &declarations);
+    let namespace_uses =
+        collect_namespace_uses(&expressions, &function_sources, &calls, &declarations);
+    let returned_frame = function_sources.returned_frame(root, &calls, &declarations);
     let member_calls = collect_member_calls(&expressions, &calls, index);
     drop(guards_span);
 
@@ -393,6 +403,7 @@ fn translate_index(
                 effects: exact(effects),
                 namespace_info_reads,
                 namespace_uses,
+                returned_frame,
                 member_calls,
             }],
             issues,
