@@ -157,6 +157,54 @@ pub(super) fn looks_up_functions(callee: &str) -> bool {
     matches!(callee, "do.call" | "match.fun") || matched_function_formals(callee).is_some()
 }
 
+pub(super) fn affects_or_reads_the_session(name: &str) -> bool {
+    matches!(
+        name,
+        ".Deprecated"
+            | "Sys.Date"
+            | "Sys.getlocale"
+            | "Sys.localeconv"
+            | "Sys.setLanguage"
+            | "Sys.setenv"
+            | "Sys.setlocale"
+            | "Sys.time"
+            | "Sys.unsetenv"
+            | "cat"
+            | "date"
+            | "dput"
+            | "l10n_info"
+            | "message"
+            | "options"
+            | "packageStartupMessage"
+            | "pipe"
+            | "print"
+            | "print.default"
+            | "proc.time"
+            | "setwd"
+            | "shell"
+            | "system"
+            | "system2"
+            | "warning"
+            | "write"
+            | "writeLines"
+    )
+}
+
+fn writes_to_a_file(call: &CallSite) -> bool {
+    call.callee == "write"
+        && match matched_arg_index(call, &["x", "file", "ncolumns", "append", "sep"], "file") {
+            Some(index) => matches!(
+                call.static_arg(index),
+                Some(StaticArg::String(file)) if !file.is_empty()
+            ),
+            None => call.arg_count() == 1 && call.arg_name(0).is_none(),
+        }
+}
+
+pub(super) fn call_affects_or_reads_the_session(call: &CallSite) -> bool {
+    affects_or_reads_the_session(&call.callee) && !writes_to_a_file(call)
+}
+
 pub(super) fn evaluates_its_arguments(name: &str) -> bool {
     matches!(
         name,
@@ -172,6 +220,8 @@ pub(super) fn evaluates_its_arguments(name: &str) -> bool {
             | "as.function"
             | "body<-"
             | "formals<-"
+            | "::"
+            | ":::"
     )
 }
 
@@ -220,8 +270,6 @@ pub(super) fn only_package_argument(
         && let Some(argument) = formals
             .iter()
             .position(|formal| *formal == control)
-            | "::"
-            | ":::"
             .and_then(|formal| matched.argument(formal))
     {
         return matches!(call.static_arg(argument), Some(StaticArg::Logical(_)));

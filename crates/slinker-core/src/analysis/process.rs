@@ -1060,12 +1060,23 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     ReferenceUse::Unrecorded
                 },
             )?;
-            if !direct && reference.package.as_str() == "base" {
+            let platform_value = match reference.package.as_str() {
+                "base" => Some(BindingTarget::Base),
+                "utils" => {
+                    self.known_package(&reference.package)
+                        .map(|package| BindingTarget::External {
+                            package,
+                            binding: reference.symbol.as_str().into(),
+                        })
+                }
+                _ => None,
+            };
+            if !direct && let Some(target) = platform_value {
                 self.evaluator_value(
                     site.node,
                     site.package,
                     Some(site.binding),
-                    &Resolution::Static(BindingTarget::Base),
+                    &Resolution::Static(target),
                     &reference.symbol,
                     &reference.span.in_source(site.source),
                 );

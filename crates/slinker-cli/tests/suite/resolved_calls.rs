@@ -693,15 +693,15 @@ fn root_namespace_enumeration_and_support_reads_block() {
             "stopifnot(!any(grepl('slinker', namesroot::run(), fixed=TRUE)))",
         ),
         (
+            "toproot",
+            "run <- function() ls(topenv(), all.names=TRUE)\n",
+            "stopifnot(!any(grepl('slinker', toproot::run(), fixed=TRUE)))",
+        ),
+        (
             "supportroot",
             "run <- function() tryCatch(get('.slinker_runtime', envir=environment(run), inherits=FALSE), error=function(e) 42L)\n",
             "stopifnot(identical(supportroot::run(), 42L))",
         ),
-    ] {
-        blocked_observation(name, code, oracle, "entry <- function() 42L\n");
-    }
-}
-
         (
             "hookroot",
             "run <- function() exists('.onLoad')\n",
@@ -712,6 +712,11 @@ fn root_namespace_enumeration_and_support_reads_block() {
             "run <- function() is.null(get0('.slinker_runtime'))\n",
             "stopifnot(runtimeroot::run())",
         ),
+    ] {
+        blocked_observation(name, code, oracle, "entry <- function() 42L\n");
+    }
+}
+
 #[test]
 fn namespace_enumeration_through_closure_and_partial_arguments_blocks() {
     for (name, code) in [
@@ -781,11 +786,6 @@ fn an_unexported_qualified_lookup_blocks_before_publication() {
 #[test]
 fn external_requirements_include_depends_constraints() {
     let work = tempfile::tempdir().unwrap();
-        (
-            "toproot",
-            "run <- function() ls(topenv(), all.names=TRUE)\n",
-            "stopifnot(!any(grepl('slinker', toproot::run(), fixed=TRUE)))",
-        ),
     let dependency = work.path().join("requireddep");
     let source = work.path().join("requiredroot");
     let original = work.path().join("original");
