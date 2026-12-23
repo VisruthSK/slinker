@@ -157,12 +157,153 @@ pub(super) fn looks_up_functions(callee: &str) -> bool {
     matches!(callee, "do.call" | "match.fun") || matched_function_formals(callee).is_some()
 }
 
+pub(super) fn affects_or_reads_the_session(package: &str, name: &str) -> bool {
+    match package {
+        "base" => {
+            name.starts_with("print.")
+                || matches!(
+                    name,
+                    ".Deprecated"
+                        | ".NotYetUsed"
+                        | "Sys.Date"
+                        | "Sys.getlocale"
+                        | "Sys.localeconv"
+                        | "Sys.setLanguage"
+                        | "Sys.setenv"
+                        | "Sys.setlocale"
+                        | "Sys.time"
+                        | "Sys.unsetenv"
+                        | "cat"
+                        | "date"
+                        | "dput"
+                        | "dump"
+                        | "l10n_info"
+                        | "message"
+                        | "options"
+                        | "packageStartupMessage"
+                        | "pipe"
+                        | "print"
+                        | "proc.time"
+                        | "setwd"
+                        | "shell"
+                        | "system"
+                        | "system2"
+                        | "traceback"
+                        | "warning"
+                        | "write"
+                        | "writeLines"
+                )
+        }
+        "methods" => name == "show",
+        "utils" => matches!(
+            name,
+            "str" | "timestamp" | "txtProgressBar" | "write.csv" | "write.csv2" | "write.table"
+        ),
+        _ => false,
+    }
+}
+
+fn writes_to_a_file(call: &CallSite) -> bool {
+    let (formals, writes_a_file_by_default): (&[&str], _) = match call.callee.as_str() {
+        "write" => (&["x", "file", "ncolumns", "append", "sep"], true),
+        "dump" => (
+            &["list", "file", "append", "control", "envir", "evaluate"],
+            true,
+        ),
+        "write.csv" | "write.csv2" | "write.table" => (
+            &[
+                "x",
+                "file",
+                "append",
+                "quote",
+                "sep",
+                "eol",
+                "na",
+                "dec",
+                "row.names",
+                "col.names",
+                "qmethod",
+                "fileEncoding",
+            ],
+            false,
+        ),
+        _ => return false,
+    };
+    match matched_arg_index(call, formals, "file") {
+        Some(index) => matches!(
+            call.static_arg(index),
+            Some(StaticArg::String(file)) if !file.is_empty()
+        ),
+        None => writes_a_file_by_default && call.arg_count() == 1 && call.arg_name(0).is_none(),
+    }
+}
+
+pub(super) fn call_affects_or_reads_the_session(
+    package: &str,
+    name: &str,
+    call: &CallSite,
+) -> bool {
+    affects_or_reads_the_session(package, name) && !writes_to_a_file(call)
+}
+
+pub(super) fn takes_a_package_name(package: &str, name: &str) -> bool {
+    match package {
+        "base" => matches!(
+            name,
+            "asNamespace"
+                | "attachNamespace"
+                | "find.package"
+                | "getExportedValue"
+                | "getNamespace"
+                | "getNamespaceExports"
+                | "getNamespaceImports"
+                | "getNamespaceInfo"
+                | "getNamespaceName"
+                | "getNamespaceVersion"
+                | "isNamespaceLoaded"
+                | "library"
+                | "loadNamespace"
+                | "path.package"
+                | "require"
+                | "requireNamespace"
+                | "system.file"
+                | "unloadNamespace"
+        ),
+        "utils" => matches!(
+            name,
+            "assignInNamespace"
+                | "citation"
+                | "getFromNamespace"
+                | "maintainer"
+                | "packageDescription"
+                | "packageVersion"
+        ),
+        _ => false,
+    }
+}
+
+pub(super) fn queries_the_library_or_session(package: &str, name: &str) -> bool {
+    match package {
+        "base" => matches!(name, ".packages" | "loadedNamespaces"),
+        "utils" => matches!(
+            name,
+            "argsAnywhere" | "getAnywhere" | "installed.packages" | "packageStatus" | "sessionInfo"
+        ),
+        _ => false,
+    }
+}
+
+pub(super) fn returns_a_namespace(package: &str, name: &str) -> bool {
+    package == "base" && matches!(name, "environment" | "parent.env" | "topenv")
+}
+
 pub(super) fn evaluates_its_arguments(name: &str) -> bool {
     matches!(
         name,
         "eval"
             | "evalq"
             | "eval.parent"
+            | "Recall"
             | "get"
             | "get0"
             | "mget"
@@ -172,6 +313,8 @@ pub(super) fn evaluates_its_arguments(name: &str) -> bool {
             | "as.function"
             | "body<-"
             | "formals<-"
+            | "::"
+            | ":::"
     )
 }
 

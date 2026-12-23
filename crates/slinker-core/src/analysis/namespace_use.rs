@@ -301,6 +301,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
             StaticEnvironment::Namespace(name) => self
                 .known_package(name)
                 .map_or(NamespaceTarget::Unproved, NamespaceTarget::Package),
+            StaticEnvironment::TopLevel => self.enclosing_namespace(observation)?,
             StaticEnvironment::Enclosure(sources) => {
                 let mut targets = sources
                     .iter()
@@ -352,10 +353,15 @@ impl<P: PackageProvider> AnalyzerState<P> {
             .lock()
             .get(&(observation.source, peer.clone()))
             .cloned()
-            .filter(|fact| fact.base())
         else {
             return Ok(NamespaceTarget::Unproved);
         };
+        if let Some(package) = self.rlang_namespace(&fact) {
+            return Ok(NamespaceTarget::Package(package));
+        }
+        if !fact.base() {
+            return Ok(NamespaceTarget::Unproved);
+        }
         if fact.name().is_some_and(|name| name == "topenv") && fact.syntax().arg_count() == 0 {
             return self.enclosing_namespace(observation);
         }
@@ -365,6 +371,23 @@ impl<P: PackageProvider> AnalyzerState<P> {
             .map_or(Ok(NamespaceTarget::Unproved), |other| {
                 self.namespace_target(other)
             })
+    }
+
+    fn rlang_namespace(&self, fact: &ResolvedCall) -> Option<PackageId> {
+        let ResolvedCallee::Established {
+            target: Resolution::Static(BindingTarget::External { package, binding }),
+            ..
+        } = fact.callee()
+        else {
+            return None;
+        };
+        if self.packages.name(*package) != "rlang" || binding != "ns_env" {
+            return None;
+        }
+        match matched_static_arg(fact.syntax(), &["x"], "x")? {
+            StaticArg::String(name) => self.known_package(name),
+            _ => None,
+        }
     }
 
     fn is_known_namespace(
@@ -650,6 +673,14 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     problem =
                         Some("writes a platform namespace; semantic callees are not stable".into());
                 }
+                (NamespaceTarget::Base, NamespaceAction::Read(name)) => self.evaluator_value(
+                    observation.node,
+                    observation.owner,
+                    None,
+                    &Resolution::Static(BindingTarget::Base),
+                    &name,
+                    &usage.span.in_source(observation.source),
+                ),
                 (NamespaceTarget::Base | NamespaceTarget::Complete, _) => {}
                 (NamespaceTarget::Package(package), NamespaceAction::Write(name)) => {
                     if self.packages.is_external(package) {

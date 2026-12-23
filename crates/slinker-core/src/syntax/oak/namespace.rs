@@ -6,9 +6,9 @@ use super::{
 };
 use crate::package::Atom;
 use crate::syntax::facts::{
-    ActiveBindingDef, CallArgument, CallSite, CalleeKind, Calls, MemberCall, NamespaceInfoRead,
-    NamespaceInfoReceiver, NamespaceUse, NamespaceUseKind, PackageRef, StaticArg,
-    StaticEnvironment,
+    ActiveBindingDef, CallArgument, CallSite, CalleeKind, Calls, FunctionSource, LexicalScopeId,
+    MemberCall, NamespaceInfoRead, NamespaceInfoReceiver, NamespaceUse, NamespaceUseKind,
+    PackageRef, SemanticIssue, SemanticIssueKind, StaticArg, StaticEnvironment,
 };
 use crate::syntax::source::TextRange;
 use air_r_syntax::{AnyRExpression, RBinaryExpression, RNamespaceExpression};
@@ -152,6 +152,37 @@ fn namespace_info_receiver(receiver: &AnyRExpression) -> NamespaceInfoReceiver {
     }
 }
 
+pub(super) fn shadowed_namespace_operators(
+    context: &OakParseContext,
+    index: &SemanticIndex,
+    declarations: &Declarations,
+) -> Vec<SemanticIssue> {
+    let is_shadowed = |operator: &str| {
+        !context.resolves_to_base(operator)
+            || index.scope_ids().any(|scope| {
+                index.definitions(scope).iter().any(|(_, definition)| {
+                    index.symbols(scope).symbol(definition.symbol()).name() == operator
+                })
+            })
+    };
+    index
+        .namespace_accesses()
+        .iter()
+        .filter_map(|access| {
+            let start = text_offset(access.offset());
+            let operator = match access.kind() {
+                NamespaceAccessKind::Internal => ":::",
+                NamespaceAccessKind::Export => "::",
+            };
+            (!declarations.is_inert(start) && is_shadowed(operator)).then(|| SemanticIssue {
+                kind: SemanticIssueKind::UnsupportedControl,
+                message: format!("shadowed `{operator}` has no established namespace lookup"),
+                span: Some(TextRange::new(start, start)),
+            })
+        })
+        .collect()
+}
+
 pub(super) fn namespace_access_facts(
     translation: Translation<'_>,
     live_calls: &mut Vec<CallSite>,
@@ -289,7 +320,7 @@ fn environment_target(
         return None;
     }
     let call = calls.spanning(node_range(producer))?;
-    is_base_call(context, call)
+    (is_base_call(context, call) && !matches!(call.callee.as_str(), "topenv" | "parent.env"))
         .then(|| static_environment(call, sources, calls))
         .flatten()
         .filter(|target| *target != StaticEnvironment::Unproved)
@@ -427,6 +458,33 @@ pub(super) fn collect_namespace_uses(
     uses
 }
 
+enum EnclosingCall {
+    Frame(LexicalScopeId),
+    CallerFrame,
+}
+
+fn enclosing_call(
+    argument: &CallArgument,
+    sources: &FunctionSources<'_>,
+    calls: &Calls,
+) -> Option<EnclosingCall> {
+    let producer = sources.producing_call(argument.span?, calls)?;
+    let call = calls.iter().find(|call| call.id() == producer)?;
+    match call.callee.as_str() {
+        "environment" if call.arguments.is_empty() && sources.is_function(call.scope) => {
+            Some(EnclosingCall::Frame(call.scope))
+        }
+        "parent.env" => match enclosing_call(call.arguments.first()?, sources, calls)? {
+            EnclosingCall::Frame(scope) => {
+                sources.enclosing_function(scope).map(EnclosingCall::Frame)
+            }
+            EnclosingCall::CallerFrame => None,
+        },
+        "parent.frame" => Some(EnclosingCall::CallerFrame),
+        _ => None,
+    }
+}
+
 fn static_environment(
     call: &CallSite,
     sources: &FunctionSources<'_>,
@@ -454,6 +512,22 @@ fn static_environment(
             }
         }
         "environment" => sources.environment(formal_argument(call, &["fun"], "fun")?.span?, calls),
+        "topenv" => Some(match call.arguments.first() {
+            None => StaticEnvironment::TopLevel,
+            Some(argument) => match enclosing_call(argument, sources, calls) {
+                Some(EnclosingCall::Frame(scope)) if sources.is_outer_function(scope) => {
+                    StaticEnvironment::TopLevel
+                }
+                _ => StaticEnvironment::Unproved,
+            },
+        }),
+        "parent.env" => match enclosing_call(call.arguments.first()?, sources, calls)? {
+            EnclosingCall::Frame(scope) if !sources.is_outer_function(scope) => None,
+            EnclosingCall::Frame(_) => Some(StaticEnvironment::Enclosure(
+                [FunctionSource::TopLevel].into(),
+            )),
+            EnclosingCall::CallerFrame => Some(StaticEnvironment::Unproved),
+        },
         "baseenv" | "baseNamespaceEnv" => Some(StaticEnvironment::Namespace("base".into())),
         _ => None,
     }

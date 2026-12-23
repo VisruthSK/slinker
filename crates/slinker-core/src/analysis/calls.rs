@@ -1,7 +1,9 @@
 use super::arguments::{
-    declared_callables, declared_strings, default_function, evaluates_its_arguments,
-    looks_up_functions, matched_arg_index, matched_static_arg, namespace_formal,
-    only_package_argument, reflective_name_formals, static_package_arg, static_string_arg,
+    affects_or_reads_the_session, call_affects_or_reads_the_session, declared_callables,
+    declared_strings, default_function, evaluates_its_arguments, looks_up_functions,
+    matched_arg_index, matched_static_arg, namespace_formal, only_package_argument,
+    queries_the_library_or_session, reflective_name_formals, returns_a_namespace,
+    static_package_arg, static_string_arg, takes_a_package_name,
 };
 use super::discovery::Discovered;
 use super::dynamic_names::{CreatedName, CreatorOperation, NameCreator};
@@ -278,8 +280,17 @@ impl<P: PackageProvider> AnalyzerState<P> {
 
     pub(super) fn settle_loaded_queries(&self) -> Result<()> {
         for observation in self.reflection.lock().take_raw_registry_observations() {
-            self.diagnostic(observation.node, observation.package, Some(&observation.binding), RejectCode::UnsupportedRootTransformation,
-                "raw namespace registry observation cannot preserve private activation and registration", Some(observation.span));
+            self.diagnostic(
+                observation.node,
+                observation.package,
+                Some(&observation.binding),
+                RejectCode::UnsupportedRootTransformation,
+                format!(
+                    "raw {}() observation cannot preserve private activation and registration",
+                    observation.operation
+                ),
+                Some(observation.span),
+            );
         }
         let queries = std::mem::take(&mut self.reflection.lock().loaded_queries);
         for query in queries {
@@ -426,6 +437,12 @@ impl<P: PackageProvider> AnalyzerState<P> {
             "packageVersion" => self.identity_query(caller.source, from, current, call, true),
             "packageDescription" => self.package_description(caller, call),
             "getFromNamespace" => {
+                self.fetched_platform_value(
+                    caller,
+                    call,
+                    &["x", "ns", "pos", "envir"],
+                    ("ns", "x"),
+                );
                 self.namespace_argument(caller, call, &["x", "ns", "pos", "envir"], "ns")
             }
             "assignInNamespace" => {
@@ -440,7 +457,18 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 );
                 self.namespace_argument(caller, call, &["x", "value", "ns", "pos", "envir"], "ns")
             }
+            name if queries_the_library_or_session("utils", name) => {
+                self.reflection.lock().observe_registry(ProcessObservation {
+                    node: from,
+                    package: current,
+                    binding: caller.binding.into(),
+                    operation: call.callee.as_str().into(),
+                    span: call.span.in_source(caller.source),
+                });
+                Ok(())
+            }
             "citation" => self.installed_package_query(caller, call, &["package"], "package"),
+            "maintainer" => self.installed_package_query(caller, call, &["pkg"], "pkg"),
             "vignette" | "help" => {
                 self.installed_package_query(caller, call, &["topic", "package"], "package")
             }
@@ -728,9 +756,51 @@ impl<P: PackageProvider> AnalyzerState<P> {
         if matches!(resolved, Resolution::Static(BindingTarget::Base)) {
             self.option_value(from, current, binding, name, span);
         }
-        if matches!(resolved, Resolution::Static(BindingTarget::Base))
-            && evaluates_its_arguments(name)
-        {
+        let (provider, name) = match resolved {
+            Resolution::Static(BindingTarget::Base) => ("base".into(), name),
+            Resolution::Static(BindingTarget::External { package, binding }) => {
+                (self.packages.name(*package), binding.as_str())
+            }
+            _ => return,
+        };
+        let provider = provider.as_str();
+        let observation = || ProcessObservation {
+            node: from,
+            package: current,
+            binding: binding.unwrap_or(name).into(),
+            operation: name.into(),
+            span: span.clone(),
+        };
+        if affects_or_reads_the_session(provider, name) {
+            self.reflection
+                .lock()
+                .process_observations
+                .push(observation());
+        }
+        if queries_the_library_or_session(provider, name) {
+            self.reflection.lock().observe_registry(observation());
+        }
+        if takes_a_package_name(provider, name) {
+            self.diagnostic(
+                from,
+                current,
+                binding,
+                RejectCode::DynamicPackageDiscovery,
+                format!("{name}() is used as a value, so it can name a Linked package"),
+                Some(span.clone()),
+            );
+        }
+        if returns_a_namespace(provider, name) {
+            self.diagnostic(
+                from,
+                current,
+                binding,
+                RejectCode::DynamicLookup,
+                format!("{name}() is used as a value, so the namespace it returns is unknown"),
+                Some(span.clone()),
+            );
+        }
+        if provider == "base" && evaluates_its_arguments(name) {
             self.diagnostic(
                 from,
                 current,
@@ -742,6 +812,39 @@ impl<P: PackageProvider> AnalyzerState<P> {
         }
     }
 
+    fn fetched_platform_value(
+        &self,
+        caller: Caller<'_>,
+        call: &CallSite,
+        formals: &[&str],
+        (namespace, name): (&str, &str),
+    ) {
+        let (Some(StaticArg::String(namespace)), Some(StaticArg::String(name))) = (
+            matched_static_arg(call, formals, namespace),
+            matched_static_arg(call, formals, name),
+        ) else {
+            return;
+        };
+        let target = if namespace == "base" {
+            BindingTarget::Base
+        } else if let Some(package) = self.known_package(namespace) {
+            BindingTarget::External {
+                package,
+                binding: name.as_str().into(),
+            }
+        } else {
+            return;
+        };
+        self.evaluator_value(
+            caller.node,
+            caller.package,
+            Some(caller.binding),
+            &Resolution::Static(target),
+            name,
+            &call.span.in_source(caller.source),
+        );
+    }
+
     pub(super) fn retain_reflective_name(
         &self,
         from: NodeId,
@@ -751,6 +854,17 @@ impl<P: PackageProvider> AnalyzerState<P> {
         name: &str,
         span: &Span,
     ) -> Result<()> {
+        if current == self.root && super::namespace_use::changed_root_binding(name) {
+            self.diagnostic(
+                from,
+                current,
+                None,
+                RejectCode::UnsupportedRootTransformation,
+                "observes generated Root support bindings",
+                Some(span.clone()),
+            );
+            return Ok(());
+        }
         let resolved = self.resolve_lexical_name(current, image, lexical_environment, name)?;
         if matches!(resolved, Resolution::OpenDynamic(OpenReason::Unresolved(_))) {
             return Ok(());
@@ -771,8 +885,12 @@ impl<P: PackageProvider> AnalyzerState<P> {
         matches!(
             name,
             "library"
+                | "::"
+                | ":::"
                 | "eval"
                 | "evalq"
+                | "eval.parent"
+                | "Recall"
                 | "require"
                 | "requireNamespace"
                 | "loadNamespace"
@@ -799,6 +917,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 | "attachNamespace"
                 | "unloadNamespace"
                 | "path.package"
+                | ".packages"
                 | "library.dynam"
                 | "setHook"
                 | "packageEvent"
@@ -856,7 +975,20 @@ impl<P: PackageProvider> AnalyzerState<P> {
             } = fact.callee()
             {
                 self.reject_external_caller_reflection(site, *package, external_binding, call)?;
-                match self.packages.name(*package).as_str() {
+                let provider = self.packages.name(*package);
+                if call_affects_or_reads_the_session(&provider, external_binding, call) {
+                    self.reflection
+                        .lock()
+                        .process_observations
+                        .push(ProcessObservation {
+                            node: from,
+                            package: current,
+                            binding: binding.into(),
+                            operation: external_binding.as_str().into(),
+                            span: call.span.in_source(site.source),
+                        });
+                }
+                match provider.as_str() {
                     "utils" => self.utils_call(caller, call)?,
                     "rlang" => self.rlang_call(caller, call)?,
                     _ => {}
@@ -896,23 +1028,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 },
             );
         }
-        if matches!(
-            call.callee.as_str(),
-            "options"
-                | "setwd"
-                | "Sys.setenv"
-                | "Sys.unsetenv"
-                | "Sys.getlocale"
-                | "Sys.setlocale"
-                | "Sys.time"
-                | "Sys.Date"
-                | "cat"
-                | "print"
-                | "message"
-                | "warning"
-                | "system"
-                | "system2"
-        ) {
+        if call_affects_or_reads_the_session("base", &call.callee, call) {
             self.reflection
                 .lock()
                 .process_observations
@@ -928,9 +1044,13 @@ impl<P: PackageProvider> AnalyzerState<P> {
             return self.reflective_lookup(site, parsed, expression, call, formals, target);
         }
         match call.callee.as_str() {
-            "eval" => self.diagnostic(
+            "Recall" => self.record_escape(CallableId {
+                package: current,
+                binding: binding.into(),
+            })?,
+            "eval" | "eval.parent" => self.diagnostic(
                 from, current, Some(binding), RejectCode::SemanticAmbiguity,
-                "eval() executable code and environment are not established by the target frontend",
+                format!("{}() executable code and environment are not established by the target frontend", call.callee),
                 Some(call.span.in_source(site.source)),
             ),
             "call" | "as.name" | "as.symbol" => {
@@ -988,6 +1108,11 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     NamespaceCall::Operation(NamespaceOperation::As),
                 )?;
             }
+            "::" | ":::" => self.diagnostic(
+                from, current, Some(binding), RejectCode::DynamicLookup,
+                format!("{}() is called as a function, so the package it reads is not established", call.callee),
+                Some(call.span.in_source(site.source)),
+            ),
             "getNamespaceImports" => {
                 self.namespace_argument(caller, call, &["ns"], "ns")?;
             }
@@ -995,6 +1120,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 self.namespace_info_query(caller, call)?;
             }
             "getExportedValue" => {
+                self.fetched_platform_value(caller, call, &["ns", "name"], ("ns", "name"));
                 self.namespace_argument(caller, call, &["ns", "name"], "ns")?;
             }
             "getNamespaceExports" | "getNamespaceName" | "getNamespaceVersion" => {
@@ -1003,6 +1129,19 @@ impl<P: PackageProvider> AnalyzerState<P> {
             "loadedNamespaces" => self.reflection.lock().observe_registry(ProcessObservation {
                 node: from, package: current, binding: binding.into(), operation: call.callee.as_str().into(), span: call.span.in_source(site.source),
             }),
+            ".packages" => {
+                let formals = &["all.available", "lib.loc"];
+                if call.arg_count() > 0
+                    && !matches!(
+                        matched_static_arg(call, formals, "all.available"),
+                        Some(StaticArg::Logical(false))
+                    )
+                {
+                    self.reflection.lock().observe_registry(ProcessObservation {
+                node: from, package: current, binding: binding.into(), operation: call.callee.as_str().into(), span: call.span.in_source(site.source),
+            });
+                }
+            }
             "isNamespaceLoaded" => {
                 let name = match matched_static_arg(call, &["name"], "name") {
                     Some(StaticArg::String(name)) => Some(name.clone()),

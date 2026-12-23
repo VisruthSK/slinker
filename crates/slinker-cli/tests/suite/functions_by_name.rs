@@ -130,6 +130,8 @@ fn code_that_reaches_a_name_the_analysis_cannot_see_blocks() {
             "do.call('eval', list(quote(helper('x'))))",
             "do.call(base::eval, list(quote(helper('x'))))",
             "{ evaluate <- base::eval; evaluate(quote(helper('x'))) }",
+            "eval.parent(quote(helper('x')))",
+            "base::eval.parent(call('helper', 'x'))",
             "as.function(alist(x = , helper(x)))",
             "{ made <- function() 1; body(made) <- quote(helper('x')); made() }",
             "{ made <- function(x) x; formals(made) <- alist(x = helper('x')); made() }",

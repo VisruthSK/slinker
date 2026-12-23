@@ -189,6 +189,12 @@ impl LinkedFixture {
         fixture
     }
 
+    pub fn declare_root_dependencies(&self, fields: &str) {
+        let path = self.root.join("DESCRIPTION");
+        let description = fs::read_to_string(&path).expect("DESCRIPTION");
+        fs::write(path, description.replace("Imports: linkdep", fields)).expect("DESCRIPTION");
+    }
+
     fn library(&self, name: &str, packages: &[&Path]) -> PathBuf {
         let library = self.directory.path().join(name);
         if !library.exists() {
