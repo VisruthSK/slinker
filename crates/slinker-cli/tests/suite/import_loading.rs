@@ -44,3 +44,46 @@ fn an_unreached_external_import_of_a_linked_package_loads_before_its_hook() {
         "extdep",
     );
 }
+
+#[test]
+fn a_root_method_replaces_the_one_a_linked_package_registers() {
+    let root = (
+        "importFrom(linkdep, item)\nS3method(format, linkitem)\nexport(use)\n",
+        "use <- function() format(item())\nformat.linkitem <- function(x, ...) 'root'\n",
+    );
+    let item = "item <- function() structure(1, class = 'linkitem')\n";
+    for (namespace, method) in [
+        (
+            "export(item)\nS3method(format, linkitem)\n",
+            "format.linkitem <- function(x, ...) 'linked'\n",
+        ),
+        (
+            "export(item)\n",
+            ".onLoad <- function(libname, pkgname) registerS3method('format', 'linkitem', function(x, ...) 'linked')\n",
+        ),
+    ] {
+        let fixture = LinkedFixture::new((namespace, &format!("{item}{method}")), root);
+        assert_success(&fixture.build(), "build with competing S3 registrations");
+        fixture.assert_behavior("stopifnot(identical(linkroot::use(), 'root'))");
+    }
+}
+
+#[test]
+fn a_root_method_replaces_the_one_an_unreached_external_import_registers() {
+    let fixture = LinkedFixture::with_external(
+        (
+            "export(item)\n",
+            "item <- function() structure(1, class = 'linkitem')\n",
+        ),
+        EXTERNAL,
+        (
+            "importFrom(linkdep, item)\nimport(extdep)\nS3method(format, linkitem)\nexport(use)\n",
+            "use <- function() format(item())\nformat.linkitem <- function(x, ...) 'root'\n",
+        ),
+    );
+    assert_success(
+        &fixture.build_with(&["--external", "extdep"]),
+        "build with competing S3 registrations",
+    );
+    fixture.assert_behavior("stopifnot(identical(linkroot::use(), 'root'))");
+}

@@ -941,6 +941,8 @@ impl ProgramBuilder {
 
     pub fn root_load(&self, root: NamespaceId, external_loads: Vec<PackageId>) -> RootLoadIr {
         let owner = &self.namespaces[root.index()];
+        let bootstrap_registers_unlisted_methods =
+            !external_loads.is_empty() || self.activation_registers_unlisted_methods();
         let mut load = RootLoadIr {
             removed_imports: BTreeMap::new(),
             before_bootstrap: RootLoadStage::default(),
@@ -980,7 +982,9 @@ impl ProgramBuilder {
                     self.bound_before_bootstrap(root, &registration.generic.name)
                 }
             };
-            let stage = if generic_bound
+            let stage = if !bootstrap_registers_unlisted_methods
+                && !self.linked_package_registers(registration)
+                && generic_bound
                 && self.bound_before_bootstrap(root, self.binding_name(registration.method))
             {
                 &mut load.before_bootstrap
@@ -990,6 +994,34 @@ impl ProgramBuilder {
             stage.s3_registrations.push(id);
         }
         load
+    }
+
+    fn activation_registers_unlisted_methods(&self) -> bool {
+        self.activations
+            .iter()
+            .any(|activation| activation.on_load.is_some() || !activation.external_loads.is_empty())
+            || self.payload_bundles.iter().any(|bundle| {
+                bundle
+                    .dependencies
+                    .iter()
+                    .any(|dependency| matches!(dependency, PayloadDependency::External(_)))
+            })
+            || self
+                .namespaces
+                .iter()
+                .filter(|namespace| matches!(namespace.state, LinkNamespaceState::Linked { .. }))
+                .flat_map(|namespace| namespace.imports.values())
+                .any(|slot| {
+                    matches!(slot, ImportSlotIr::Bound(target) if !self.is_linked_binding(*target))
+                })
+    }
+
+    fn linked_package_registers(&self, registration: &S3RegistrationIr) -> bool {
+        self.s3_registrations.iter().any(|other| {
+            other.owner_namespace != registration.owner_namespace
+                && other.generic.name == registration.generic.name
+                && other.class == registration.class
+        })
     }
 
     fn bound_before_bootstrap(&self, root: NamespaceId, name: &str) -> bool {
