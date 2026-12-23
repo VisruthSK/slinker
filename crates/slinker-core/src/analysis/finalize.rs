@@ -276,6 +276,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
         retained: &BTreeSet<PackageId>,
         issues: &mut Vec<FinalizationIssue>,
     ) -> Result<Vec<ExternalPackageContract>> {
+        self.block_shared_dependencies(ordered, issues)?;
         let mut contracts = Vec::new();
         let mut declared = self.declared_external_requirements(ordered)?;
         for (package, role) in ordered {
@@ -533,10 +534,17 @@ impl<P: PackageProvider> AnalyzerState<P> {
             };
             let imports = names
                 .into_iter()
-                .filter_map(|(local, imported)| {
-                    let bound = namespace_ids
-                        .get(imported.package.as_str())
-                        .and_then(|target| target.bindings.get(imported.binding.as_str()));
+                .map(|(local, imported)| {
+                    let bound = match self.packages.resolve(&imported.package)? {
+                        Some(package) => {
+                            let (package, binding) =
+                                self.defining_binding(package, imported.binding.clone())?;
+                            namespace_ids
+                                .get(&self.packages.name(package))
+                                .and_then(|target| target.bindings.get(binding.as_str()))
+                        }
+                        None => None,
+                    };
                     let slot = match bound {
                         Some(&binding) => {
                             namespace_dependencies
@@ -552,7 +560,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                                         self.packages.role(package) == LinkedPackageRole::Linked
                                     });
                             if !linked {
-                                return None;
+                                return Ok(None);
                             }
                             ImportSlotIr::Removed(RemovedImportIr {
                                 package: imported.package,
@@ -560,9 +568,10 @@ impl<P: PackageProvider> AnalyzerState<P> {
                             })
                         }
                     };
-                    Some((local, slot))
+                    Ok(Some((local, slot)))
                 })
-                .collect();
+                .filter_map(Result::transpose)
+                .collect::<Result<_>>()?;
             let import_records = records
                 .into_iter()
                 .map(|record| ImportRecordIr {
@@ -626,7 +635,8 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 .sources()
                 .origin(&relocation.source().source)
                 .clone();
-            let required = relocation.replaces_observation()
+            let required = matches!(relocation, PendingRelocation::NamespaceAccess { .. })
+                || relocation.replaces_observation()
                 || relocation.named_namespace().is_some_and(|package| {
                     self.packages.role(package) == LinkedPackageRole::Linked
                 });
@@ -969,6 +979,47 @@ impl<P: PackageProvider> AnalyzerState<P> {
             },
             |description| Some(Arc::from(description)),
         )
+    }
+
+    fn block_shared_dependencies(
+        &self,
+        ordered: &[(PackageId, LinkedPackageRole)],
+        issues: &mut Vec<FinalizationIssue>,
+    ) -> Result<()> {
+        let linked = ordered
+            .iter()
+            .filter(|(_, role)| *role == LinkedPackageRole::Linked)
+            .map(|(package, _)| *package)
+            .collect::<HashSet<_>>();
+        if linked.is_empty() {
+            return Ok(());
+        }
+        for (external, role) in ordered {
+            if *role != LinkedPackageRole::External {
+                continue;
+            }
+            let mut seen = HashSet::new();
+            let mut pending = vec![*external];
+            while let Some(package) = pending.pop() {
+                if !seen.insert(package) || self.packages.is_platform(package) {
+                    continue;
+                }
+                if linked.contains(&package) {
+                    issues.push(FinalizationIssue::SharedDependency {
+                        external: self.packages.name(*external),
+                        linked: self.packages.name(package),
+                    });
+                    continue;
+                }
+                let index = self.packages.index(package)?;
+                for relation in required_runtime_relations(&index.description)
+                    .map_err(crate::Error::Analysis)?
+                {
+                    pending.extend(self.packages.resolve(relation.package())?);
+                }
+            }
+        }
+        Ok(())
     }
 
     fn declared_external_requirements(
@@ -1536,6 +1587,10 @@ pub(super) enum FinalizationIssue {
         package: PackageName,
         import: PackageName,
     },
+    SharedDependency {
+        external: PackageName,
+        linked: PackageName,
+    },
     RootOnLoadNotRelocatable,
     NonRelocatableCode {
         package: PackageName,
@@ -1579,6 +1634,10 @@ impl std::fmt::Display for FinalizationIssue {
             Self::DelayedExternalLoad { package, import } => write!(
                 f,
                 "Linked `{package}` is reached only through `{package}::`, and it imports External `{import}`, which nothing reaches, so `{import}` would not load when `{package}` first does"
+            ),
+            Self::SharedDependency { external, linked } => write!(
+                f,
+                "External `{external}` depends on Linked `{linked}`, so the two would use separate copies of it; keep it with `--external {linked}`"
             ),
             Self::PayloadOutsideProgram { package, namespace } => write!(
                 f,

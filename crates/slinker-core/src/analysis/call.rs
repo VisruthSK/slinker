@@ -3,7 +3,7 @@ use super::resolution::{BindingTarget, OpenReason, Resolution};
 use super::state::AnalyzerState;
 use crate::Result;
 use crate::package::{BindingName, EnvironmentLabel, PackageId, PackageImage, PackageProvider};
-use crate::syntax::{CallSite, CalleeKind};
+use crate::syntax::{CallSite, CalleeKind, FunctionOrigin};
 use std::sync::Arc;
 
 #[derive(Clone, Debug)]
@@ -69,8 +69,13 @@ impl<P: PackageProvider> AnalyzerState<P> {
             return Ok(known);
         }
         let is_local = call.callee_kind == CalleeKind::DefinitelyLexical;
+        let is_known_function = call.callee_functions.as_deref().is_some_and(|functions| {
+            functions
+                .iter()
+                .all(|function| matches!(function, FunctionOrigin::Literal))
+        });
         let resolved = if is_local
-            && !(call.callee_may_be_value && self.packages.is_base_function(&call.callee))
+            && (is_known_function || !self.packages.is_base_function(&call.callee))
             || environment.is_unsupported() && call.qualification.is_none()
         {
             ResolvedCallee::Local
@@ -80,13 +85,17 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 Some(name) => match self.known_package(name) {
                     Some(package) => {
                         let index = self.packages.index(package)?;
-                        let binding = match &call.qualification {
-                            Some(crate::syntax::QualifiedCall::Exported(_)) => index
-                                .exports
-                                .get(call.callee.as_str())
-                                .cloned()
-                                .unwrap_or_else(|| call.callee.clone().into()),
-                            _ => call.callee.clone().into(),
+                        let (package, binding) = match &call.qualification {
+                            Some(crate::syntax::QualifiedCall::Exported(_)) => self
+                                .defining_binding(
+                                    package,
+                                    index
+                                        .exports
+                                        .get(call.callee.as_str())
+                                        .cloned()
+                                        .unwrap_or_else(|| call.callee.clone().into()),
+                                )?,
+                            _ => (package, call.callee.clone().into()),
                         };
                         if self.packages.is_external(package) {
                             Resolution::Static(BindingTarget::External { package, binding })

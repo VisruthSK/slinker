@@ -241,7 +241,7 @@ pub(super) fn namespace_access_facts(
             live_calls.push(CallSite {
                 callee: Atom::from(symbol),
                 callee_kind: CalleeKind::DefinitelyExternal,
-                callee_may_be_value: false,
+                callee_functions: None,
                 qualification: Some(if internal {
                     crate::syntax::QualifiedCall::Internal(Atom::from(package))
                 } else {

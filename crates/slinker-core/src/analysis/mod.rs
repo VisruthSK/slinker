@@ -2,6 +2,7 @@ mod activation;
 mod arguments;
 mod call;
 mod calls;
+pub(crate) mod data_scripts;
 mod dataset;
 mod dependencies;
 pub mod diagnostic;

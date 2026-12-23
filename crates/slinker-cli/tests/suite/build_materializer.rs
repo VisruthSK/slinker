@@ -452,6 +452,7 @@ fn linked_datasets_behave_as_in_the_original_and_only_reached_ones_are_carried()
         .output()
         .expect("run dataset build");
     assert_success(&result, "slinker build dataset fixture");
+    fs::remove_dir_all(&build_library).expect("remove the build library");
 
     let behavior = concat!(
         "library(dsroot); ",

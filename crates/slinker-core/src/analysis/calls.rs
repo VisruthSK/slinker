@@ -1,10 +1,10 @@
 use super::arguments::{
     affects_or_reads_the_session, assigns_into_the_global_environment,
-    call_affects_or_reads_the_session, declared_callables, declared_strings, default_function,
-    evaluates_its_arguments, looks_up_functions, matched_arg_index, matched_static_arg,
-    namespace_formal, only_package_argument, queries_the_library_or_session,
+    builds_code_from_unread_names, call_affects_or_reads_the_session, declared_callables,
+    declared_strings, default_function, evaluates_its_arguments, matched_arg_index,
+    matched_static_arg, namespace_formal, only_package_argument, queries_the_library_or_session,
     reflective_name_formals, returns_a_namespace, static_package_arg, static_string_arg,
-    takes_a_package_name,
+    takes_a_function, takes_a_package_name,
 };
 use super::discovery::Discovered;
 use super::dynamic_names::{CreatedName, CreatorOperation, NameCreator};
@@ -22,9 +22,7 @@ use crate::package::BindingName;
 use crate::package::EnvironmentLabel;
 use crate::package::PackageRole;
 use crate::package::{NativeSafety, PackageId, PackageImage, PackageProvider};
-use crate::syntax::{
-    CallSite, Calls, FunctionOrigin, ParsedExpression, ParsedRFile, Span, StaticArg,
-};
+use crate::syntax::{CallSite, FunctionOrigin, ParsedExpression, ParsedRFile, Span, StaticArg};
 
 impl<P: PackageProvider> AnalyzerState<P> {
     fn namespace_info_query(
@@ -540,7 +538,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 .filter(|argument| argument.name.is_none())
                 .count()
                 > 1
-                && !looks_up_functions(&call.callee);
+                && !takes_a_function(&call.callee);
         match (
             matched_static_arg(call, formals, target),
             declared_strings(parsed, call, formals, target),
@@ -570,7 +568,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 Ok(())
             }
             (Some(StaticArg::Symbol(_)) | None, _)
-                if looks_up_functions(&call.callee)
+                if takes_a_function(&call.callee)
                     && self.argument_is_known_function(
                         site,
                         parsed,
@@ -581,7 +579,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 Ok(())
             }
             (Some(StaticArg::Symbol(name)), _)
-                if looks_up_functions(&call.callee)
+                if takes_a_function(&call.callee)
                     && let Some(formal) = self.own_formal(site, expression, name) =>
             {
                 self.invocations
@@ -884,7 +882,13 @@ impl<P: PackageProvider> AnalyzerState<P> {
         Ok(())
     }
 
-    fn observe_base_effects(&self, site: ParsedSite<'_>, calls: &Calls, call: &CallSite) {
+    fn observe_base_effects(
+        &self,
+        site: ParsedSite<'_>,
+        expression: &ParsedExpression,
+        call: &CallSite,
+    ) {
+        self.block_unreproduced_call(site, expression, call);
         let ParsedSite {
             node: from,
             package: current,
@@ -915,7 +919,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
             );
         }
         if call_affects_or_reads_the_session("base", &call.callee, call)
-            || assigns_into_the_global_environment(calls, call)
+            || assigns_into_the_global_environment(&expression.calls, call)
         {
             self.reflection
                 .lock()
@@ -934,7 +938,8 @@ impl<P: PackageProvider> AnalyzerState<P> {
         reflective_name_formals(name).is_some()
             || matches!(
                 name,
-                "as.function"
+                ".S3method"
+                    | "as.function"
                     | "as.name"
                     | "as.symbol"
                     | "body<-"
@@ -1029,7 +1034,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 format!("conditionally local callee `{}` can fall through to base; linker-specific effects are path-dependent", call.callee), Some(call.span.in_source(site.source)));
         }
         if matches!(fact.target(), Some(Resolution::Static(BindingTarget::Base))) {
-            self.observe_base_effects(site, &expression.calls, call);
+            self.observe_base_effects(site, expression, call);
         }
         if !fact.base() {
             if let super::call::ResolvedCallee::Established {
@@ -1058,6 +1063,37 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 match provider.as_str() {
                     "utils" => self.utils_call(caller, call)?,
                     "rlang" => self.rlang_call(caller, call)?,
+                    "methods"
+                        if matches!(
+                            external_binding.as_str(),
+                            "existsFunction" | "getFunction"
+                        ) =>
+                    {
+                        self.reflective_lookup(
+                            site,
+                            parsed,
+                            expression,
+                            call,
+                            if external_binding.as_str() == "existsFunction" {
+                                &["name", "generic.ok", "where"]
+                            } else {
+                                &["name", "generic", "mustFind", "where"]
+                            },
+                            "name",
+                        )?;
+                    }
+                    "stats"
+                        if matches!(external_binding.as_str(), "as.formula" | "reformulate") =>
+                    {
+                        self.diagnostic(
+                            from,
+                            current,
+                            Some(binding),
+                            RejectCode::SemanticAmbiguity,
+                            format!("{external_binding}() can turn text into code"),
+                            Some(call.span.in_source(site.source)),
+                        );
+                    }
                     _ => {}
                 }
             } else if self.is_search_path_data_call(
@@ -1072,6 +1108,22 @@ impl<P: PackageProvider> AnalyzerState<P> {
             return Ok(());
         }
         self.option_call(site, expression, call)?;
+        if call.callee == ".S3method" && call.arg_count() == 2 {
+            let formals = ["generic", "class", "method"];
+            if let (Some(StaticArg::String(generic)), Some(StaticArg::String(class))) = (
+                matched_static_arg(call, &formals, "generic"),
+                matched_static_arg(call, &formals, "class"),
+            ) {
+                return self.retain_reflective_name(
+                    from,
+                    current,
+                    image,
+                    lexical_environment,
+                    &format!("{generic}.{class}"),
+                    &call.span.in_source(site.source),
+                );
+            }
+        }
         if let Some((formals, target)) = reflective_name_formals(&call.callee) {
             return self.reflective_lookup(site, parsed, expression, call, formals, target);
         }
@@ -1218,6 +1270,37 @@ impl<P: PackageProvider> AnalyzerState<P> {
             _ => {}
         }
         Ok(())
+    }
+
+    fn block_unreproduced_call(
+        &self,
+        site: ParsedSite<'_>,
+        expression: &ParsedExpression,
+        call: &CallSite,
+    ) {
+        let (code, message) = match call.callee.as_str() {
+            ".libPaths" if !self.is_root(site.package) && call.arg_count() == 0 => (
+                RejectCode::DynamicPackageDiscovery,
+                ".libPaths() lets Linked code look for packages whose installation is removed",
+            ),
+            "sys.function" if call.arg_count() > 0 => (
+                RejectCode::SemanticAmbiguity,
+                "sys.function() with a frame argument can call its caller with arguments no visible call passes",
+            ),
+            "do.call" if passes_code(expression, call) => (
+                RejectCode::SemanticAmbiguity,
+                "do.call() evaluates code in its argument list whose names slinker cannot read",
+            ),
+            _ => return,
+        };
+        self.diagnostic(
+            site.node,
+            site.package,
+            Some(site.binding),
+            code,
+            message,
+            Some(call.span.in_source(site.source)),
+        );
     }
 
     fn reject_external_caller_reflection(
@@ -1694,4 +1777,27 @@ pub(super) fn created_name(call: &CallSite) -> Option<(CreatorOperation, Created
         Some(StaticArg::Symbol(_) | StaticArg::Logical(_)) | None => CreatedName::Any,
     };
     Some((operation, name))
+}
+
+fn passes_code(expression: &ParsedExpression, call: &CallSite) -> bool {
+    let formals = ["what", "args", "quote", "envir"];
+    let direct_call = |index: Option<usize>| {
+        index
+            .and_then(|index| call.arg_span(index))
+            .and_then(|span| expression.calls.spanning(*span))
+    };
+    let keeps_code_quoted = matches!(
+        matched_static_arg(call, &formals, "quote"),
+        Some(StaticArg::Logical(true))
+    );
+    let Some(list) = direct_call(matched_arg_index(call, &formals, "args")) else {
+        return false;
+    };
+    !keeps_code_quoted
+        && matches!(list.callee.as_str(), "c" | "list")
+        && list
+            .arguments
+            .iter()
+            .filter_map(|argument| expression.calls.spanning(argument.span?))
+            .any(|element| builds_code_from_unread_names(&expression.calls, element))
 }

@@ -346,7 +346,7 @@ fn translate_index(
         name_references(&values, index, &calls_by_use, &live_uses)
     });
     let calls_span = profile::span(Probe::ParseCalls);
-    let mut live_calls = lexical_calls(root, &values, index, &calls_by_use, &live_uses);
+    let mut live_calls = lexical_calls(&values, index, &calls_by_use, &live_uses);
     let translation = Translation {
         values: &values,
         root,
@@ -578,21 +578,6 @@ fn callee_kind(index: &SemanticIndex, scope: ScopeId, use_id: UseId) -> CalleeKi
     }
 }
 
-fn may_hold_value(root: &RRoot, index: &SemanticIndex, scope: ScopeId, use_id: UseId) -> bool {
-    index
-        .reaching_definitions(scope, use_id)
-        .any(
-            |(owner, definition)| match index.definitions(owner)[definition].kind() {
-                DefinitionKind::Assignment(assignment)
-                | DefinitionKind::SuperAssignment(assignment) => !matches!(
-                    assigned_value(&assignment.to_node(root.syntax())),
-                    Some(AnyRExpression::RFunctionDefinition(_))
-                ),
-                _ => true,
-            },
-        )
-}
-
 fn is_return_keyword(
     index: &SemanticIndex,
     context: &OakParseContext,
@@ -665,7 +650,6 @@ fn collect_replacement_values(expressions: &[AnyRExpression]) -> Vec<Replacement
 }
 
 fn lexical_calls(
-    root: &RRoot,
     values: &ValueOrigins<'_>,
     index: &SemanticIndex,
     calls_by_use: &CallsByUse<'_>,
@@ -683,7 +667,7 @@ fn lexical_calls(
         live_calls.push(CallSite {
             callee: Atom::from(live_use.name),
             callee_kind: live_use.callee_kind,
-            callee_may_be_value: may_hold_value(root, index, live_use.scope, live_use.use_id),
+            callee_functions: function_origins(&values.of_use(live_use.scope, live_use.use_id)),
             qualification: None,
             arguments,
             scope: lexical_scope(live_use.scope),
@@ -717,7 +701,7 @@ fn syntax_call_facts(
         values,
         index,
         declarations,
-        root,
+        ..
     } = translation;
     for call in index.calls() {
         if call.kind != CallKind::Operation {
@@ -781,7 +765,7 @@ fn syntax_call_facts(
         live_calls.push(CallSite {
             callee: Atom::from(callee),
             callee_kind,
-            callee_may_be_value: may_hold_value(root, index, call.scope, use_id),
+            callee_functions: function_origins(&values.of_use(call.scope, use_id)),
             qualification: None,
             arguments,
             scope: lexical_scope(call.scope),

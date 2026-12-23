@@ -401,6 +401,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                         binding: Some(binding),
                     }));
                 };
+                let (foreign, binding) = self.defining_binding(foreign, binding)?;
                 return Ok(if self.packages.is_external(foreign) {
                     self.external.lock().insert(foreign);
                     Resolution::Static(BindingTarget::External {
@@ -427,6 +428,60 @@ impl<P: PackageProvider> AnalyzerState<P> {
             Ok(Resolution::Static(BindingTarget::Base))
         } else {
             Ok(Resolution::unresolved(name))
+        }
+    }
+
+    pub(super) fn defining_binding(
+        &self,
+        package: PackageId,
+        binding: BindingName,
+    ) -> Result<(PackageId, BindingName)> {
+        let mut seen = HashSet::new();
+        let mut current = (package, binding.clone());
+        while seen.insert(current.clone()) {
+            let Some(next) = self.import_supplying(current.0, &current.1)? else {
+                return Ok(current);
+            };
+            current = next;
+        }
+        Ok((package, binding))
+    }
+
+    fn import_supplying(
+        &self,
+        package: PackageId,
+        binding: &BindingName,
+    ) -> Result<Option<(PackageId, BindingName)>> {
+        if self.packages.is_external(package)
+            || self
+                .packages
+                .index(package)?
+                .binding_names
+                .contains(binding)
+            || MetadataBinding::of(binding).is_some()
+        {
+            return Ok(None);
+        }
+        self.seal_namespace(package)?;
+        if self.namespace_declares(package, binding)
+            || self
+                .loaded(package)?
+                .native_bindings
+                .sole_component(binding)
+                .is_some()
+        {
+            return Ok(None);
+        }
+        let image = self.image(package)?;
+        match self.namespace_imports(package, &image)?.resolve(binding) {
+            NamespaceImportResolution::Imported {
+                package, binding, ..
+            } => Ok(self
+                .packages
+                .resolve(&package)?
+                .map(|package| (package, binding))),
+            NamespaceImportResolution::MissingImportAll { .. }
+            | NamespaceImportResolution::BaseFallback => Ok(None),
         }
     }
 
