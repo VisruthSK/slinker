@@ -55,6 +55,73 @@ pub struct NativeFacts {
     pub callbacks: Vec<BindingName>,
     #[serde(default)]
     pub returned_classes: Option<Vec<ClassName>>,
+    #[serde(default)]
+    pub session_effects: Vec<SymbolName>,
+}
+
+#[derive(Clone, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
+pub enum NativeObstacle {
+    UnauditedR {
+        version: String,
+    },
+    Unreadable {
+        library: String,
+        reason: String,
+    },
+    UnknownLibrary {
+        library: String,
+        dependency: String,
+    },
+    RuntimeLookup {
+        library: String,
+        symbol: SymbolName,
+    },
+    UnauditedFunction {
+        library: String,
+        symbol: SymbolName,
+    },
+    UnknownOrdinal {
+        library: String,
+        provider: String,
+        ordinal: u16,
+    },
+}
+
+impl std::fmt::Display for NativeObstacle {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::UnauditedR { version } => write!(
+                formatter,
+                "slinker has no list of the functions in R {version} that never run R code"
+            ),
+            Self::Unreadable { library, reason } => {
+                write!(formatter, "`{library}` cannot be read: {reason}")
+            }
+            Self::UnknownLibrary {
+                library,
+                dependency,
+            } => write!(
+                formatter,
+                "`{library}` loads `{dependency}`, which slinker cannot find"
+            ),
+            Self::RuntimeLookup { library, symbol } => write!(
+                formatter,
+                "`{library}` can look up functions while running with `{symbol}`"
+            ),
+            Self::UnauditedFunction { library, symbol } => write!(
+                formatter,
+                "`{library}` uses `{symbol}`, which is not known to never run R code"
+            ),
+            Self::UnknownOrdinal {
+                library,
+                provider,
+                ordinal,
+            } => write!(
+                formatter,
+                "`{library}` imports function number {ordinal} of `{provider}` without its name"
+            ),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
@@ -68,7 +135,7 @@ pub struct NativeRoutineSummary {
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
 pub enum NativeSafety {
-    Unanalyzed,
+    Unproven(Vec<NativeObstacle>),
     Safe(NativeFacts),
     Summarized(Vec<NativeRoutineSummary>),
     Unsupported(Vec<String>),

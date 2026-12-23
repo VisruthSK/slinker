@@ -1,0 +1,341 @@
+mod library;
+mod r_functions;
+
+use crate::package::{NativeFacts, NativeObstacle, NativeSafety, SymbolName};
+use crate::{Target, TargetEnvironment};
+use library::{CompiledLibrary, Import, ImportedSymbol};
+use object::BinaryFormat;
+use r_functions::{AuditedFunctions, Behavior};
+use std::collections::{BTreeSet, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+const LOOKUP_FUNCTIONS: &[&str] = &[
+    "GetProcAddress",
+    "LdrGetProcedureAddress",
+    "LdrGetProcedureAddressEx",
+    "LdrGetProcedureAddressForCaller",
+    "LdrLoadDll",
+    "LoadLibraryA",
+    "LoadLibraryExA",
+    "LoadLibraryExW",
+    "LoadLibraryW",
+    "LoadModule",
+    "LoadPackagedLibrary",
+    "NSAddImage",
+    "NSAddressOfSymbol",
+    "NSLookupAndBindSymbol",
+    "NSLookupSymbolInImage",
+    "NSLookupSymbolInModule",
+    "dlfunc",
+    "dlmopen",
+    "dlopen",
+    "dlopen_from",
+    "dlopen_preflight",
+    "dlsym",
+    "dlvsym",
+];
+
+const LOADER_LIBRARIES: &[&str] = &["kernel32.dll", "kernelbase.dll", "ntdll.dll"];
+
+pub(crate) struct NativeInspector {
+    r_home: PathBuf,
+    target: Target,
+    runtime: OnceLock<Result<Runtime, NativeObstacle>>,
+}
+
+struct Runtime {
+    directory: PathBuf,
+    name: String,
+    exports: BTreeSet<String>,
+    functions: AuditedFunctions,
+}
+
+enum Dependency {
+    Trusted,
+    Inspected(PathBuf),
+    Missing,
+}
+
+impl NativeInspector {
+    pub(crate) fn new(target: &TargetEnvironment) -> Self {
+        Self {
+            r_home: target.r_home.clone(),
+            target: target.target.clone(),
+            runtime: OnceLock::new(),
+        }
+    }
+
+    pub(crate) fn inspect(&self, library: &Path) -> NativeSafety {
+        let runtime = self
+            .runtime
+            .get_or_init(|| Runtime::open(&self.r_home, &self.target));
+        let runtime = match runtime {
+            Ok(runtime) => runtime,
+            Err(obstacle) => return NativeSafety::Unproven(vec![obstacle.clone()]),
+        };
+        let mut inspection = Inspection {
+            runtime,
+            obstacles: Vec::new(),
+            session_effects: BTreeSet::new(),
+            sets_classes: false,
+        };
+        inspection.follow(library);
+        if inspection.obstacles.is_empty() {
+            NativeSafety::Safe(NativeFacts {
+                callbacks: Vec::new(),
+                returned_classes: (!inspection.sets_classes).then(Vec::new),
+                session_effects: inspection.session_effects.into_iter().collect(),
+            })
+        } else {
+            NativeSafety::Unproven(inspection.obstacles)
+        }
+    }
+}
+
+impl Runtime {
+    fn open(r_home: &Path, target: &Target) -> Result<Self, NativeObstacle> {
+        let functions = AuditedFunctions::for_r(&target.r_version).ok_or_else(|| {
+            NativeObstacle::UnauditedR {
+                version: target.r_version.clone(),
+            }
+        })?;
+        let path = [
+            "bin/x64/R.dll",
+            "bin/R.dll",
+            "lib/libR.so",
+            "lib/libR.dylib",
+        ]
+        .into_iter()
+        .map(|relative| r_home.join(relative))
+        .find(|path| path.is_file())
+        .ok_or_else(|| NativeObstacle::Unreadable {
+            library: "R".into(),
+            reason: "the target R has no shared library".into(),
+        })?;
+        let library = read(&path)?;
+        Ok(Self {
+            directory: directory_of(&path),
+            name: file_name(&path),
+            exports: library.exports,
+            functions,
+        })
+    }
+
+    fn provides(&self, format: BinaryFormat, import: &Import) -> bool {
+        match (format, &import.library, &import.symbol) {
+            (BinaryFormat::Pe, Some(library), _) => library.eq_ignore_ascii_case(&self.name),
+            (_, _, ImportedSymbol::Name(name)) => self.exports.contains(name),
+            (_, _, ImportedSymbol::Ordinal(_)) => true,
+        }
+    }
+
+    fn locate(&self, library: &CompiledLibrary, directory: &Path, name: &str) -> Dependency {
+        match library.format {
+            BinaryFormat::Pe => self.locate_pe(directory, name),
+            BinaryFormat::MachO => self.locate_mach_o(library, directory, name),
+            _ => self.locate_elf(library, directory, name),
+        }
+    }
+
+    fn locate_pe(&self, directory: &Path, name: &str) -> Dependency {
+        let beside = directory.join(name);
+        if beside.is_file() {
+            return self.classify(beside);
+        }
+        let lowercase = name.to_ascii_lowercase();
+        let system = std::env::var_os("SystemRoot")
+            .is_some_and(|root| PathBuf::from(root).join("System32").join(name).is_file());
+        if lowercase.starts_with("api-ms-win-")
+            || lowercase.starts_with("ext-ms-")
+            || self.directory.join(name).is_file()
+            || system
+        {
+            Dependency::Trusted
+        } else {
+            Dependency::Missing
+        }
+    }
+
+    fn locate_elf(&self, library: &CompiledLibrary, directory: &Path, name: &str) -> Dependency {
+        if name.contains('/') {
+            return self.classify(PathBuf::from(name));
+        }
+        library
+            .search_paths
+            .iter()
+            .map(|path| {
+                PathBuf::from(
+                    path.replace("${ORIGIN}", &directory.to_string_lossy())
+                        .replace("$ORIGIN", &directory.to_string_lossy()),
+                )
+            })
+            .chain(std::iter::once(self.directory.clone()))
+            .chain(system_directories())
+            .map(|directory| directory.join(name))
+            .find(|path| path.is_file())
+            .map_or(Dependency::Missing, |path| self.classify(path))
+    }
+
+    fn locate_mach_o(&self, library: &CompiledLibrary, directory: &Path, name: &str) -> Dependency {
+        if name.starts_with("/usr/lib/") || name.starts_with("/System/Library/") {
+            return Dependency::Trusted;
+        }
+        let expand = |path: &str| {
+            path.strip_prefix("@loader_path/")
+                .map_or_else(|| PathBuf::from(path), |relative| directory.join(relative))
+        };
+        let candidates = match name.strip_prefix("@rpath/") {
+            Some(relative) => library
+                .search_paths
+                .iter()
+                .map(|path| expand(path).join(relative))
+                .chain(std::iter::once(self.directory.join(relative)))
+                .collect(),
+            None => vec![expand(name)],
+        };
+        candidates
+            .into_iter()
+            .find(|path| path.is_file())
+            .map_or(Dependency::Missing, |path| self.classify(path))
+    }
+
+    fn classify(&self, path: PathBuf) -> Dependency {
+        let directory = directory_of(&path);
+        if directory == self.directory || system_directories().any(|system| system == directory) {
+            Dependency::Trusted
+        } else if path.is_file() {
+            Dependency::Inspected(path)
+        } else {
+            Dependency::Missing
+        }
+    }
+}
+
+fn system_directories() -> impl Iterator<Item = PathBuf> {
+    let multiarch = format!("{}-linux-gnu", std::env::consts::ARCH);
+    [
+        PathBuf::from("/lib"),
+        PathBuf::from("/usr/lib"),
+        PathBuf::from("/lib64"),
+        PathBuf::from("/usr/lib64"),
+        Path::new("/lib").join(&multiarch),
+        Path::new("/usr/lib").join(&multiarch),
+    ]
+    .into_iter()
+    .filter(|_| cfg!(target_os = "linux"))
+    .filter_map(|directory| dunce::canonicalize(directory).ok())
+}
+
+fn directory_of(path: &Path) -> PathBuf {
+    let directory = path.parent().unwrap_or(path);
+    dunce::canonicalize(directory).unwrap_or_else(|_| directory.to_path_buf())
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name()
+        .unwrap_or(path.as_os_str())
+        .to_string_lossy()
+        .into_owned()
+}
+
+fn read(path: &Path) -> Result<CompiledLibrary, NativeObstacle> {
+    std::fs::read(path)
+        .map_err(|error| error.to_string())
+        .and_then(|data| CompiledLibrary::parse(&data))
+        .map_err(|reason| NativeObstacle::Unreadable {
+            library: file_name(path),
+            reason,
+        })
+}
+
+struct Inspection<'a> {
+    runtime: &'a Runtime,
+    obstacles: Vec<NativeObstacle>,
+    session_effects: BTreeSet<SymbolName>,
+    sets_classes: bool,
+}
+
+impl Inspection<'_> {
+    fn follow(&mut self, library: &Path) {
+        let mut seen = HashSet::new();
+        let mut pending = vec![library.to_path_buf()];
+        while let Some(path) = pending.pop() {
+            if !seen.insert(dunce::canonicalize(&path).unwrap_or_else(|_| path.clone())) {
+                continue;
+            }
+            let library = match read(&path) {
+                Ok(library) => library,
+                Err(obstacle) => {
+                    self.obstacles.push(obstacle);
+                    continue;
+                }
+            };
+            let name = file_name(&path);
+            self.imports(&name, &library);
+            for dependency in &library.dependencies {
+                match self
+                    .runtime
+                    .locate(&library, &directory_of(&path), dependency)
+                {
+                    Dependency::Trusted => {}
+                    Dependency::Inspected(path) => pending.push(path),
+                    Dependency::Missing => self.obstacles.push(NativeObstacle::UnknownLibrary {
+                        library: name.clone(),
+                        dependency: dependency.clone(),
+                    }),
+                }
+            }
+        }
+    }
+
+    fn imports(&mut self, library: &str, compiled: &CompiledLibrary) {
+        let interposed = compiled
+            .exports
+            .iter()
+            .filter(|_| compiled.format == BinaryFormat::Elf)
+            .map(|name| Import {
+                library: None,
+                symbol: ImportedSymbol::Name(name.clone()),
+            });
+        for import in compiled.imports.iter().cloned().chain(interposed) {
+            let from_loader = import.library.as_ref().is_some_and(|library| {
+                LOADER_LIBRARIES
+                    .iter()
+                    .any(|loader| library.eq_ignore_ascii_case(loader))
+            });
+            let from_r = self.runtime.provides(compiled.format, &import);
+            let symbol = match import.symbol {
+                ImportedSymbol::Name(name) => name,
+                ImportedSymbol::Ordinal(ordinal) => {
+                    if from_r || from_loader {
+                        self.obstacles.push(NativeObstacle::UnknownOrdinal {
+                            library: library.to_owned(),
+                            provider: import.library.unwrap_or_default(),
+                            ordinal,
+                        });
+                    }
+                    continue;
+                }
+            };
+            if LOOKUP_FUNCTIONS.contains(&symbol.as_str()) {
+                self.obstacles.push(NativeObstacle::RuntimeLookup {
+                    library: library.to_owned(),
+                    symbol: symbol.into(),
+                });
+            } else if from_r {
+                match self.runtime.functions.behavior(&symbol) {
+                    Some(Behavior::Passive) => {}
+                    Some(Behavior::SetsClass) => self.sets_classes = true,
+                    Some(Behavior::SessionEffect) => {
+                        self.session_effects.insert(symbol.into());
+                    }
+                    None => self.obstacles.push(NativeObstacle::UnauditedFunction {
+                        library: library.to_owned(),
+                        symbol: symbol.into(),
+                    }),
+                }
+            }
+        }
+    }
+}

@@ -18,6 +18,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 
 mod filesystem;
 mod metadata;
+mod native;
 mod target_env;
 pub mod worker;
 
