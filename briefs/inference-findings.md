@@ -32,6 +32,13 @@ and testthat have the most, at 1,336 to 1,969 each. These packages are the close
 | here, prettyunits | Three `eval()` calls each. |
 | generics, whisker | A check for an optional package, and one use of a namespace as a value. |
 
+All of the `eval()` calls behind here are in rprojroot, which builds functions from templates:
+`eval(bquote(function(path) { ... .(x) ... }))`. With no `envir` argument, this makes an
+ordinary function in the calling frame, so slinker could analyze the function as written.
+The trap is `.(x)`: if `x` can hold a call or a symbol, it inserts code slinker never saw.
+Accept it only when every inserted value is known not to be code, and block otherwise.
+prettyunits is different. It evaluates expressions stored in a list, with that list's data.
+
 A native summary is an audit of C code and names one library image, so it covers one version
 on one platform. Whether slinker should ship audited summaries, and who audits them, is an
 open design question.
