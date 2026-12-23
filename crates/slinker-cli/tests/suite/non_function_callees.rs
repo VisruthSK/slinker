@@ -89,3 +89,10 @@ fn a_load_hook_may_call_its_own_function_named_like_a_base_one() {
     assert_success(&fixture.build(), "build");
     fixture.assert_behavior("stopifnot(identical(linkroot::use(), 1))");
 }
+
+#[test]
+fn a_function_that_belongs_to_base_can_call_its_own_functions() {
+    let fixture = fixture("fold <- base::Reduce\nrun <- function() fold(`+`, 1:3)\n");
+    let stderr = String::from_utf8_lossy(&fixture.build().stderr).into_owned();
+    assert!(!stderr.contains("worker package index failed"), "{stderr}");
+}

@@ -258,7 +258,8 @@ impl<P: PackageProvider> AnalyzerState<P> {
     }
 
     pub(super) fn holds_value(&self, package: PackageId, name: &str) -> Result<bool> {
-        if !self.packages.is_base_binding(name)
+        if self.packages.name(package) == "base"
+            || !self.packages.is_base_binding(name)
             || !self.image(package)?.index.binding_names.contains(name)
         {
             return Ok(false);
