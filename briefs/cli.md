@@ -40,7 +40,9 @@ is sound. All three are needed: leaving any one out leaves 40 to 56 effects.
 
    With the first two causes ignored, 73 cli functions remain in the reach. Scanning their
    bodies for `structure()`, `class<-`, `attr<-` and similar calls found one class,
-   `cli-progress-bar`. The scan is a measurement, not a proof. A sound rule also has to
+   `cli-progress-bar`, and cli has no method for it. `cli_format()` methods for `character`,
+   `numeric` and `default` always count, because ordinary values dispatch to them. Keeping
+   those three still leaves 2 effects. The scan is a measurement, not a proof. A sound rule also has to
    cover classes that come from:
    - stored objects the load code reads, including the attributes of their members;
    - values from outside the package, such as options, and results of External functions;
