@@ -21,6 +21,28 @@ packages in the test suite, now builds with rebus.base Linked.
 Clearing one blocker does not make a package build. here also has three `eval()` sites
 in rprojroot, and whisker has two unrelated blockers.
 
+`cargo dev census` reported 19,739 diagnostics on 2026-12-22. ggplot2, httr2, rmarkdown, cli
+and testthat have the most, at 1,336 to 1,969 each. These packages are the closest to clean:
+
+| Package | What is left |
+| --- | --- |
+| curl, tzdb, yaml | A `SLINKER_NATIVE_SUMMARIES` entry for its own C code. |
+| digest | The same, and two uses of its namespace as a value. |
+| askpass | The same for sys, and `$` in one object, whose deparsed defaults differ. |
+| here, prettyunits | Three `eval()` calls each. |
+| generics, whisker | A check for an optional package, and one use of a namespace as a value. |
+
+All of the `eval()` calls behind here are in rprojroot, which builds functions from templates:
+`eval(bquote(function(path) { ... .(x) ... }))`. With no `envir` argument, this makes an
+ordinary function in the calling frame, so slinker could analyze the function as written.
+The trap is `.(x)`: if `x` can hold a call or a symbol, it inserts code slinker never saw.
+Accept it only when every inserted value is known not to be code, and block otherwise.
+prettyunits is different. It evaluates expressions stored in a list, with that list's data.
+
+A native summary is an audit of C code and names one library image, so it covers one version
+on one platform. Whether slinker should ship audited summaries, and who audits them, is an
+open design question.
+
 ## What stops cli
 
 [Linking cli](cli.md) has the measured causes.

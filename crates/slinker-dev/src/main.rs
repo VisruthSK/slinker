@@ -1,3 +1,4 @@
+mod census;
 mod fixture;
 mod guarded;
 mod load;
@@ -68,6 +69,8 @@ enum Task {
         #[arg(long, default_value_t = 3)]
         runs: usize,
     },
+    /// Analyze the packages in census.txt, or the named ones, and compare with the last run
+    Census { packages: Vec<String> },
     /// Summarize the pull request's checks and print the errors of failed jobs
     Ci {
         /// Wait until no check is pending
@@ -153,6 +156,7 @@ fn run(task: Task) -> Result<bool> {
             flags,
         } => probe(&dep, dep2.as_deref(), &run, &flags),
         Task::Cold { target, runs } => cold(&target, runs),
+        Task::Census { packages } => census::run(&packages),
         Task::Ci { wait } => ci(wait),
     }
 }
