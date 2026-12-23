@@ -969,6 +969,15 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 site.lexical_environment,
                 &reference.name,
             )?;
+            if matches!(reference.name.as_str(), "topenv" | "parent.env")
+                && matches!(resolved, Resolution::Static(BindingTarget::Base))
+            {
+                self.dependencies.lock().read_enclosure(
+                    site.node,
+                    site.package,
+                    &reference.span.in_source(site.source),
+                );
+            }
             if reference.name == "environment<-"
                 && matches!(resolved, Resolution::Static(BindingTarget::Base))
             {
