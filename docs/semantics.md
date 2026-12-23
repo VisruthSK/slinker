@@ -88,9 +88,9 @@ Without a summary, slinker reads the compiled library itself (PE, ELF or Mach-O)
 - It imports nothing that finds functions while running, such as `dlsym`, `dlopen`, `GetProcAddress` or `LoadLibrary`.
 - Every other library it loads belongs to R or the system, or passes the same check. One that slinker cannot find blocks.
 
-"Never run R code" leaves out code that someone else chose: handlers for errors, warnings and interrupts, finalizers run by the garbage collector, event handlers, and the C methods of an ALTREP object, user-defined environment or output connection. Functions that build closures, read or write an environment binding, or register an R function as a finalizer are not on the list.
+"Never run R code" leaves out two kinds of code. The first is R's own code in methods that looks up S4 classes, which `Rf_setAttrib` can run. The second is code that someone else chose: handlers for errors, warnings and interrupts, finalizers run by the garbage collector, event handlers, a promise or active binding stored as `.Random.seed`, a promise in a list used as names, and the C methods of an ALTREP object, user-defined environment, output connection or random number generator. Functions that build closures, read or write other environment bindings, or register an R function as a finalizer are not on the list.
 
-A library that imports nothing able to set a class creates no classed objects. Printing and warnings are effects on the session. They are accepted, except where a Linked load hook calls a library that can cause them.
+A library that imports nothing able to set a class creates no classed objects. Printing, warnings and random numbers are effects on the session. They are accepted, except where a Linked load hook calls a library that can cause them. Slinker does not check whether a library's own `R_init_*` function causes them.
 
 This check covers only the build for the current platform, including for a Root. The blocker names each function or library that prevented the proof.
 

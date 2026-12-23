@@ -387,3 +387,56 @@ fn library_that_prints_blocks_only_when_a_load_hook_calls_it() {
         assert!(stderr.contains("Rprintf"), "{stderr}");
     }
 }
+
+#[test]
+fn library_that_returns_a_classed_object_dispatches_as_the_original() {
+    let source = routine(
+        "",
+        "SEXP result = PROTECT(Rf_ScalarInteger(Rf_asInteger(x)));\n    Rf_setAttrib(result, R_ClassSymbol, Rf_mkString(\"nativething\"));\n    UNPROTECT(1);\n    return result;",
+    );
+    let fixture = Fixture::with_source(
+        "format.nativething <- function(x, ...) paste('thing', unclass(x))\nrun <- function() { result <- .Call(C_run, 41L); c(class(result), format(result)) }\n",
+        &source,
+    );
+    fixture.compare(
+        "stopifnot(identical(nativeroot::run(), c('nativething', 'thing 41')))",
+        "",
+    );
+}
+
+#[test]
+fn library_that_draws_random_numbers_follows_the_seed() {
+    let source = routine(
+        "",
+        "GetRNGstate();\n    double drawn = unif_rand();\n    PutRNGstate();\n    return Rf_ScalarReal(drawn);",
+    );
+    let fixture = Fixture::with_source("run <- function() .Call(C_run, 41L)\n", &source);
+    fixture.compare(
+        "set.seed(1); drawn <- c(nativeroot::run(), runif(1)); set.seed(1); stopifnot(identical(drawn, runif(2)))",
+        "",
+    );
+}
+
+#[test]
+fn library_that_builds_a_function_name_blocks() {
+    let source = routine(
+        "#include <stdio.h>",
+        "char name[16];\n    snprintf(name, sizeof(name), \"hel%s\", \"per\");\n    return Rf_eval(PROTECT(Rf_lang2(Rf_install(name), x)), R_GlobalEnv);",
+    );
+    rejection(
+        &Fixture::with_source("run <- function() .Call(C_run, 41L)\n", &source),
+        "`Rf_eval`",
+    );
+}
+
+#[test]
+fn library_that_finds_a_namespace_blocks() {
+    let source = routine("", "return R_FindNamespace(Rf_mkString(\"nativedep\"));");
+    rejection(
+        &Fixture::with_source(
+            "run <- function() environmentName(.Call(C_run, 41L))\n",
+            &source,
+        ),
+        "`R_FindNamespace`",
+    );
+}

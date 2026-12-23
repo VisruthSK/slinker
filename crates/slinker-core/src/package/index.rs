@@ -110,7 +110,7 @@ impl std::fmt::Display for NativeObstacle {
             ),
             Self::UnauditedFunction { library, symbol } => write!(
                 formatter,
-                "`{library}` uses `{symbol}`, which is not known to never run R code"
+                "`{library}` uses `{symbol}`, which may run R code"
             ),
             Self::UnknownOrdinal {
                 library,
