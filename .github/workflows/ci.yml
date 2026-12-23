@@ -132,6 +132,10 @@ jobs:
             any::rlang
             any::testthat
             any::rebus.numbers
+            any::RFormatter
+            any::CTTvis
+            any::covequal
+            any::transformer
             any::rslurm
             any::represtools
             any::qrcode

@@ -17,6 +17,46 @@ fn rebus_numbers_links_rebus_base() {
 }
 
 #[test]
+fn rformatter_links_formatr() {
+    LinkedSuite {
+        package: "RFormatter",
+        linked: &["formatR"],
+        checks: &[Check::Testthat],
+    }
+    .assert_links();
+}
+
+#[test]
+fn cttvis_links_ctt() {
+    LinkedSuite {
+        package: "CTTvis",
+        linked: &["CTT"],
+        checks: &[Check::Testthat],
+    }
+    .assert_links();
+}
+
+#[test]
+fn covequal_links_rmtstat_and_corpcor() {
+    LinkedSuite {
+        package: "covequal",
+        linked: &["RMTstat", "corpcor"],
+        checks: &[Check::Testthat],
+    }
+    .assert_links();
+}
+
+#[test]
+fn transformer_links_attention() {
+    LinkedSuite {
+        package: "transformer",
+        linked: &["attention"],
+        checks: &[Check::Testthat],
+    }
+    .assert_links();
+}
+
+#[test]
 fn rslurm_blocks_on_escaping_namespaces() {
     LinkedSuite {
         package: "rslurm",
