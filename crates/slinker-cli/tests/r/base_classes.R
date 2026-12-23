@@ -158,7 +158,26 @@ bytes <- readBin(library, "raw", file.size(library))
 bytes[bytes < as.raw(0x20) | bytes > as.raw(0x7e)] <- as.raw(0x0a)
 words <- strsplit(rawToChar(bytes), "\n", fixed = TRUE)[[1L]]
 raised <- grep("^[A-Za-z]+(Error|Warning|Condition)$", unique(words), value = TRUE)
-raised <- setdiff(raised, c("GetLastError", "SetLastError"))
+c_symbols <- c(
+  "GetLastError",
+  "SetLastError",
+  "getError",
+  "noBreakWarning",
+  "vsignalError",
+  "oldInError",
+  "vsignalWarning",
+  "getInterruptCondition",
+  "immediateWarning",
+  "abortOnError",
+  "signalMissingArgError",
+  "raiseLexError",
+  "raiseParseError",
+  "FinalizeSrcRefStateOnError",
+  "RestoreError",
+  "PartialMatchWarningCondition",
+  "arseError"
+)
+raised <- setdiff(raised, c_symbols)
 stopifnot("subscriptOutOfBoundsError" %in% raised)
 report(library, raised, always)
 
