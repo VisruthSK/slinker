@@ -7,7 +7,24 @@ installed original as the oracle. A blocked build supplies no behavioral compari
 
 Implement the comparison once in the library. Expose it through `slinker verify`
 and use the same comparison in CI and the CRAN farm. Passing tests cannot override
-a blocker. Agree on the API and report format with the author before implementation.
+a blocker.
+
+## Decided on 2026-12-23
+
+- `slinker verify PKG` builds the package, runs its tests in all three states and prints a
+  short summary. A difference fails the command. `--json` prints the full report. The full
+  report is also saved in slinker's cache and its path is printed. The author leans towards
+  `--no-file` to turn saving off; confirm the name before adding it.
+- The comparison is exact: the same tests, order, kinds and messages. Ignore only memory
+  addresses, temporary paths and elapsed times.
+- A test that uses the removed dependency directly is named in the report and left out of
+  the comparison. The rest of the suite still counts. Establish this from the test source,
+  not from an error message.
+- Generate cases with `proptest` from a typed program model, in tests only. Limit the
+  number of shrinking steps, because each one installs packages and starts R.
+- Reducing a failing upstream test stays a development command until the comparison settles.
+- The mandatory packages and a small fixed seed run in the existing test job on every
+  platform. A larger run with a new logged seed is scheduled.
 
 ## Original suites in CI
 
@@ -95,5 +112,5 @@ test identity and both observations. Confirm the difference repeats in isolation
 - The [coverage farm](cran-slink-coverage-farm.md) can use these comparisons
   without requiring a public website or a full CRAN sweep for 0.1.0.
 
-Bring the author the proposed initial package set, generator and reduction approach,
-comparison rules and CI workload before choosing an implementation.
+The mandatory package set is still open. The author wants small real packages with many
+reverse dependencies. Try foreach, doParallel, doSNOW, here and formula.tools first.
