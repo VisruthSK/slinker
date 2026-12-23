@@ -78,11 +78,25 @@ Native opacity widens the demanded native component, not the package's R namespa
 
 The worker loads each installed library to read its registered routines, so `useDynLib(pkg, .registration = TRUE)` names resolve; a library that fails to load there, for example because its `R_init` asks a package the worker has not loaded for a C callable, blocks with `NativeLoadFailure` rather than leaving its routines unknown.
 
-A Linked DLL is a separate copy that loads next to any real one, and its namespace records it under `DLLs`. String selectors select the corresponding interface in that copy's registered routine table, preserving R's argument validation. `.External2` uses the `.External` registration table and keeps its own calling convention. `getNativeSymbolInfo(name, "pkg")` resolves through the private copy's `DllInfo`; when the DLL forces symbols, name-based operations fail as in the original and stay as written. A string selector that is not a registered routine of its interface, or `getNativeSymbolInfo` without `PACKAGE` on a Linked routine, blocks. Computed selectors block unless they resolve to an established installed native symbol binding; having only one DLL does not establish a selector's identity. A Linked symbol call whose argument count cannot preserve the installed byte-compiled call's behavior blocks. Unanalyzed native code blocks.
+A Linked DLL is a separate copy that loads next to any real one, and its namespace records it under `DLLs`. String selectors select the corresponding interface in that copy's registered routine table, preserving R's argument validation. `.External2` uses the `.External` registration table and keeps its own calling convention. `getNativeSymbolInfo(name, "pkg")` resolves through the private copy's `DllInfo`; when the DLL forces symbols, name-based operations fail as in the original and stay as written. A string selector that is not a registered routine of its interface, or `getNativeSymbolInfo` without `PACKAGE` on a Linked routine, blocks. Computed selectors block unless they resolve to an established installed native symbol binding; having only one DLL does not establish a selector's identity. A Linked symbol call whose argument count cannot preserve the installed byte-compiled call's behavior blocks. Native code that slinker cannot prove, and that has no summary, blocks.
+
+### Compiled libraries
+
+Without a summary, slinker reads the compiled library itself (PE, ELF or Mach-O). It accepts a library as having no callbacks into R when all of these hold:
+
+- Every function it takes from R's shared library is on slinker's list for that R version of functions that never run R code. A function that is not on the list blocks, and so does an R version without a list. R 4.6 has one.
+- It imports nothing that finds functions while running, such as `dlsym`, `dlopen`, `GetProcAddress` or `LoadLibrary`.
+- Every other library it loads belongs to R or the system, or passes the same check. One that slinker cannot find blocks.
+
+"Never run R code" has four exceptions, which concern code chosen elsewhere: handlers for errors, warnings and interrupts, finalizers run by the garbage collector, event handlers, and the methods of an ALTREP object. C code that builds closures, reads an active binding or registers an R function as a finalizer is not accepted.
+
+A library that imports nothing able to set a class creates no classed objects. Printing, warnings and random numbers are effects on the session. They are accepted, except where a Linked load hook calls a library that can cause them.
+
+This check covers only the build for the current platform, including for a Root. The blocker names each function or library that prevented the proof.
 
 ### Native effect summaries
 
-Native effect summaries can be supplied with `SLINKER_NATIVE_SUMMARIES` or a library session's `native_summaries` path. Schema `1` distinguishes installed-image audits from Root-source declarations. Installed entries require an exact package name, version, and image fingerprint. A component may be `safe`, `summarized` with deterministic selectors and one-based R callback argument positions, or `unsupported`. Missing entries remain unanalyzed and block the build with `UnknownNativeEffects`. The session validates and freezes the manifest once.
+Native effect summaries can be supplied with `SLINKER_NATIVE_SUMMARIES` or a library session's `native_summaries` path. Schema `1` distinguishes installed-image audits from Root-source declarations. Installed entries require an exact package name, version, and image fingerprint. A component may be `safe`, `summarized` with deterministic selectors and one-based R callback argument positions, or `unsupported`. A summary replaces the check of the compiled library. A component with neither blocks the build with `UnknownNativeEffects`. The session validates and freezes the manifest once.
 
 ```json
 {
@@ -131,7 +145,7 @@ Linked `system.file()` calls require literal unnamed path components and an omit
 
 Anything slinker cannot prove blocks the build; there is no mode that accepts a heuristic instead. In particular these block:
 
-- unanalyzed native code, whose C-to-R callbacks are not checked, unless an audited native summary covers it (the blocker names the exact package, version, and image fingerprint to audit);
+- native code that may call R, unless an audited native summary covers it (the blocker names the exact package, version, and image fingerprint to audit);
 - a free name bound nowhere, when retained code can bind names at run time (`assign`, `delayedAssign`, or `makeActiveBinding` of that or a computed name, `list2env`, `environment<-`, `<<-` from an unknown enclosure, or a `useDynLib(.registration = TRUE)` component whose routines the worker could not read). Otherwise the name continues through the same global environment and search path as in the original and is accepted;
 - a dynamic namespace or package name passed to a namespace or package query (`asNamespace`, `requireNamespace`, `getExportedValue`, `isNamespaceLoaded`, `packageDescription`, ...);
 - reachable `requireNamespace()` of an unselected `Suggests` package, and code guarded by whether one is installed or loaded, whose answer would otherwise be frozen or pruned by the build;
