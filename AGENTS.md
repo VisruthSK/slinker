@@ -240,7 +240,7 @@ these before writing a one-off script:
 | `cargo dev blockers cli::rule` | Count what blocks a package that uses a function, and what changed since the last run. |
 | `cargo dev load cli::rule --cut 'cli::err>*'` | Show what a load hook reaches, and what a fix would clear if it removed those edges. |
 | `cargo dev cold cli::rule` | Run from an empty cache. Stops hangs and runaway memory. |
-| `cargo dev test NAME` | Run matching tests and print only failures. Add `--test FILE` to compile one test file. |
+| `cargo dev test NAME` | Run matching tests and print only failures. `soundness::` runs one file. `-p slinker-core` skips the tests that need R. |
 | `cargo dev check` | Check formatting and lints. |
 | `cargo dev ci` | Summarize the pull request's checks and print the errors of failed jobs. `--wait` waits for the rest. |
 

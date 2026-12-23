@@ -1,6 +1,4 @@
-mod common;
-
-use common::{LinkedFixture, assert_success};
+use crate::common::{LinkedFixture, assert_success};
 
 const EMBED: &str = "embed <- function(value) eval(bquote(function(x) list(.(value), x)))\n";
 

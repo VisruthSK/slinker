@@ -1,6 +1,4 @@
-mod common;
-
-use common::{assert_success, discover_r_home, install_package, run_r, run_r_output};
+use crate::common::{assert_success, discover_r_home, install_package, run_r, run_r_output};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};

@@ -1,6 +1,4 @@
-mod common;
-
-use common::{
+use crate::common::{
     assert_success, discover_r_home, install_package_using, run_r_output, run_r_with_site_profile,
     slinker,
 };

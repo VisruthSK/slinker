@@ -1,6 +1,4 @@
-mod common;
-
-use common::{discover_r_home, install_packages, slinker};
+use crate::common::{discover_r_home, install_packages, slinker};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -65,7 +63,7 @@ impl Universe {
             .env("SLINKER_CACHE_DIR", cache)
             .output()
             .expect("slinker analyze");
-        common::assert_success(&output, "slinker analyze");
+        crate::common::assert_success(&output, "slinker analyze");
     }
 }
 
@@ -75,7 +73,7 @@ fn cleaned(cache: &Path, package: &str) -> String {
         .env("SLINKER_CACHE_DIR", cache)
         .output()
         .expect("slinker cache clean");
-    common::assert_success(&output, "slinker cache clean");
+    crate::common::assert_success(&output, "slinker cache clean");
     String::from_utf8(output.stdout).expect("cache report")
 }
 
@@ -140,7 +138,7 @@ fn a_library_that_calls_its_dependency_while_loading_is_inspected_in_a_fresh_wor
         output.as_os_str(),
         "consumer".as_ref(),
     ]);
-    common::assert_success(&result, "slinker analyze");
+    crate::common::assert_success(&result, "slinker analyze");
     let analysis = fs::read_to_string(output).expect("analysis");
     assert!(!analysis.contains("not provided by package"), "{analysis}");
 }

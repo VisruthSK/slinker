@@ -1,5 +1,3 @@
-mod support;
-
 use slinker_core::analysis::{
     EdgeKind, ExplanationDag, GraphEdgeReasonExport, Linker, NodeKind, RejectCode,
 };
@@ -5524,10 +5522,10 @@ fn syntax_forms_that_dispatch_retain_their_lexical_methods() {
 }
 
 mod schedule_equivalence {
-    use super::support::canonical::Canonical;
     use super::{
         FakeProvider, PackageFixture, analyze_images, export, package, private_closure, test_target,
     };
+    use crate::support::canonical::Canonical;
     use slinker_core::analysis::{ExplanationDag, LinkIr, Linker, Schedule};
     use slinker_core::package::{
         EmbeddedClosureSource, EnvironmentLabel, ImportBinding, ImportSpec, MemberPath,

@@ -1,6 +1,6 @@
-mod common;
-
-use common::{assert_success, discover_r_home, install_package, install_packages, run_r, slinker};
+use crate::common::{
+    assert_success, discover_r_home, install_package, install_packages, run_r, slinker,
+};
 use std::fs;
 use std::path::Path;
 
@@ -137,7 +137,7 @@ fn foreign_closure_enclosures_retain_their_namespace_without_lexical_references(
         "Imports: soundforeign\n",
         "run <- soundforeign::run",
     );
-    common::install_package_using(&r, &dep, &original, &original);
+    crate::common::install_package_using(&r, &dep, &original, &original);
     let root = temp.path().join("root");
     package(
         &root,
@@ -145,7 +145,7 @@ fn foreign_closure_enclosures_retain_their_namespace_without_lexical_references(
         "Imports: sounddep\n",
         "run <- function() sounddep::run()",
     );
-    common::install_package_using(&r, &root, &original, &original);
+    crate::common::install_package_using(&r, &root, &original, &original);
     let oracle = "stopifnot(identical(soundroot::run(), 42L))";
     run_r(&r, &original, oracle);
     let output = temp.path().join("generated");
@@ -199,7 +199,7 @@ fn namespace_objects_in_payloads_cannot_expose_removed_bindings() {
         "Imports: sounddep\n",
         "box <- list(asNamespace('sounddep'))\nrun <- function() box[[1L]]$hidden",
     );
-    common::install_package_using(&r, &root, &original, &original);
+    crate::common::install_package_using(&r, &root, &original, &original);
     run_r(&r, &original, "stopifnot(identical(soundroot::run(),42L))");
     let output = temp.path().join("generated");
     let result = slinker(&[

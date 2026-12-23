@@ -1,6 +1,4 @@
-mod common;
-
-use common::{assert_success, user_library_arguments};
+use crate::common::{assert_success, user_library_arguments};
 use std::path::Path;
 use std::process::Command;
 
