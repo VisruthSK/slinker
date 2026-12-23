@@ -90,11 +90,33 @@ pub struct CallSite {
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
+pub enum FixedNames {
+    AllExcept(BTreeSet<Atom>),
+    Unknown,
+}
+
+impl FixedNames {
+    pub fn contains(&self, name: &str) -> bool {
+        match self {
+            Self::AllExcept(rebound) => !rebound.contains(name),
+            Self::Unknown => false,
+        }
+    }
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
+pub enum FunctionOrigin {
+    Literal,
+    Named(CallableName),
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct CallArgument {
     pub value: Option<StaticArg>,
     pub name: Option<Atom>,
     pub span: Option<TextRange>,
-    pub is_local_closure: bool,
+    pub functions: Option<Box<[FunctionOrigin]>>,
+    pub is_function_literal: bool,
     pub binding: Option<LexicalBindingId>,
 }
 
@@ -129,10 +151,16 @@ impl CallSite {
         self.arguments.get(index)?.binding.as_ref()
     }
 
+    pub fn arg_functions(&self, index: usize) -> Option<&[FunctionOrigin]> {
+        self.arguments.get(index)?.functions.as_deref()
+    }
+
     pub fn arg_is_local_closure(&self, index: usize) -> bool {
-        self.arguments
-            .get(index)
-            .is_some_and(|argument| argument.is_local_closure)
+        self.arg_functions(index).is_some_and(|functions| {
+            functions
+                .iter()
+                .all(|function| matches!(function, FunctionOrigin::Literal))
+        })
     }
 }
 
@@ -278,9 +306,11 @@ impl<'a> IntoIterator for &'a Calls {
 pub struct ParsedExpression {
     pub span: TextRange,
     pub assigned_value_start: Option<usize>,
+    pub frame: Option<FunctionFrame>,
     pub parameters: Vec<Atom>,
     pub used_parameters: Vec<Atom>,
     pub pinned_defaults: Vec<PinnedDefault>,
+    pub fixed_names: FixedNames,
     pub references: Vec<NameRef>,
     pub package_refs: Vec<PackageRef>,
     pub resource_refs: Vec<ResourceRef>,
@@ -289,6 +319,12 @@ pub struct ParsedExpression {
     pub effects: Vec<SyntaxEffect>,
     pub namespace_info_reads: Vec<NamespaceInfoRead>,
     pub namespace_uses: Vec<NamespaceUse>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FunctionFrame {
+    pub scope: LexicalScopeId,
+    pub defines_names: bool,
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
@@ -389,13 +425,13 @@ pub struct BindingDeclaration {
 pub enum DeclaredDomain {
     Classes(Vec<Vec<String>>),
     Strings(BTreeSet<String>),
-    Callables(BTreeSet<DeclaredCallable>),
+    Callables(BTreeSet<CallableName>),
 }
 
 #[derive(
     serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash,
 )]
-pub struct DeclaredCallable {
+pub struct CallableName {
     pub package: Option<PackageName>,
     pub name: BindingName,
 }
@@ -465,7 +501,7 @@ impl ParsedRFile {
         &self,
         binding: &LexicalBindingId,
         use_scope: LexicalScopeId,
-    ) -> Option<BTreeSet<DeclaredCallable>> {
+    ) -> Option<BTreeSet<CallableName>> {
         self.visible_domains(binding, use_scope)
             .filter_map(|domain| match domain {
                 DeclaredDomain::Callables(callables) => Some(callables.clone()),

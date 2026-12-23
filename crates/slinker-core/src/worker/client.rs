@@ -1,6 +1,4 @@
-use crate::package::{
-    CanonicalSyntax, DataSetId, DatasetName, FrozenPackages, InstalledPackage, Normalization,
-};
+use crate::package::{CanonicalSyntax, DataSetId, DatasetName, FrozenPackages, InstalledPackage};
 use crate::package::{DispatchObservation, SyntaxValidation};
 use crate::profile::{self, Counter, Probe};
 use crate::worker::protocol::WorkerPackageIndex;
@@ -141,6 +139,7 @@ impl WorkerClient {
                     },
                     libraries: target.libraries,
                     base_bindings: target.base_bindings.into_iter().collect::<BTreeSet<_>>(),
+                    base_values: target.base_values.into_iter().collect(),
                 };
                 Ok((
                     Self {
@@ -337,6 +336,7 @@ impl WorkerClient {
                     },
                     libraries: target.libraries,
                     base_bindings: target.base_bindings.into_iter().collect(),
+                    base_values: target.base_values.into_iter().collect(),
                 }),
                 _ => None,
             },
@@ -472,18 +472,13 @@ impl WorkerClient {
     pub(crate) fn canonical_syntax(&mut self, source: &str) -> Result<CanonicalSyntax> {
         self.canonical_syntax_batch(&[source])?
             .pop()
-            .ok_or_else(|| Error::Analysis("Harp worker returned no syntax normalization".into()))?
-            .map_err(|rejection| {
-                Error::Analysis(format!(
-                    "Harp worker syntax normalization failed (TargetSyntaxRejection) for target: {rejection}"
-                ))
-            })
+            .ok_or_else(|| Error::Analysis("Harp worker returned no syntax normalization".into()))
     }
 
     pub(crate) fn canonical_syntax_batch(
         &mut self,
         sources: &[&str],
-    ) -> Result<Vec<Normalization>> {
+    ) -> Result<Vec<CanonicalSyntax>> {
         profile::add(Counter::RBatchItems, sources.len() as u64);
         let expected = sources.len();
         self.call(
@@ -494,7 +489,7 @@ impl WorkerClient {
             },
             |response| match response {
                 WorkerResponse::NormalizedSyntax { results, .. } if results.len() == expected => {
-                    Some(results.into_iter().map(Normalization::from).collect())
+                    Some(results.into_iter().map(CanonicalSyntax::from).collect())
                 }
                 _ => None,
             },

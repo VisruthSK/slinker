@@ -1,8 +1,8 @@
 use crate::Version;
 use crate::analysis::{Edge, Graph, Node, NodeId};
 pub use crate::package::{
-    BindingName, ClassName, ComponentName, DatasetName, GenericName, PackageId, PackageIdentity,
-    PackageName, PackageRole, ResourcePath,
+    BindingName, ClassName, CodeForm, ComponentName, DatasetName, GenericName, PackageId,
+    PackageIdentity, PackageName, PackageRole, ResourcePath,
 };
 
 use crate::package::{DataSetId, Digest, SymbolName};
@@ -269,6 +269,7 @@ pub enum InvalidPayloadDependency {
 
 #[derive(Clone, Debug)]
 pub struct CodeIr {
+    form: CodeForm,
     source: Arc<str>,
     value_start: Option<usize>,
     occurrences: Vec<TextRange>,
@@ -276,13 +277,23 @@ pub struct CodeIr {
 }
 
 impl CodeIr {
-    pub fn new(source: Arc<str>, normalized_shape: Digest, value_start: Option<usize>) -> Self {
+    pub fn new(
+        form: CodeForm,
+        source: Arc<str>,
+        normalized_shape: Digest,
+        value_start: Option<usize>,
+    ) -> Self {
         Self {
+            form,
             value_start,
             source,
             occurrences: Vec::new(),
             normalized_shape,
         }
+    }
+
+    pub fn form(&self) -> CodeForm {
+        self.form
     }
 
     pub fn source(&self) -> &str {

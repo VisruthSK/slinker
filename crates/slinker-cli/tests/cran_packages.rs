@@ -9,41 +9,41 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 #[test]
-fn rebus_numbers_blocks_on_an_unproven_callable() {
+fn rebus_numbers_links_rebus_base() {
     LinkedSuite {
         package: "rebus.numbers",
         linked: &["rebus.base"],
         checks: &[Check::Testthat],
     }
-    .assert_blocks(&["DynamicLookup in rebus.numbers::number_range: do.call()"]);
+    .assert_links();
 }
 
 #[test]
-fn rslurm_blocks_on_unproven_callables() {
+fn rslurm_blocks_on_escaping_namespaces() {
     LinkedSuite {
         package: "rslurm",
         linked: &["whisker"],
         checks: &[Check::Testthat],
     }
     .assert_blocks(&[
-        "DynamicLookup in rslurm::get_slurm_out: do.call()",
-        "DynamicLookup in whisker::renderTemplate: do.call()",
+        "UnsupportedRootTransformation in rslurm::slurm_call: namespace value escapes",
+        "UnsupportedRootTransformation in whisker::partial: namespace-value target",
     ]);
 }
 
 #[test]
-fn represtools_blocks_on_unproven_callables() {
+fn represtools_blocks_on_evaluated_code() {
     LinkedSuite {
         package: "represtools",
         linked: &["whisker"],
         checks: &[Check::Testthat],
     }
     .assert_blocks(&[
-        "DynamicLookup in represtools::Analyze: do.call()",
-        "DynamicLookup in represtools::Cook: do.call()",
-        "DynamicLookup in represtools::Gather: do.call()",
-        "DynamicLookup in represtools::Present: do.call()",
-        "DynamicLookup in whisker::renderTemplate: do.call()",
+        "DynamicLookup in represtools::NamesToObjects: get0()",
+        "SemanticAmbiguity in represtools::Analyze: eval()",
+        "SemanticAmbiguity in represtools::Cook: eval()",
+        "SemanticAmbiguity in represtools::Present: eval()",
+        "UnsupportedRootTransformation in whisker::partial: namespace-value target",
     ]);
 }
 
@@ -99,7 +99,7 @@ fn config_blocks_on_unaudited_yaml_native_code() {
 }
 
 #[test]
-fn here_blocks_on_an_unproven_rprojroot_callable() {
+fn here_blocks_on_evaluated_rprojroot_code() {
     LinkedSuite {
         package: "here",
         linked: &["rprojroot"],
@@ -123,7 +123,7 @@ fn here_blocks_on_an_unproven_rprojroot_callable() {
             ),
         ],
     }
-    .assert_blocks(&["DynamicLookup in rprojroot::path: do.call()"]);
+    .assert_blocks(&["SemanticAmbiguity in rprojroot::has_file: eval()"]);
 }
 
 #[test]
@@ -156,6 +156,7 @@ enum Check<'a> {
 
 #[derive(Clone, Copy, Debug)]
 enum State {
+    Absent,
     Installed,
     Loaded,
 }
@@ -208,9 +209,34 @@ impl LinkedSuite<'_> {
         }
     }
 
-    fn assert_original(&self, r_home: &Path, provisioned: &Provisioned) {
+    fn assert_links(&self) {
+        let r_home = discover_r_home();
+        let provisioned = self.provision(&r_home);
+        let expected = self.assert_original(&r_home, &provisioned);
+        assert!(!expected.is_empty(), "{} has no checks", self.package);
+        let work = tempfile::tempdir().expect("work directory");
+        let output = work.path().join(self.package);
+        assert_success(&self.build(&provisioned, &output), self.package);
+        let linked = work.path().join("library");
+        fs::create_dir(&linked).expect("linked library");
+        install_package_using(&r_home, &output, &linked, provisioned.runtime.as_os_str());
+        for state in [State::Absent, State::Installed, State::Loaded] {
+            let mut libraries = vec![&linked, &provisioned.runtime, &provisioned.testing];
+            if !matches!(state, State::Absent) {
+                libraries.push(&provisioned.dependencies);
+            }
+            let libraries = std::env::join_paths(libraries).expect("library path");
+            for (check, expected) in self.checks.iter().zip(&expected) {
+                let result =
+                    self.check_result(&r_home, libraries.clone(), state, check, &provisioned);
+                assert_eq!(&result, expected, "{} {state:?}", self.package);
+            }
+        }
+    }
+
+    fn assert_original(&self, r_home: &Path, provisioned: &Provisioned) -> Vec<String> {
         if self.checks.is_empty() {
-            return;
+            return Vec::new();
         }
         let work = tempfile::tempdir().expect("original oracle directory");
         let original = work.path().join("library");
@@ -228,28 +254,43 @@ impl LinkedSuite<'_> {
             &provisioned.dependencies,
         ])
         .expect("oracle library path");
-        for check in self.checks {
-            let mut results = Vec::new();
-            for state in [State::Installed, State::Loaded] {
-                let summary = work.path().join(format!("summary-{state:?}.csv"));
-                let stdout = self.run_check(
-                    r_home,
-                    libraries.clone(),
-                    state,
-                    check,
-                    &self_tests(&provisioned.source),
-                    &summary,
-                );
-                results.push(match check {
-                    Check::Testthat => fs::read_to_string(summary).expect("test summary"),
-                    Check::Script(_) => stdout,
+        self.checks
+            .iter()
+            .map(|check| {
+                let [installed, loaded] = [State::Installed, State::Loaded].map(|state| {
+                    self.check_result(r_home, libraries.clone(), state, check, provisioned)
                 });
-            }
-            assert_eq!(
-                results[0], results[1],
-                "{} original behavior depends on preloading",
-                self.package
-            );
+                assert_eq!(
+                    installed, loaded,
+                    "{} original behavior depends on preloading",
+                    self.package
+                );
+                installed
+            })
+            .collect()
+    }
+
+    fn check_result(
+        &self,
+        r_home: &Path,
+        libraries: OsString,
+        state: State,
+        check: &Check<'_>,
+        provisioned: &Provisioned,
+    ) -> String {
+        let work = tempfile::tempdir().expect("check directory");
+        let summary = work.path().join("summary.csv");
+        let stdout = self.run_check(
+            r_home,
+            libraries,
+            state,
+            check,
+            &self_tests(&provisioned.source),
+            &summary,
+        );
+        match check {
+            Check::Testthat => fs::read_to_string(summary).expect("test summary"),
+            Check::Script(_) => stdout,
         }
     }
 
@@ -282,6 +323,10 @@ impl LinkedSuite<'_> {
             Check::Script(script) => (*script).to_owned(),
         };
         let setup = match state {
+            State::Absent => format!(
+                "stopifnot(!any(nzchar(vapply({linked}, function(p) system.file(package = p), \"\"))))",
+                linked = r_vector(self.linked)
+            ),
             State::Installed => format!(
                 "stopifnot(nzchar(vapply({linked}, function(p) system.file(package = p), \"\")), !any(vapply({linked}, isNamespaceLoaded, TRUE)))",
                 linked = r_vector(self.linked)

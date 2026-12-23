@@ -1,5 +1,5 @@
-//! Traces a value back through names, assignments and parentheses to the
-//! expressions that could have produced it.
+//! Traces a value back through names, assignments, parentheses, blocks and
+//! branches to the expressions that could have produced it.
 
 use std::cell::OnceCell;
 use std::collections::HashSet;
@@ -9,6 +9,7 @@ use aether_syntax::RBinaryExpression;
 use aether_syntax::RRoot;
 use aether_syntax::RSyntaxKind;
 use biome_rowan::AstNode;
+use biome_rowan::AstNodeList;
 use biome_rowan::TextRange;
 use rustc_hash::FxHashMap;
 
@@ -22,8 +23,11 @@ use crate::UseId;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Origins {
     pub expressions: Vec<AnyRExpression>,
-    /// Whether `expressions` covers every path. False when a name may be unbound
-    /// here, or is bound by a parameter, a loop or an import.
+    /// The names whose value may come from outside this file, because no
+    /// definition here is certain to reach them.
+    pub free_names: Vec<String>,
+    /// Whether `expressions` and `free_names` cover every path. False when a
+    /// name is bound by a parameter, a loop or an import.
     pub is_complete: bool,
 }
 
@@ -31,6 +35,7 @@ impl Default for Origins {
     fn default() -> Self {
         Self {
             expressions: Vec::new(),
+            free_names: Vec::new(),
             is_complete: true,
         }
     }
@@ -88,6 +93,18 @@ impl<'a> ValueOrigins<'a> {
         origins: &mut Origins,
     ) {
         let expression = produced_by(expression);
+        if let AnyRExpression::RIfStatement(statement) = &expression {
+            let alternative = statement
+                .else_clause()
+                .and_then(|clause| clause.alternative().ok());
+            for branch in [statement.consequence().ok(), alternative] {
+                match branch {
+                    Some(branch) => self.trace(branch, seen, origins),
+                    None => origins.is_complete = false,
+                }
+            }
+            return;
+        }
         let AnyRExpression::RIdentifier(identifier) = &expression else {
             if !origins.expressions.contains(&expression) {
                 origins.expressions.push(expression);
@@ -109,7 +126,13 @@ impl<'a> ValueOrigins<'a> {
         seen: &mut HashSet<(ScopeId, DefinitionId)>,
         origins: &mut Origins,
     ) {
-        origins.is_complete &= self.index.use_is_bound(scope, use_id);
+        if !self.index.use_is_bound(scope, use_id) {
+            let symbol = self.index.uses(scope)[use_id].symbol();
+            let name = self.index.symbols(scope).symbol(symbol).name();
+            if !origins.free_names.iter().any(|free| free == name) {
+                origins.free_names.push(name.to_owned());
+            }
+        }
         for (scope, definition) in self.index.reaching_definitions(scope, use_id) {
             if !seen.insert((scope, definition)) {
                 continue;
@@ -157,6 +180,11 @@ fn produced_by(mut expression: AnyRExpression) -> AnyRExpression {
         let inner = match &expression {
             AnyRExpression::RParenthesizedExpression(parentheses) => parentheses.body().ok(),
             AnyRExpression::RBinaryExpression(binary) => assigned_value(binary),
+            AnyRExpression::RBracedStatements(block) => block
+                .statements()
+                .iter()
+                .last()
+                .and_then(|statement| statement.as_r_expression_statement()?.expression().ok()),
             _ => None,
         };
         match inner {

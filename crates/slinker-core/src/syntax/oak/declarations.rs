@@ -3,8 +3,8 @@ use super::context::OakParseContext;
 use super::{ast_span, callee_kind, callee_name, lexical_binding, lexical_scope, text_offset};
 use crate::package::{BindingName, PackageName};
 use crate::syntax::facts::{
-    BindingDeclaration, CalleeKind, DeclaredCallable, DeclaredDomain, LexicalScopeId,
-    SemanticIssue, SemanticIssueKind, StaticArg,
+    BindingDeclaration, CallableName, CalleeKind, DeclaredDomain, LexicalScopeId, SemanticIssue,
+    SemanticIssueKind, StaticArg,
 };
 use air_r_syntax::{AnyRExpression, RCall};
 use biome_rowan::{AstNode, AstSeparatedList};
@@ -147,14 +147,14 @@ pub(super) fn declared_domain(value: &AnyRExpression) -> Option<DeclaredDomain> 
         "s3" | "one_of" => declared_classes(value).map(DeclaredDomain::Classes),
         "callables" if !arguments.is_empty() => arguments
             .iter()
-            .map(declared_callable)
+            .map(callable_name)
             .collect::<Option<BTreeSet<_>>>()
             .map(DeclaredDomain::Callables),
         _ => None,
     }
 }
 
-pub(super) fn declared_callable(value: &AnyRExpression) -> Option<DeclaredCallable> {
+pub(super) fn callable_name(value: &AnyRExpression) -> Option<CallableName> {
     let (package, name) = match value {
         AnyRExpression::RNamespaceExpression(namespace) => (
             Some(node_name(&namespace.left().ok()?)?),
@@ -163,7 +163,7 @@ pub(super) fn declared_callable(value: &AnyRExpression) -> Option<DeclaredCallab
         AnyRExpression::RIdentifier(identifier) => (None, node_name(identifier)?),
         _ => return None,
     };
-    Some(DeclaredCallable {
+    Some(CallableName {
         package: package.map(PackageName::from),
         name: BindingName::from(name),
     })

@@ -102,9 +102,19 @@ functions <- list()
 .slinker_define <- function(namespace, definitions) {
   for (name in names(definitions)) {
     definition <- definitions[[name]]
-    environment(definition) <- namespace
-    assign(name, definition, envir = namespace)
+    if (is.function(definition)) {
+      environment(definition) <- namespace
+      assign(name, definition, envir = namespace)
+    } else {
+      .slinker_delay(namespace, name, definition$expression)
+    }
   }
+}
+.slinker_delayed <- function(expression) {
+  list(expression = expression)
+}
+.slinker_delay <- function(namespace, name, expression) {
+  do.call(delayedAssign, list(name, body(expression), namespace, namespace))
 }
 .slinker_populate <- function(namespace, package, external) {
   for (dependency in external) {

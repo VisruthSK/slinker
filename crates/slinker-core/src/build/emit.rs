@@ -1,7 +1,7 @@
 use super::BuildContextError;
 use super::relocated::RelocatedCode;
 use crate::ir::{
-    BindingId, BindingName, CodeId, ExternalBindingAccess, GenericHome, ImportSlotIr,
+    BindingId, BindingName, CodeForm, CodeId, ExternalBindingAccess, GenericHome, ImportSlotIr,
     LinkBindingState, Namespace, NamespaceActivationIr, PackageId, PayloadBundleIr,
     PayloadDependency, ProgramIr, RegisteredNamespace, RemovedImportIr, S3RegistrationId,
 };
@@ -102,7 +102,12 @@ fn linked_functions_source(
     let definitions = namespace_functions(program, namespace)
         .map(|(name, _, code_id)| {
             let definition = function_definition(program, code, code_id, name)?;
-            Ok(format!("{} = {definition}", r_string(name)))
+            Ok(match program.code(code_id).form() {
+                CodeForm::Function => format!("{} = {definition}", r_string(name)),
+                CodeForm::Delayed => {
+                    format!("{} = .slinker_delayed({definition})", r_string(name))
+                }
+            })
         })
         .collect::<Result<Vec<_>, BuildContextError>>()?;
     Ok((!definitions.is_empty()).then(|| {
@@ -126,12 +131,17 @@ fn root_closures_source(
         } else {
             name.as_str()
         };
-        emit!(
-            source,
-            "base::assign({}, {})\n",
-            r_string(name),
-            function_definition(program, code, code_id, name)?
-        );
+        let definition = function_definition(program, code, code_id, name)?;
+        match program.code(code_id).form() {
+            CodeForm::Function => {
+                emit!(source, "base::assign({}, {definition})\n", r_string(name));
+            }
+            CodeForm::Delayed => emit!(
+                source,
+                "{ROOT_RUNTIME_BINDING}[[\".slinker_delay\"]](base::environment(), {}, {definition})\n",
+                r_string(name)
+            ),
+        }
     }
     Ok(source)
 }
@@ -181,9 +191,8 @@ fn emit_bootstrap(out: &mut String, program: &ProgramIr) {
     for import in after_activation.imports() {
         emit!(
             out,
-            "  assign({}, {}, envir = parent.env(root))",
-            r_string(&import.local),
-            binding_reference(program, import.target)
+            "  {}",
+            import_binding(program, "parent.env(root)", &import.local, import.target)
         );
     }
     if let Some(bundle) = payload_bundle(program, root) {
@@ -261,9 +270,8 @@ fn emit_activation(out: &mut String, program: &ProgramIr, activation: &Namespace
         match slot {
             ImportSlotIr::Bound(target) => emit!(
                 out,
-                "    assign({}, {}, envir = imports)",
-                r_string(local),
-                binding_reference(program, *target)
+                "    {}",
+                import_binding(program, "imports", local, *target)
             ),
             ImportSlotIr::Removed(removed) => emit!(
                 out,
@@ -338,6 +346,35 @@ fn external_payload_dependencies(program: &ProgramIr, bundle: &PayloadBundleIr) 
             PayloadDependency::Linked(_) => None,
         }
     }))
+}
+
+fn import_binding(
+    program: &ProgramIr,
+    imports: &str,
+    local: &BindingName,
+    target: BindingId,
+) -> RExpr {
+    let delayed = match program.binding(target).state {
+        LinkBindingState::Source { code, .. } => program.code(code).form() == CodeForm::Delayed,
+        _ => false,
+    };
+    RExpr::new(if delayed {
+        format!(
+            "importIntoEnv({imports}, {}, {}, {})",
+            r_string(local),
+            namespace_expression(
+                program,
+                program.namespace(program.binding_namespace(target)).package
+            ),
+            r_string(&program.binding(target).name)
+        )
+    } else {
+        format!(
+            "assign({}, {}, envir = {imports})",
+            r_string(local),
+            binding_reference(program, target)
+        )
+    })
 }
 
 pub(super) fn binding_reference(program: &ProgramIr, binding: BindingId) -> RExpr {

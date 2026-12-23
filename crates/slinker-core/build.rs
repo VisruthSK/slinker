@@ -17,12 +17,28 @@ fn hash_path(path: &Path, hash: &mut blake3::Hasher) -> io::Result<()> {
     Ok(())
 }
 
-fn main() -> io::Result<()> {
+fn identify(name: &str, paths: &[&str]) -> io::Result<()> {
     let mut hash = blake3::Hasher::new();
-    for path in ["src/syntax", "../../vendor/oak", "../../Cargo.lock"] {
+    for path in paths {
         println!("cargo:rerun-if-changed={path}");
         hash_path(Path::new(path), &mut hash)?;
     }
-    println!("cargo:rustc-env=SLINKER_PARSER={}", hash.finalize());
+    println!("cargo:rustc-env={name}={}", hash.finalize());
     Ok(())
+}
+
+fn main() -> io::Result<()> {
+    identify(
+        "SLINKER_PARSER",
+        &["src/syntax", "../../vendor/oak", "../../Cargo.lock"],
+    )?;
+    identify(
+        "SLINKER_INSPECTOR",
+        &[
+            "src/package",
+            "src/worker",
+            "../slinker-r-worker/src",
+            "../../Cargo.lock",
+        ],
+    )
 }

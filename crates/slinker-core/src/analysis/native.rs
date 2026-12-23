@@ -14,7 +14,7 @@ use crate::package::{
     NameLookup, NativeInterface, NativeLibrary, NativeRoutineSummary, NativeSafety, PackageId,
     PackageImage, PackageIndex, PackageProvider,
 };
-use crate::syntax::{CallSite, DeclaredCallable, Span, StaticArg};
+use crate::syntax::{CallSite, CallableName, Span, StaticArg};
 use std::collections::HashMap;
 
 struct CallbackSite<'a> {
@@ -164,7 +164,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
         current: PackageId,
         image: &PackageImage,
         lexical_environment: &EnvironmentLabel,
-        callable: &DeclaredCallable,
+        callable: &CallableName,
     ) -> Result<Resolution> {
         let Some(name) = &callable.package else {
             return self.resolve_lexical_name(current, image, lexical_environment, &callable.name);

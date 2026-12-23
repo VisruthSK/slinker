@@ -154,6 +154,10 @@ impl<P: PackageResolver> TargetUniverse<P> {
         is_platform(&self.entry(id).package)
     }
 
+    pub fn is_base_function(&self, name: &str) -> bool {
+        self.is_base_binding(name) && !self.target_environment().base_values.contains(name)
+    }
+
     pub fn is_base_binding(&self, name: &str) -> bool {
         self.target_environment().base_bindings.contains(name)
     }

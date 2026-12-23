@@ -268,22 +268,11 @@ pub enum CanonicalSyntax {
     Unstable,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct SyntaxRejection(String);
-
-impl std::fmt::Display for SyntaxRejection {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(&self.0)
-    }
-}
-
-pub type Normalization = std::result::Result<CanonicalSyntax, SyntaxRejection>;
-
-impl From<NormalizeOutcome> for Normalization {
+impl From<NormalizeOutcome> for CanonicalSyntax {
     fn from(outcome: NormalizeOutcome) -> Self {
         match outcome {
-            NormalizeOutcome::Normalized(normalized) => Ok(normalized.into()),
-            NormalizeOutcome::Rejected(message) => Err(SyntaxRejection(message)),
+            NormalizeOutcome::Normalized(normalized) => normalized.into(),
+            NormalizeOutcome::Rejected(_) => Self::Unstable,
         }
     }
 }
@@ -393,7 +382,7 @@ pub struct PackageStore {
     published_environments: Mutex<HashSet<(PackageIdentity, EnvironmentLabel)>>,
     demanded: Mutex<HashSet<(PackageIdentity, String)>>,
     dispatch: Memo<(Option<PackageIdentity>, String), DispatchObservation>,
-    normalizer: Batcher<String, Normalization>,
+    normalizer: Batcher<String, CanonicalSyntax>,
     cache: Cache,
     target_fingerprint: Digest,
     lanes: Arc<Lanes>,
@@ -417,7 +406,10 @@ impl PackageStore {
     ) -> Result<Self> {
         let target = workers.target().clone();
         let target_fingerprint = fingerprint_strings(
-            std::iter::once(target.r_home.to_string_lossy().into_owned())
+            std::iter::once(env!("SLINKER_INSPECTOR").to_owned())
+                .chain(std::iter::once(
+                    target.r_home.to_string_lossy().into_owned(),
+                ))
                 .chain(std::iter::once(format!(
                     "R={} OS={} ARCH={}",
                     target.target.r_version, target.target.os, target.target.arch
@@ -734,21 +726,19 @@ impl PackageStore {
         }
     }
 
-    fn load_cached_normalization(&self, source: &str) -> Option<Normalization> {
-        self.cache.read(&self.normalization_key(source)).map(Ok)
+    fn load_cached_normalization(&self, source: &str) -> Option<CanonicalSyntax> {
+        self.cache.read(&self.normalization_key(source))
     }
 
     fn execute_normalizations(
         &self,
         client: &mut WorkerClient,
         sources: &[String],
-    ) -> Result<Vec<Normalization>> {
+    ) -> Result<Vec<CanonicalSyntax>> {
         let refs = sources.iter().map(String::as_str).collect::<Vec<_>>();
         let results = client.canonical_syntax_batch(&refs)?;
-        for (source, result) in sources.iter().zip(&results) {
-            if let Ok(canonical) = result {
-                self.persist_normalization(source, canonical);
-            }
+        for (source, canonical) in sources.iter().zip(&results) {
+            self.persist_normalization(source, canonical);
         }
         Ok(results)
     }
@@ -765,7 +755,7 @@ impl PackageStore {
         {
             let canonical = CanonicalSyntax::from(canonical);
             self.persist_normalization(&original, &canonical);
-            self.normalizer.seed(&original, Ok(canonical));
+            self.normalizer.seed(&original, canonical);
         }
     }
 
@@ -1101,7 +1091,7 @@ impl PackageProvider for PackageStore {
 
     fn canonical_syntax(&self, source: &str) -> Result<CanonicalSyntax> {
         let query = source.to_owned();
-        let known = match self.normalizer.known(&query) {
+        match self.normalizer.known(&query) {
             Some(known) => known,
             None if self.seed_cached_normalization(source) => self
                 .normalizer
@@ -1114,12 +1104,7 @@ impl PackageProvider for PackageStore {
                         self.execute_normalizations(client, sources)
                     })
             }
-        };
-        known?.map_err(|rejection| {
-            Error::Analysis(format!(
-                "Harp worker syntax normalization failed (TargetSyntaxRejection) for target: {rejection}"
-            ))
-        })
+        }
     }
 
     fn prefetch_canonical_syntax(&self, sources: &[&str]) -> Result<()> {

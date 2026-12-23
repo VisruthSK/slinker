@@ -116,8 +116,21 @@ pub enum BindingRepresentation {
     Value,
     LazyLoadPromise,
     Promise { forced: bool },
+    Delayed { expression: ClosureSource },
     ActiveBinding,
     Altrep { class: String },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CodeForm {
+    Function,
+    Delayed,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Definition<'a> {
+    pub form: CodeForm,
+    pub source: &'a ClosureSource,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -157,6 +170,7 @@ impl ObjectImage {
                 return Err("ALTREP representation has a different object kind");
             }
             BindingRepresentation::Promise { forced: false }
+            | BindingRepresentation::Delayed { .. }
                 if self.object_kind != ObjectKind::Promise =>
             {
                 return Err("unforced promise representation has a different object kind");
@@ -181,9 +195,31 @@ impl ObjectImage {
         Ok(())
     }
 
+    pub fn is_function(&self) -> bool {
+        matches!(
+            self.object_kind,
+            ObjectKind::Closure | ObjectKind::Builtin | ObjectKind::Special
+        )
+    }
+
+    pub fn definition(&self) -> Option<Definition<'_>> {
+        match (&self.closure, &self.representation) {
+            (Some(closure), _) => Some(Definition {
+                form: CodeForm::Function,
+                source: closure,
+            }),
+            (None, BindingRepresentation::Delayed { expression }) => Some(Definition {
+                form: CodeForm::Delayed,
+                source: expression,
+            }),
+            (None, _) => None,
+        }
+    }
+
     pub fn closure_sources(&self) -> impl Iterator<Item = &str> {
-        self.closure
-            .iter()
+        self.definition()
+            .into_iter()
+            .map(|definition| definition.source)
             .map(|closure| closure.source.as_ref())
             .chain(
                 self.embedded_closures

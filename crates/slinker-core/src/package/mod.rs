@@ -14,9 +14,9 @@ pub use identity::{
     Digest, InstalledPackage, PackageId, PackageIdentity, PackageLocation, PackageRole,
 };
 pub use image::{
-    BindingImage, BindingOrigin, BindingRepresentation, ClosureSource, EmbeddedClosureSource,
-    EmbeddedEnvironmentRef, ObjectImage, ObjectIssue, ObjectIssueKind, ObjectKind, PackageImage,
-    PrivateBindingImage, PrivateEnvironmentImage, UnsupportedObject,
+    BindingImage, BindingOrigin, BindingRepresentation, ClosureSource, CodeForm, Definition,
+    EmbeddedClosureSource, EmbeddedEnvironmentRef, ObjectImage, ObjectIssue, ObjectIssueKind,
+    ObjectKind, PackageImage, PrivateBindingImage, PrivateEnvironmentImage, UnsupportedObject,
 };
 pub use index::{
     BindingNames, DataStorage, ExportMap, GenericSpec, ImportBinding, ImportSpec,
@@ -29,8 +29,8 @@ pub use locator::PackageLocator;
 pub use locator::{Fingerprint, tree_digest};
 pub use resource::{InvalidResourcePath, ResourcePath};
 pub use store::{
-    CanonicalSyntax, DispatchSubject, Normalization, PackageProvider, PackageResolver,
-    PackageStore, SyntaxValidation,
+    CanonicalSyntax, DispatchSubject, PackageProvider, PackageResolver, PackageStore,
+    SyntaxValidation,
 };
 pub use universe::{DispatchCallee, PackageAvailability, PackageSources, TargetUniverse};
 

@@ -1,3 +1,4 @@
+use super::super::invocation::PassedFunction;
 use super::*;
 use crate::syntax::{OakParser, SourceId};
 
@@ -14,7 +15,12 @@ fn partial_selector_matching_uses_the_named_argument_class() {
         .iter()
         .find(|call| call.callee == "gen")
         .unwrap();
-    let invocation = Invocation::from_call(&parsed, call);
+    let invocation = Invocation::new(
+        &parsed,
+        call,
+        vec![PassedFunction::Unknown; call.arg_count()],
+        |_| true,
+    );
     let definition = GenericDefinition {
         callable: CallableId {
             package: PackageId::from_index(0),

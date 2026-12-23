@@ -1,3 +1,4 @@
+use super::runtime::DelayedBinding;
 use super::{InspectionError, InspectionResult};
 use harp::RFunctionExt;
 use harp::environment_iter::BindingValue;
@@ -184,6 +185,31 @@ impl<'a> ObjectScanner<'a> {
             name: name.into(),
             origin,
             object: self.scan_binding(name, value, PromisePolicy::Force)?,
+        })
+    }
+
+    pub(super) fn delayed_binding(
+        &mut self,
+        name: &str,
+        delayed: &DelayedBinding,
+    ) -> InspectionResult<BindingImage> {
+        let mut object = self.scan_value(
+            delayed.function.sexp,
+            &MemberPath::root(),
+            Site::Binding(name),
+            0,
+        )?;
+        let expression = object
+            .closure
+            .take()
+            .ok_or("a delayed binding has no expression")?;
+        object.environment = None;
+        object.object_kind = ObjectKind::Promise;
+        object.representation = BindingRepresentation::Delayed { expression };
+        Ok(BindingImage {
+            name: name.into(),
+            origin: BindingOrigin::Code,
+            object,
         })
     }
 

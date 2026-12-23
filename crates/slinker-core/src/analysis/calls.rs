@@ -1,13 +1,16 @@
 use super::arguments::{
-    declared_callables, declared_strings, matched_arg_index, matched_static_arg, namespace_formal,
+    declared_callables, declared_strings, default_function, evaluates_its_arguments,
+    looks_up_functions, matched_arg_index, matched_static_arg, namespace_formal,
     only_package_argument, reflective_name_formals, static_package_arg, static_string_arg,
 };
 use super::discovery::Discovered;
 use super::dynamic_names::{CreatedName, CreatorOperation, NameCreator};
+use super::invocation::FunctionObligation;
 use super::reflection::ProcessObservation;
 use super::relocation::{NamespaceCall, PendingRelocation, SyntaxObservation};
 use super::resolution::{BindingTarget, OpenReason, ReferenceUse, Resolution};
 use super::s3::CallableId;
+use super::s3::DispatchOwner;
 use super::state::{AnalyzerState, Caller, NativeCallbackContext, ParsedSite};
 use crate::Result;
 use crate::analysis::{EdgeKind, Need, NodeId, RejectCode};
@@ -16,7 +19,7 @@ use crate::package::BindingName;
 use crate::package::EnvironmentLabel;
 use crate::package::PackageRole;
 use crate::package::{PackageId, PackageImage, PackageProvider};
-use crate::syntax::{CallSite, ParsedRFile, Span, StaticArg};
+use crate::syntax::{CallSite, FunctionOrigin, ParsedExpression, ParsedRFile, Span, StaticArg};
 
 impl<P: PackageProvider> AnalyzerState<P> {
     fn namespace_info_query(
@@ -450,6 +453,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
         &self,
         site: ParsedSite<'_>,
         parsed: &ParsedRFile,
+        expression: &ParsedExpression,
         call: &CallSite,
         formals: &[&str],
         target: &str,
@@ -479,6 +483,21 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 return Ok(());
             }
         }
+        if call.callee == "mget"
+            && let Some(names) = self.literal_names(site, expression, call, formals, target)?
+        {
+            for name in names {
+                self.retain_reflective_name(
+                    from,
+                    current,
+                    image,
+                    lexical_environment,
+                    name,
+                    &call.span.in_source(site.source),
+                )?;
+            }
+            return Ok(());
+        }
         let computed_environment = call
             .arguments
             .iter()
@@ -490,7 +509,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 .filter(|argument| argument.name.is_none())
                 .count()
                 > 1
-                && call.callee != "do.call";
+                && !looks_up_functions(&call.callee);
         match (
             matched_static_arg(call, formals, target),
             declared_strings(parsed, call, formals, target),
@@ -520,12 +539,29 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 Ok(())
             }
             (Some(StaticArg::Symbol(_)) | None, _)
-                if matches!(call.callee.as_str(), "match.fun" | "do.call")
-                    && matched_arg_index(call, formals, target).is_some_and(|index| {
-                        call.arg_is_local_closure(index)
-                            || declared_callables(parsed, call, index).is_some()
-                    }) =>
+                if looks_up_functions(&call.callee)
+                    && self.argument_is_known_function(
+                        site,
+                        parsed,
+                        call,
+                        matched_arg_index(call, formals, target),
+                    )? =>
             {
+                Ok(())
+            }
+            (Some(StaticArg::Symbol(name)), _)
+                if looks_up_functions(&call.callee)
+                    && let Some(formal) = self.own_formal(site, expression, name) =>
+            {
+                self.invocations
+                    .lock()
+                    .require_function(FunctionObligation {
+                        node: from,
+                        package: current,
+                        formal,
+                        callee: call.callee.clone(),
+                        span: call.span.in_source(site.source),
+                    });
                 Ok(())
             }
             _ => {
@@ -545,6 +581,143 @@ impl<P: PackageProvider> AnalyzerState<P> {
         }
     }
 
+    fn literal_names<'a>(
+        &self,
+        site: ParsedSite<'_>,
+        expression: &'a ParsedExpression,
+        call: &CallSite,
+        formals: &[&str],
+        target: &str,
+    ) -> Result<Option<Vec<&'a str>>> {
+        let Some(span) =
+            matched_arg_index(call, formals, target).and_then(|index| call.arg_span(index))
+        else {
+            return Ok(None);
+        };
+        let Some(vector) = expression
+            .calls
+            .iter()
+            .find(|candidate| candidate.callee == "c" && candidate.span == *span)
+        else {
+            return Ok(None);
+        };
+        if !self.call_resolves_definitely_to_base(
+            site.source,
+            site.package,
+            site.image,
+            site.lexical_environment,
+            vector,
+        )? {
+            return Ok(None);
+        }
+        Ok(vector
+            .arguments
+            .iter()
+            .map(|argument| match &argument.value {
+                Some(StaticArg::String(name)) => Some(name.as_str()),
+                _ => None,
+            })
+            .collect())
+    }
+
+    fn argument_is_known_function(
+        &self,
+        site: ParsedSite<'_>,
+        parsed: &ParsedRFile,
+        call: &CallSite,
+        index: Option<usize>,
+    ) -> Result<bool> {
+        let Some(index) = index else {
+            return Ok(default_function(&call.callee));
+        };
+        if declared_callables(parsed, call, index).is_some() {
+            return Ok(true);
+        }
+        let Some(functions) = call.arg_functions(index) else {
+            return Ok(false);
+        };
+        for function in functions {
+            if let FunctionOrigin::Named(callable) = function {
+                let resolution = self.declared_callable_resolution(
+                    site.package,
+                    site.image,
+                    site.lexical_environment,
+                    callable,
+                )?;
+                if !self.resolves_to_function(&resolution, &callable.name)? {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(true)
+    }
+
+    pub(super) fn resolves_to_function(&self, resolution: &Resolution, name: &str) -> Result<bool> {
+        let (package, binding) = match resolution {
+            Resolution::Static(BindingTarget::Base) => return Ok(self.is_plain_base_function(name)),
+            Resolution::Static(BindingTarget::Private {
+                package,
+                environment,
+                binding,
+            }) => {
+                return Ok(self
+                    .image(*package)?
+                    .private_binding(environment, binding)
+                    .is_some_and(|binding| binding.object.is_function()));
+            }
+            Resolution::Static(BindingTarget::Namespace { package, binding }) => {
+                return self.is_function_binding(*package, binding);
+            }
+            Resolution::Static(
+                BindingTarget::Imported { package, binding }
+                | BindingTarget::External { package, binding },
+            ) => (*package, binding.clone()),
+            _ => return Ok(false),
+        };
+        Ok(match self.defining_namespace(package, binding)? {
+            Some(DispatchOwner::Base(binding)) => self.is_plain_base_function(&binding),
+            Some(DispatchOwner::Package { package, binding }) => {
+                self.is_function_binding(package, &binding)?
+            }
+            None => false,
+        })
+    }
+
+    fn is_function_binding(&self, package: PackageId, name: &str) -> Result<bool> {
+        Ok(self
+            .packages
+            .binding_image(package, name)?
+            .binding(name)
+            .is_some_and(|binding| binding.object.is_function()))
+    }
+
+    fn is_plain_base_function(&self, name: &str) -> bool {
+        self.packages.is_base_function(name) && !evaluates_its_arguments(name)
+    }
+
+    pub(super) fn evaluator_value(
+        &self,
+        from: NodeId,
+        current: PackageId,
+        binding: Option<&str>,
+        resolved: &Resolution,
+        name: &str,
+        span: &Span,
+    ) {
+        if matches!(resolved, Resolution::Static(BindingTarget::Base))
+            && evaluates_its_arguments(name)
+        {
+            self.diagnostic(
+                from,
+                current,
+                binding,
+                RejectCode::DynamicLookup,
+                format!("{name}() is used as a value, so what it evaluates is unknown"),
+                Some(span.clone()),
+            );
+        }
+    }
+
     pub(super) fn retain_reflective_name(
         &self,
         from: NodeId,
@@ -558,6 +731,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
         if matches!(resolved, Resolution::OpenDynamic(OpenReason::Unresolved(_))) {
             return Ok(());
         }
+        self.evaluator_value(from, current, None, &resolved, name, span);
         self.require_resolved(
             from,
             current,
@@ -615,6 +789,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
         &self,
         site: ParsedSite<'_>,
         parsed: &ParsedRFile,
+        expression: &ParsedExpression,
         call: &CallSite,
     ) -> Result<()> {
         let fact = self.resolved_call(
@@ -728,12 +903,17 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 });
         }
         if let Some((formals, target)) = reflective_name_formals(&call.callee) {
-            return self.reflective_lookup(site, parsed, call, formals, target);
+            return self.reflective_lookup(site, parsed, expression, call, formals, target);
         }
         match call.callee.as_str() {
             "eval" => self.diagnostic(
                 from, current, Some(binding), RejectCode::SemanticAmbiguity,
                 "eval() executable code and environment are not established by the target frontend",
+                Some(call.span.in_source(site.source)),
+            ),
+            "as.function" | "body<-" | "formals<-" => self.diagnostic(
+                from, current, Some(binding), RejectCode::SemanticAmbiguity,
+                format!("{}() builds a function from code that is not established statically", call.callee),
                 Some(call.span.in_source(site.source)),
             ),
             "evalq" if call.arg_count() != 1 || matched_arg_index(call, &["expr", "envir", "enclos"], "expr") != Some(0) => self.diagnostic(

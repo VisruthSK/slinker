@@ -10,8 +10,8 @@ use crate::ir::ExternalBindingAccess;
 use crate::package::EnvironmentLabel;
 use crate::package::PackageRole;
 use crate::package::{
-    BindingName, BindingRepresentation, CanonicalSyntax, ClosureSource, MemberPath, ObjectImage,
-    ObjectKind, PackageId, PackageImage, PackageProvider, SyntaxValidation,
+    BindingName, BindingRepresentation, CanonicalSyntax, ClosureSource, CodeForm, MemberPath,
+    ObjectImage, ObjectKind, PackageId, PackageImage, PackageProvider, SyntaxValidation,
 };
 use crate::profile::{self, Counter, Probe};
 use crate::syntax::{
@@ -124,7 +124,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
             &SourceKey::Binding(binding.clone()),
             &binding_image.object,
         )?;
-        if let Some(closure) = &binding_image.object.closure {
+        if let Some(definition) = binding_image.object.definition() {
             let key = SourceKey::Binding(binding.clone());
             let site = ClosureSite {
                 node,
@@ -132,9 +132,12 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 image: &image,
                 owner: &key,
                 key: &key,
-                closure,
+                closure: definition.source,
             };
             if let Some(parsed) = self.parse_closure(&site)? {
+                if definition.form == CodeForm::Delayed {
+                    self.check_delayed_binding(&site, binding, &parsed);
+                }
                 self.check_linked_onload_libname(node, id, binding, &parsed);
                 self.process_closure(&site, &parsed)?;
             }
@@ -275,6 +278,32 @@ impl<P: PackageProvider> AnalyzerState<P> {
             }
         }
         Ok(false)
+    }
+
+    fn check_delayed_binding(
+        &self,
+        site: &ClosureSite<'_>,
+        binding: &BindingName,
+        parsed: &ParsedRFile,
+    ) {
+        let own = EnvironmentLabel::namespace(&self.packages.name(site.package));
+        let reason = if site.closure.environment != own {
+            Some("is evaluated outside its own namespace")
+        } else if parsed.expressions.iter().any(uses_own_frame) {
+            Some("defines names in, or reads, the frame that evaluates it")
+        } else {
+            None
+        };
+        if let Some(reason) = reason {
+            self.diagnostic(
+                site.node,
+                site.package,
+                Some(binding),
+                RejectCode::DelayedBinding,
+                format!("delayed binding {reason}"),
+                None,
+            );
+        }
     }
 
     fn check_linked_onload_libname(
@@ -708,6 +737,20 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     self.base_apply_invocation(site, parsed, expression, &reference.span)?;
                 self.record_use(callable, invocation)?;
             }
+            if !expression
+                .calls
+                .starting_at(reference.span.start)
+                .any(|call| call.callee.as_str() == reference.name.as_str())
+            {
+                self.evaluator_value(
+                    site.node,
+                    site.package,
+                    Some(site.binding),
+                    &resolved,
+                    &reference.name,
+                    &reference.span.in_source(site.source),
+                );
+            }
             self.require_resolved(
                 site.node,
                 site.package,
@@ -751,6 +794,16 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     ReferenceUse::Unrecorded
                 },
             )?;
+            if !direct && reference.package.as_str() == "base" {
+                self.evaluator_value(
+                    site.node,
+                    site.package,
+                    Some(site.binding),
+                    &Resolution::Static(BindingTarget::Base),
+                    &reference.symbol,
+                    &reference.span.in_source(site.source),
+                );
+            }
             if let Some(foreign) = self.known_package(&reference.package)
                 && !expression
                     .calls
@@ -784,7 +837,8 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 site.lexical_environment,
                 call,
             )? {
-                self.record_invocation(parsed, callable, call)?;
+                let invocation = self.invocation_of(site, parsed, expression, call, |_| true)?;
+                self.record_use(callable, Some(invocation))?;
             }
             self.retain_lexical_s3_methods(site, call)?;
             if matches!(call.callee.as_str(), "UseMethod" | "NextMethod")
@@ -801,7 +855,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 self.s3_dispatch(site, parsed, Some(&expression.parameters), call)?;
                 continue;
             }
-            self.semantic_call(site, parsed, call)?;
+            self.semantic_call(site, parsed, expression, call)?;
         }
         Ok(())
     }
@@ -1223,4 +1277,29 @@ fn reproduces_namespace_info(field: Option<&str>) -> bool {
         field,
         Some("exports" | "spec" | "imports" | "dynlibs" | "S3methods")
     )
+}
+
+fn uses_own_frame(expression: &ParsedExpression) -> bool {
+    expression.frame.is_some_and(|frame| {
+        frame.defines_names
+            || expression.calls.iter().any(|call| {
+                call.scope == frame.scope
+                    && matches!(
+                        call.callee.as_str(),
+                        "assign"
+                            | "delayedAssign"
+                            | "environment"
+                            | "makeActiveBinding"
+                            | "match.call"
+                            | "nargs"
+                            | "on.exit"
+                            | "parent.frame"
+                            | "return"
+                            | "sys.call"
+                            | "sys.frame"
+                            | "sys.frames"
+                            | "sys.function"
+                    )
+            })
+    })
 }

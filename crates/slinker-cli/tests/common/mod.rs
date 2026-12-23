@@ -156,3 +156,76 @@ pub fn tree(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
     files.sort();
     files
 }
+
+pub struct LinkedFixture {
+    directory: tempfile::TempDir,
+    r_home: PathBuf,
+    linked: PathBuf,
+    root: PathBuf,
+}
+
+impl LinkedFixture {
+    pub fn new(linked: (&str, &str), root: (&str, &str)) -> Self {
+        let directory = tempfile::tempdir().expect("fixture tempdir");
+        let fixture = Self {
+            r_home: discover_r_home(),
+            linked: directory.path().join("linkdep"),
+            root: directory.path().join("linkroot"),
+            directory,
+        };
+        write_package(&fixture.linked, "linkdep", "tools", linked);
+        write_package(&fixture.root, "linkroot", "linkdep", root);
+        fixture
+    }
+
+    fn library(&self, name: &str, packages: &[&Path]) -> PathBuf {
+        let library = self.directory.path().join(name);
+        fs::create_dir(&library).expect("library");
+        install_packages(&self.r_home, packages, &library);
+        library
+    }
+
+    pub fn output(&self) -> PathBuf {
+        self.directory.path().join("generated")
+    }
+
+    pub fn build(&self) -> Output {
+        let library = self.library("build", &[&self.linked]);
+        slinker(&[
+            "build".as_ref(),
+            "--lib".as_ref(),
+            library.as_os_str(),
+            "--output".as_ref(),
+            self.output().as_os_str(),
+            self.root.as_os_str(),
+        ])
+    }
+
+    pub fn assert_behavior(&self, behavior: &str) {
+        let output = self.output();
+        let original = self.library("original", &[&self.linked, &self.root]);
+        let absent = self.library("absent", &[&output]);
+        let installed = self.library("installed", &[&self.linked, &output]);
+        run_r(&self.r_home, &original, behavior);
+        run_r(&self.r_home, &absent, behavior);
+        run_r(&self.r_home, &installed, behavior);
+        run_r(
+            &self.r_home,
+            &installed,
+            &format!("loadNamespace('linkdep'); {behavior}"),
+        );
+    }
+}
+
+fn write_package(root: &Path, name: &str, imports: &str, (namespace, code): (&str, &str)) {
+    fs::create_dir_all(root.join("R")).expect("R directory");
+    fs::write(
+        root.join("DESCRIPTION"),
+        format!(
+            "Package: {name}\nVersion: 1.0.0\nTitle: Fixture {name}\nDescription: Generated linker test fixture.\nAuthors@R: person('A', 'B', email='a@example.com', role=c('aut','cre'))\nLicense: MIT\nEncoding: UTF-8\nImports: {imports}\n"
+        ),
+    )
+    .expect("DESCRIPTION");
+    fs::write(root.join("NAMESPACE"), namespace).expect("NAMESPACE");
+    fs::write(root.join("R/code.R"), code).expect("R code");
+}

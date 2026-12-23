@@ -22,10 +22,10 @@ use crate::ir::{
 use crate::metadata::{
     Relation, RelationField, intersect_requirements, relations, required_runtime_relations,
 };
-use crate::package::PackageIdentity;
 use crate::package::PackageImage;
 use crate::package::PackageSources;
 use crate::package::reachable_environment_labels;
+use crate::package::{CodeForm, PackageIdentity};
 use crate::package::{
     EnvironmentLabel, ImportSpec, PackageAvailability, PackageId, PackageName, PackageProvider,
 };
@@ -64,6 +64,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
     }
 
     pub(super) fn finalize(self) -> Result<LinkIr> {
+        self.finalize_function_arguments()?;
         self.finalize_syntax_observations();
         let mut eager = HashSet::new();
         let mut pending = vec![self.root];
@@ -395,13 +396,14 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     .map_or(MaterializedSlot::Unbound, |binding| {
                         let key = (package, SourceKey::Binding(name.clone()));
                         let parses = self.parses.lock();
-                        match (&binding.object.closure, parses.shape(&key)) {
-                            (Some(closure), Some(shape))
-                                if closure.environment == namespace_label
+                        match (binding.object.definition(), parses.shape(&key)) {
+                            (Some(definition), Some(shape))
+                                if definition.source.environment == namespace_label
                                     && !binding.object.has_attributes =>
                             {
                                 MaterializedSlot::Source(CodeIr::new(
-                                    Arc::clone(&closure.source),
+                                    definition.form,
+                                    Arc::clone(&definition.source.source),
                                     shape.clone(),
                                     parses.assigned_value_start(&key),
                                 ))
@@ -825,7 +827,12 @@ impl<P: PackageProvider> AnalyzerState<P> {
             bundle,
             home,
             binding,
-            CodeIr::new(Arc::clone(&closure.source), shape, value_start),
+            CodeIr::new(
+                CodeForm::Function,
+                Arc::clone(&closure.source),
+                shape,
+                value_start,
+            ),
         ))
     }
 
