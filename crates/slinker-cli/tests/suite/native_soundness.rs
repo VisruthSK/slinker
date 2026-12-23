@@ -81,8 +81,8 @@ impl Fixture {
         Self::with_files(code, source, "", &[])
     }
 
-    fn with_files(code: &str, source: &str, libraries: &str, files: &[(&str, &str)]) -> Self {
-        Self::assemble(code, source, libraries, files, None)
+    fn with_files(code: &str, source: &str, directives: &str, files: &[(&str, &str)]) -> Self {
+        Self::assemble(code, source, directives, files, None)
     }
 
     fn with_helper(code: &str, source: &str, import: &str, helper: &str) -> Self {
@@ -92,7 +92,7 @@ impl Fixture {
     fn assemble(
         code: &str,
         source: &str,
-        libraries: &str,
+        directives: &str,
         files: &[(&str, &str)],
         helper: Option<&str>,
     ) -> Self {
@@ -112,7 +112,7 @@ impl Fixture {
         fs::write(
             dep.join("NAMESPACE"),
             format!(
-                "{libraries}useDynLib(nativedep, .registration=TRUE, .fixes='C_')\nexport(run)\n"
+                "{directives}useDynLib(nativedep, .registration=TRUE, .fixes='C_')\nexport(run)\n"
             ),
         )
         .unwrap();
@@ -162,6 +162,29 @@ impl Fixture {
 
     fn build(&self) -> Output {
         build_native(|| self.command(), "nativedep", &self.summaries)
+    }
+
+    fn build_declaring(&self, facts: &str) -> Output {
+        let analysis = Command::new(env!("CARGO_BIN_EXE_slinker"))
+            .args(["analyze", "--json", "--lib"])
+            .arg(&self.library)
+            .arg(&self.root)
+            .env_remove("SLINKER_NATIVE_SUMMARIES")
+            .output()
+            .unwrap();
+        let report: serde_json::Value = serde_json::from_slice(&analysis.stdout).unwrap();
+        let fingerprint = report["packages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|package| package["name"] == "nativedep")
+            .and_then(|package| package["image_fingerprint"].as_str())
+            .unwrap();
+        fs::write(&self.summaries, format!(r#"{{"schema":1,"packages":[{{"package":"nativedep","version":"1.0.0","origin":"installed","image_fingerprint":"{fingerprint}","components":[{{"component":"nativedep","safety":"safe"{facts}}}]}}]}}"#)).unwrap();
+        self.command()
+            .env("SLINKER_NATIVE_SUMMARIES", &self.summaries)
+            .output()
+            .unwrap()
     }
 
     fn compare(&self, oracle: &str, after_load: &str) {
@@ -432,6 +455,38 @@ fn library_that_returns_a_classed_object_dispatches_as_the_original() {
 }
 
 #[test]
+fn library_that_converts_vectors_needs_no_audit() {
+    let source = routine("", "return Rf_coerceVector(x, STRSXP);");
+    let fixture = Fixture::with_source("run <- function() .Call(C_run, c(a = 41L))\n", &source);
+    fixture.compare("stopifnot(identical(nativeroot::run(), c(a = '41')))", "");
+}
+
+#[test]
+fn a_summary_can_declare_session_effects() {
+    let source = routine("", "return x;");
+    for (hook, blocks) in [
+        ("", false),
+        (
+            ".onLoad <- function(libname, pkgname) .Call(C_run, 41L)\n",
+            true,
+        ),
+    ] {
+        let fixture = Fixture::with_source(
+            &format!("run <- function() .Call(C_run, 41L)\n{hook}"),
+            &source,
+        );
+        let result = fixture.build_declaring(r#","session_effects":["printing"]"#);
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert_eq!(result.status.success(), !blocks, "{stderr}");
+        assert_eq!(
+            stderr.contains("into compiled code that can use printing"),
+            blocks,
+            "{stderr}"
+        );
+    }
+}
+
+#[test]
 fn library_that_draws_random_numbers_follows_the_seed() {
     let source = routine(
         "",
@@ -573,5 +628,43 @@ fn load_hook_that_enters_compiled_code_able_to_run_r_blocks() {
     if !stderr.contains(UNAUDITED_R) {
         assert!(stderr.contains("Linked load hook runs"), "{stderr}");
         assert!(stderr.contains("Rf_eval"), "{stderr}");
+    }
+}
+
+#[test]
+fn a_load_hook_runs_methods_for_the_classes_its_c_code_declares() {
+    let fixture = Fixture::with_files(
+        r"
+        as.list.noisy <- function(x, ...) { cat('ran\n'); unclass(x) }
+        .onLoad <- function(libname, pkgname) { sapply(.Call(C_zero), identity); invisible() }
+        run <- function() 1L
+        ",
+        NATIVE_SOURCE,
+        "S3method(as.list, noisy)\n",
+        &[],
+    );
+    fs::write(
+        fixture.root.join("NAMESPACE"),
+        "importFrom(nativedep, run)\nexport(use)\n",
+    )
+    .unwrap();
+    fs::write(fixture.root.join("R/code.R"), "use <- function() run()\n").unwrap();
+    for (facts, blocks) in [
+        ("", true),
+        (r#","returned_classes":["noisy"]"#, true),
+        (r#","returned_classes":["quiet"]"#, false),
+        (r#","returned_classes":[]"#, false),
+    ] {
+        let result = fixture.build_declaring(facts);
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert_eq!(
+            stderr.contains("Linked load hook runs `cat`"),
+            blocks,
+            "{facts}: {stderr}"
+        );
+        assert_eq!(result.status.success(), !blocks, "{facts}: {stderr}");
+        if fixture.output.exists() {
+            fs::remove_dir_all(&fixture.output).unwrap();
+        }
     }
 }

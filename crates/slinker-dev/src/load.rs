@@ -33,6 +33,14 @@ pub struct LoadGraph {
     nodes: HashMap<u64, Node>,
     edges: HashMap<u64, Vec<Edge>>,
     effects: Vec<Effect>,
+    running: BTreeSet<u64>,
+    open_sources: Vec<OpenSource>,
+}
+
+struct OpenSource {
+    node: u64,
+    label: String,
+    stored_in: BTreeSet<u64>,
 }
 
 #[derive(Clone)]
@@ -68,6 +76,7 @@ pub struct Reached<'a> {
     pub nodes: usize,
     pub reads_active: Vec<&'a str>,
     pub effects: Vec<(&'a str, &'a str)>,
+    pub open_sources: Vec<(&'a str, &'a str)>,
 }
 
 impl LoadGraph {
@@ -97,6 +106,17 @@ impl LoadGraph {
                 })
                 .collect(),
             edges,
+            running: functions(&document["running"])?.into_iter().collect(),
+            open_sources: list("open_sources")?
+                .iter()
+                .filter_map(|source| {
+                    Some(OpenSource {
+                        node: source["node"].as_u64()?,
+                        label: source["source"].as_str()?.to_owned(),
+                        stored_in: functions(&source["stored_in"])?.into_iter().collect(),
+                    })
+                })
+                .collect(),
             effects: list("effects")?
                 .iter()
                 .filter_map(|effect| {
@@ -130,6 +150,20 @@ impl LoadGraph {
         Reached {
             nodes: nodes.len(),
             reads_active,
+            open_sources: self
+                .open_sources
+                .iter()
+                .filter(|source| {
+                    nodes.contains(&source.node)
+                        && (source.stored_in.is_empty() || !source.stored_in.is_disjoint(&running))
+                })
+                .map(|source| {
+                    (
+                        source.label.as_str(),
+                        self.nodes[&source.node].label.as_str(),
+                    )
+                })
+                .collect(),
             effects: self
                 .effects
                 .iter()
@@ -150,7 +184,7 @@ impl LoadGraph {
     }
 
     fn walk(&self, is_cut: &impl Fn(u64, u64) -> bool) -> (HashSet<u64>, BTreeSet<u64>) {
-        let mut running = BTreeSet::new();
+        let mut running = self.running.clone();
         loop {
             let nodes = self.walk_while(is_cut, &running);
             let known = running.len();
@@ -271,6 +305,19 @@ pub fn report(graph: &LoadGraph, cuts: &[Cut]) {
             reached.nodes
         );
     };
+    let open_sources = |reached: &Reached<'_>| {
+        let mut sources = BTreeMap::<&str, BTreeSet<&str>>::new();
+        for (source, node) in &reached.open_sources {
+            sources.entry(source).or_default().insert(node);
+        }
+        if !sources.is_empty() {
+            println!("\nevery registered method counts because of:");
+        }
+        for (source, nodes) in sources {
+            let nodes = nodes.into_iter().collect::<Vec<_>>();
+            println!("     {source} in {}", nodes.join(", "));
+        }
+    };
     let now = graph.reach(&[]);
     line("now", &now);
     if !now.reads_active.is_empty() {
@@ -280,6 +327,7 @@ pub fn report(graph: &LoadGraph, cuts: &[Cut]) {
         );
     }
     if cuts.is_empty() {
+        open_sources(&now);
         println!("\ncleared by never reaching one node:");
         for (cleared, label) in graph.gateways().into_iter().take(15) {
             println!("{cleared:>4} {label}");
@@ -303,8 +351,10 @@ pub fn report(graph: &LoadGraph, cuts: &[Cut]) {
         }
         line("all cuts", &graph.reach(&all));
     }
+    let left = graph.reach(&all);
+    open_sources(&left);
     println!("\nleft after all cuts:");
-    for (operation, label) in graph.reach(&all).effects.iter().take(20) {
+    for (operation, label) in left.effects.iter().take(20) {
         println!("  {operation} in {label}");
     }
 }

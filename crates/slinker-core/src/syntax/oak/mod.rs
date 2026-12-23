@@ -3,8 +3,8 @@ use crate::profile::{self, Probe};
 use crate::syntax::facts::{
     CallArgument, CallSite, CallableName, CalleeKind, Calls, EvalPhase, FixedNames, FunctionFrame,
     FunctionOrigin, LexicalBindingId, LexicalScopeId, NameRef, NameRefKind, ParsedExpression,
-    ParsedRFile, PinnedDefault, QuotedName, ResourceArguments, ResourcePackage, ResourceRef,
-    SemanticIssue, SemanticIssueKind, StaticArg, SyntaxEffect, SyntaxEffectKind,
+    ParsedRFile, PinnedDefault, QuotedName, ReplacementValue, ResourceArguments, ResourcePackage,
+    ResourceRef, SemanticIssue, SemanticIssueKind, StaticArg, SyntaxEffect, SyntaxEffectKind,
 };
 use crate::syntax::source::{SourceId, TextRange};
 use air_r_parser::{RParserOptions, parse};
@@ -48,7 +48,7 @@ use namespace::{
     collect_active_bindings, collect_member_calls, collect_namespace_info_reads,
     collect_namespace_uses, namespace_access_facts,
 };
-use options::collect_option_settings;
+use options::{collect_option_reads, collect_option_settings};
 use proofs::is_base_call;
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -162,7 +162,7 @@ fn fixed_names(index: &SemanticIndex, calls: &[CallSite], effects: &[SyntaxEffec
     for scope in index.scope_ids() {
         for (_, definition) in index.definitions(scope).iter() {
             let name = index.symbols(scope).symbol(definition.symbol()).name();
-            if !seen.insert(name) {
+            if !seen.insert(name) || name == ".Class" {
                 rebound.insert(name.into());
             }
         }
@@ -336,6 +336,8 @@ fn translate_index(
         &if_regions,
     );
     let option_settings = collect_option_settings(root, context, &calls);
+    let replacement_values = collect_replacement_values(&expressions);
+    let option_reads = collect_option_reads(&expressions, context, index, &calls);
     let namespace_uses =
         collect_namespace_uses(&expressions, &function_sources, &calls, &declarations);
     let returned_frame = function_sources.returned_frame(root, &calls, &declarations);
@@ -398,6 +400,8 @@ fn translate_index(
                 calls,
                 active_bindings,
                 option_settings,
+                option_reads,
+                replacement_values,
                 effects: exact(effects),
                 namespace_info_reads,
                 namespace_uses,
@@ -542,6 +546,28 @@ fn name_references(
                 phase: live_use.phase,
                 guards: Vec::new(),
                 span: TextRange::new(live_use.start, live_use.end),
+            })
+        })
+        .collect()
+}
+
+fn collect_replacement_values(expressions: &[AnyRExpression]) -> Vec<ReplacementValue> {
+    expressions
+        .iter()
+        .filter_map(|expression| {
+            let AnyRExpression::RBinaryExpression(assignment) = expression else {
+                return None;
+            };
+            let (left, right) = (assignment.left().ok()?, assignment.right().ok()?);
+            let (target, value) = match assignment.operator().ok()?.text_trimmed() {
+                "<-" | "=" | "<<-" => (left, right),
+                "->" | "->>" => (right, left),
+                _ => return None,
+            };
+            matches!(target, AnyRExpression::RCall(_)).then(|| ReplacementValue {
+                target: ast_span(&target),
+                span: ast_span(&value),
+                value: static_arg_of(&value),
             })
         })
         .collect()
