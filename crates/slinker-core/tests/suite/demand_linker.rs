@@ -1343,6 +1343,7 @@ fn registered_native_symbol_is_not_an_unresolved_r_binding() {
             library: NativeLibrary::Missing,
             safety: NativeSafety::Safe(NativeFacts {
                 callbacks: Vec::new(),
+                returned_classes: None,
             }),
         }])
         .build();
@@ -1375,6 +1376,7 @@ fn computed_native_selector_is_not_proven_by_a_sole_audited_dll() {
     let mut component = opaque_registered_component();
     component.safety = NativeSafety::Safe(NativeFacts {
         callbacks: Vec::new(),
+        returned_classes: None,
     });
     let root = PackageFixture::new(
         "root",
@@ -1527,6 +1529,7 @@ fn string_native_selector_matches_routine_symbol_not_r_binding() {
         library: NativeLibrary::Missing,
         safety: NativeSafety::Safe(NativeFacts {
             callbacks: Vec::new(),
+            returned_classes: None,
         }),
     };
     let root = PackageFixture::new(
@@ -1567,6 +1570,7 @@ fn string_native_selector_matches_routine_symbol_not_r_binding() {
         library: NativeLibrary::Missing,
         safety: NativeSafety::Safe(NativeFacts {
             callbacks: Vec::new(),
+            returned_classes: None,
         }),
     }])
     .build();
@@ -1604,6 +1608,7 @@ fn registered_native_symbol_can_be_assigned_into_namespace_state() {
         library: NativeLibrary::Missing,
         safety: NativeSafety::Safe(NativeFacts {
             callbacks: Vec::new(),
+            returned_classes: None,
         }),
     }])
     .build();
@@ -1681,6 +1686,7 @@ fn native_activation_keeps_component_without_widening_r_bindings() {
         library: NativeLibrary::Missing,
         safety: NativeSafety::Safe(NativeFacts {
             callbacks: Vec::new(),
+            returned_classes: None,
         }),
     }])
     .build();
@@ -1713,6 +1719,7 @@ fn known_native_callback_adds_binding_edge() {
         library: NativeLibrary::Missing,
         safety: NativeSafety::Safe(NativeFacts {
             callbacks: vec!["callback".into()],
+            returned_classes: None,
         }),
     }])
     .build();
@@ -1760,6 +1767,7 @@ fn declared_callables_link_a_native_callback_parameter() {
             safety: NativeSafety::Summarized(vec![NativeRoutineSummary {
                 selector: "root_a".into(),
                 callback_arguments: vec![2],
+                returned_classes: None,
             }]),
         }])
         .build();
@@ -1838,6 +1846,7 @@ fn native_callback_argument_summary_adds_a_targeted_call_site_edge() {
         safety: NativeSafety::Summarized(vec![NativeRoutineSummary {
             selector: "root_a".into(),
             callback_arguments: vec![2],
+            returned_classes: None,
         }]),
     }])
     .build();
@@ -1892,6 +1901,7 @@ fn native_summary_accepts_oak_proven_local_closure_callback() {
         safety: NativeSafety::Summarized(vec![NativeRoutineSummary {
             selector: "root_a".into(),
             callback_arguments: vec![1],
+            returned_classes: None,
         }]),
     }])
     .build();
@@ -1947,6 +1957,7 @@ fn native_callback_positions_ignore_named_package_and_match_named_selector() {
         safety: NativeSafety::Summarized(vec![NativeRoutineSummary {
             selector: "root_a".into(),
             callback_arguments: vec![2],
+            returned_classes: None,
         }]),
     }])
     .build();
@@ -1985,6 +1996,7 @@ fn summarized_native_callbacks_are_not_global_component_roots() {
         safety: NativeSafety::Summarized(vec![NativeRoutineSummary {
             selector: "root_a".into(),
             callback_arguments: vec![2],
+            returned_classes: None,
         }]),
     }])
     .build();
@@ -5983,6 +5995,7 @@ mod schedule_equivalence {
             library: NativeLibrary::Missing,
             safety: NativeSafety::Safe(NativeFacts {
                 callbacks: Vec::new(),
+                returned_classes: None,
             }),
         }])
         .build();

@@ -95,11 +95,13 @@ Native effect summaries can be supplied with `SLINKER_NATIVE_SUMMARIES` or a lib
     "components": [{
       "component": "fixture",
       "safety": "summarized",
-      "routines": [{"selector": "fixture_call", "callback_arguments": [2]}]
+      "routines": [{"selector": "fixture_call", "callback_arguments": [2], "returned_classes": ["fixture_bar"]}]
     }]
   }]
 }
 ```
+
+A `safe` component or a `summarized` routine may declare `returned_classes`: every class attribute value that an object it creates or changes can have, including objects nested in its result or passed to a callback. An empty list means none. Leaving the field out means the classes are unknown. Analysis does not use the field yet.
 
 For a source Root, use `"origin": "root_source"` with `"source_fingerprint"` and a `"target"` object containing `"r_version"`, `"os"`, and `"arch"`; omit `"image_fingerprint"`. The native blocker reports these values, and `SourcePackageSnapshot::fingerprint()` exposes the source key. This declaration asserts the callback contract for every native build of that exact frozen source on that target, including configure-generated code and external build inputs. It is bound to the current invocation's staged Root identity and never applies to an installed Linked dependency. Analysis does not infer native safety from source text. Use an installed-image audit when the contract only holds for one particular build.
 
