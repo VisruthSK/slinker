@@ -76,6 +76,10 @@ impl DynamicNames {
         self.creators.push(creator);
     }
 
+    pub(super) fn can_create(&self, name: &BindingName) -> bool {
+        self.creators.iter().any(|creator| creator.can_bind(name))
+    }
+
     pub(super) fn observe_unresolved(&mut self, name: UnresolvedName) {
         self.unresolved.push(name);
     }

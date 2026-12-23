@@ -5,14 +5,14 @@ use super::{
 };
 use crate::package::Atom;
 use crate::syntax::facts::{
-    ActiveBindingDef, CallArgument, CallSite, CalleeKind, Calls, NamespaceInfoRead,
+    ActiveBindingDef, CallArgument, CallSite, CalleeKind, Calls, MemberCall, NamespaceInfoRead,
     NamespaceInfoReceiver, NamespaceUse, NamespaceUseKind, PackageRef, StaticArg,
     StaticEnvironment,
 };
 use crate::syntax::source::TextRange;
 use air_r_syntax::{AnyRExpression, RBinaryExpression, RNamespaceExpression};
 use biome_rowan::{AstNode, AstSeparatedList};
-use oak_semantic::semantic_index::{CallKind, NamespaceAccessKind};
+use oak_semantic::semantic_index::{CallKind, NamespaceAccessKind, SemanticIndex};
 use oak_semantic::value_origins::ValueOrigins;
 use rustc_hash::FxHashMap;
 
@@ -47,6 +47,51 @@ pub(super) fn collect_namespace_info_reads(
         }
     }
     reads
+}
+
+pub(super) fn collect_member_calls(
+    expressions: &[AnyRExpression],
+    calls: &Calls,
+    index: &SemanticIndex,
+) -> Vec<MemberCall> {
+    let defines_method_of = |operator: &str| {
+        index.scope_ids().any(|scope| {
+            index.definitions(scope).iter().any(|(_, definition)| {
+                index
+                    .symbols(scope)
+                    .symbol(definition.symbol())
+                    .name()
+                    .strip_prefix(operator)
+                    .is_some_and(|rest| rest.starts_with('.'))
+            })
+        })
+    };
+    expressions
+        .iter()
+        .filter_map(|access| {
+            let (receiver, member) = member_access(access)?;
+            let AnyRExpression::RIdentifier(_) = receiver else {
+                return None;
+            };
+            let AnyRExpression::RCall(call) = AnyRExpression::cast(access.syntax().parent()?)?
+            else {
+                return None;
+            };
+            if call.function().ok()?.syntax() != access.syntax() {
+                return None;
+            }
+            let span = node_range(access);
+            let accessor = calls
+                .starting_at(span.start)
+                .find(|call| call.span == span && matches!(call.callee.as_str(), "$" | "[["))?;
+            Some(MemberCall {
+                receiver: node_range(&receiver),
+                member: member.into(),
+                accessor: accessor.id(),
+                defines_accessor_method: defines_method_of(&accessor.callee),
+            })
+        })
+        .collect()
 }
 
 fn member_access(expression: &AnyRExpression) -> Option<(AnyRExpression, String)> {
