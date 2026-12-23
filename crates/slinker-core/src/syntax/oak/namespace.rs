@@ -6,9 +6,9 @@ use super::{
 };
 use crate::package::Atom;
 use crate::syntax::facts::{
-    ActiveBindingDef, CallArgument, CallSite, CalleeKind, Calls, MemberCall, NamespaceInfoRead,
-    NamespaceInfoReceiver, NamespaceUse, NamespaceUseKind, PackageRef, StaticArg,
-    StaticEnvironment,
+    ActiveBindingDef, CallArgument, CallSite, CalleeKind, Calls, FunctionSource, MemberCall,
+    NamespaceInfoRead, NamespaceInfoReceiver, NamespaceUse, NamespaceUseKind, PackageRef,
+    SemanticIssue, SemanticIssueKind, StaticArg, StaticEnvironment,
 };
 use crate::syntax::source::TextRange;
 use air_r_syntax::{AnyRExpression, RBinaryExpression, RNamespaceExpression};
@@ -289,7 +289,7 @@ fn environment_target(
         return None;
     }
     let call = calls.spanning(node_range(producer))?;
-    is_base_call(context, call)
+    (is_base_call(context, call) && !matches!(call.callee.as_str(), "topenv" | "parent.env"))
         .then(|| static_environment(call, sources, calls))
         .flatten()
         .filter(|target| *target != StaticEnvironment::Unproved)
@@ -458,3 +458,37 @@ fn static_environment(
         _ => None,
     }
 }
+enum EnclosingCall {
+    OwnFrame,
+    CallerFrame,
+}
+
+fn enclosing_call(
+    argument: &CallArgument,
+    sources: &FunctionSources<'_>,
+    calls: &Calls,
+) -> Option<EnclosingCall> {
+    let producer = sources.producing_call(argument.span?, calls)?;
+    let call = calls.iter().find(|call| call.id() == producer)?;
+    match call.callee.as_str() {
+        "environment" if call.arguments.is_empty() && sources.in_outer_function(call) => {
+            Some(EnclosingCall::OwnFrame)
+        }
+        "parent.frame" => Some(EnclosingCall::CallerFrame),
+        _ => None,
+    }
+}
+
+        "topenv" => Some(match call.arguments.first() {
+            None => StaticEnvironment::TopLevel,
+            Some(argument) => match enclosing_call(argument, sources, calls) {
+                Some(EnclosingCall::OwnFrame) => StaticEnvironment::TopLevel,
+                _ => StaticEnvironment::Unproved,
+            },
+        }),
+        "parent.env" => match enclosing_call(call.arguments.first()?, sources, calls)? {
+            EnclosingCall::OwnFrame => Some(StaticEnvironment::Enclosure(
+                [FunctionSource::TopLevel].into(),
+            )),
+            EnclosingCall::CallerFrame => Some(StaticEnvironment::Unproved),
+        },

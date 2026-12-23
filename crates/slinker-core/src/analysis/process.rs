@@ -1410,7 +1410,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
     ) -> Result<bool> {
         let expected = EnvironmentLabel::namespace(&self.packages.name(package));
         Ok(match &active.target {
-            StaticEnvironment::Unproved => false,
+            StaticEnvironment::Unproved | StaticEnvironment::TopLevel => false,
             StaticEnvironment::Namespace(name) => {
                 name.as_str() == self.packages.name(package).as_str()
             }

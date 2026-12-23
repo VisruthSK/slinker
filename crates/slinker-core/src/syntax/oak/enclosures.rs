@@ -1,7 +1,7 @@
 use super::census::{IndexedNodes, node_name, node_range, statement_expressions};
 use super::context::OakParseContext;
 use super::declarations::{Declarations, callable_name, sole_positional_argument};
-use super::{callee_kind, outer_function, syntax_callee, text_offset};
+use super::{callee_kind, outer_frame, outer_function, syntax_callee, text_offset};
 use crate::package::Atom;
 use crate::syntax::facts::{
     CallId, CallSite, CallableName, CalleeKind, Calls, FunctionSource, ReturnedFrame, StaticArg,
@@ -144,6 +144,10 @@ impl<'a> FunctionSources<'a> {
         });
         let sources = written.chain(free).collect::<Option<Vec<_>>>()?;
         (!sources.is_empty()).then(|| sources.into())
+    }
+
+    pub(super) fn in_outer_function(&self, call: &CallSite) -> bool {
+        outer_frame(self.index).is_some_and(|frame| frame.scope == call.scope)
     }
 
     pub(super) fn producing_call(&self, span: TextRange, calls: &Calls) -> Option<CallId> {

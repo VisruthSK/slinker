@@ -692,6 +692,11 @@ fn an_unexported_qualified_lookup_blocks_before_publication() {
 #[test]
 fn external_requirements_include_depends_constraints() {
     let work = tempfile::tempdir().unwrap();
+        (
+            "toproot",
+            "run <- function() ls(topenv(), all.names=TRUE)\n",
+            "stopifnot(!any(grepl('slinker', toproot::run(), fixed=TRUE)))",
+        ),
     let dependency = work.path().join("requireddep");
     let source = work.path().join("requiredroot");
     let original = work.path().join("original");

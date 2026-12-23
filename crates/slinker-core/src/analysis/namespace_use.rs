@@ -299,6 +299,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
             StaticEnvironment::Namespace(name) => self
                 .known_package(name)
                 .map_or(NamespaceTarget::Unproved, NamespaceTarget::Package),
+            StaticEnvironment::TopLevel => self.enclosing_namespace(observation)?,
             StaticEnvironment::Enclosure(sources) => {
                 let mut targets = sources
                     .iter()

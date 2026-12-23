@@ -203,6 +203,7 @@ pub enum StaticArg {
 pub enum StaticEnvironment {
     Unproved,
     Enclosure(Box<[FunctionSource]>),
+    TopLevel,
     Namespace(PackageName),
 }
 

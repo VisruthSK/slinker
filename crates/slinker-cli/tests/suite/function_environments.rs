@@ -141,3 +141,32 @@ fn a_changed_variable_must_not_decide_what_runs() {
         );
     }
 }
+
+#[test]
+fn a_function_reads_its_own_namespace_through_its_enclosure() {
+    for namespace in [
+        "topenv()",
+        "topenv(environment())",
+        "parent.env(environment())",
+    ] {
+        let fixture = fixture(&format!(
+            "{HELPERS}other <- function() 1\nrun <- function() {{ ns <- {namespace}; ns$secret() + {namespace}[['other']]() }}\n"
+        ));
+        assert_success(&fixture.build(), namespace);
+        fixture.assert_behavior("stopifnot(identical(linkroot::use(), 43))");
+    }
+}
+
+#[test]
+fn an_enclosing_namespace_only_has_proven_uses() {
+    for body in [
+        "length(as.list(topenv(), all.names = TRUE))",
+        "{ ns <- parent.env(environment()); length(as.list(ns)) }",
+        "{ ns <- topenv(); name <- paste0('sec', 'ret'); ns[[name]]() }",
+        "{ ns <- parent.env(parent.frame()); ns$secret() }",
+        "environment(sys.function())$secret()",
+        "parent.env(topenv())$secret()",
+    ] {
+        assert_blocks(&format!("{HELPERS}run <- function() {body}\n"), "namespace");
+    }
+}
