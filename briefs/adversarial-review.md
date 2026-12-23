@@ -25,14 +25,10 @@ apart from disposable reproducers and the findings report.
    Trace the first invalid assumption through inspection, analysis, finalization,
    preflight and execution. Separate an observed divergence from a suspected cause.
 
-## Open finding: rewritten calls are visible
+## Known difference
 
-A Linked function that calls `dep2::bad(x)` is rewritten to look `bad` up in the private
-runtime. The value is the same, but R shows the rewritten call. `conditionCall()` on an
-error, the `Error in ...` line and `deparse(body(f))` all contain
-`(base::getExportedValue(base::asNamespace("root")[[".slinker_runtime"]]...))(x)`
-instead of `dep2::bad(x)`. The author needs to decide whether to document this as an
-exception, generate a call that reads like the original, or block code that inspects calls.
+Rewritten calls are visible in errors and function bodies. See
+[calls that keep their original text](rewritten-calls.md).
 
 ## Other probes
 

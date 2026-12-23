@@ -5,6 +5,7 @@ use super::need::WorkKey;
 use super::relocation::PendingRelocation;
 use super::state::AnalyzerState;
 use crate::analysis::Need;
+use crate::analysis::NodeId;
 use crate::analysis::{Diagnostic, NodeKind, RejectCode};
 use crate::ir::CodeIr;
 use crate::ir::GenericId;
@@ -1062,28 +1063,71 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 })
                 .map(|node| node.id)
                 .collect::<Vec<_>>();
-            let reach = dependencies.load_reach(&hooks, |id| {
+            let binding_of = |id: NodeId| {
                 let node = &graph.nodes[id.0];
                 let NodeKind::Binding { name } = &node.kind else {
                     return None;
                 };
                 Some((self.known_package(&node.package)?, name.clone()))
-            });
-            observations
+            };
+            let reach = dependencies.load_reach(&hooks, binding_of);
+            let label = |id: NodeId| {
+                let node = &graph.nodes[id.0];
+                (node.package.clone(), node.kind.load_label())
+            };
+            #[cfg(feature = "profile")]
+            if let Some(path) = std::env::var_os("SLINKER_LOAD_GRAPH") {
+                let document = dependencies.load_graph(
+                    &hooks,
+                    |id| {
+                        let (package, name) = label(id);
+                        format!("{package}::{name}")
+                    },
+                    binding_of,
+                    observations.iter().map(|observation| {
+                        (
+                            observation.node,
+                            observation.operation.to_string(),
+                            observation.span.clone(),
+                        )
+                    }),
+                );
+                std::fs::write(path, document.to_string()).expect("write the load graph");
+            }
+            let at_load = observations
                 .into_iter()
                 .filter(|observation| {
                     dependencies.runs_at_load(&reach, observation.node, &observation.span)
                 })
+                .collect::<Vec<_>>();
+            let reached_from = if at_load.is_empty() {
+                HashMap::new()
+            } else {
+                dependencies.load_chains(&hooks, &reach, label)
+            };
+            at_load
+                .into_iter()
+                .map(|observation| {
+                    let mut chain = vec![label(observation.node).1];
+                    let mut node = observation.node;
+                    while let Some(from) = reached_from.get(&node) {
+                        chain.push(label(*from).1);
+                        node = *from;
+                    }
+                    chain.reverse();
+                    chain.dedup();
+                    (observation, chain.join(" > "))
+                })
                 .collect::<Vec<_>>()
         };
-        for observation in at_load {
+        for (observation, chain) in at_load {
             self.diagnostic(
                 observation.node,
                 observation.package,
                 Some(&observation.binding),
                 RejectCode::UnsupportedRootTransformation,
                 format!(
-                    "Linked load hook runs `{}`, whose effect on the R session slinker does not reproduce{}",
+                    "Linked load hook runs `{}`, whose effect on the R session slinker does not reproduce, through {chain}{}",
                     observation.operation,
                     if &*observation.operation == "options" {
                         "; `--private-option PKG::OPTION` accepts a statement that sets one option"

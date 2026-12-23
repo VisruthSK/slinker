@@ -35,6 +35,8 @@ The first release can support a narrow subset of R. It has no CRAN coverage quot
   for generics and third-party code, R6 and S7. [Voucher](briefs/voucher.md) is a test case.
 - [Broader R support](briefs/coverage.md) includes dynamic calls, lifecycle, resources
   and packages that start child R processes.
+- [Keep the original text of rewritten calls](briefs/rewritten-calls.md) in errors and
+  function bodies.
 - [Link scripts](briefs/scripts.md). Turn one R script into a slinked script and a package
   holding its dependencies.
 - [Scale the CRAN farm](briefs/cran-slink-coverage-farm.md#scheduling-and-reuse),

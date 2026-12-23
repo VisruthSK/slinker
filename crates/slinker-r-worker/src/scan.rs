@@ -79,6 +79,7 @@ pub(super) fn canonical_syntax(original: &str) -> InspectionResult<NormalizedSou
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum Reparsed {
     Exact,
+    CalleeParenthesized,
     BodyDiffers,
     DefaultsDiffer,
 }
@@ -97,10 +98,57 @@ impl Reparsed {
         let installed = harp::utils::r_bytecode_expr(harp::r::fn_body(closure));
         if harp::object::is_identical(installed, body) {
             Self::Exact
+        } else if differs_only_in_callee_parentheses(installed, body) {
+            Self::CalleeParenthesized
         } else {
             Self::BodyDiffers
         }
     }
+}
+
+fn differs_only_in_callee_parentheses(installed: libr::SEXP, reparsed: libr::SEXP) -> bool {
+    if harp::object::is_identical(installed, reparsed) {
+        return true;
+    }
+    let is_plain_call = |value| {
+        harp::utils::r_typeof(value) == libr::LANGSXP
+            && super::walk::children(value).is_ok_and(|children| {
+                !children
+                    .iter()
+                    .any(|(step, _)| matches!(step, MemberStep::Attribute { .. }))
+            })
+    };
+    if !is_plain_call(installed) || !is_plain_call(reparsed) {
+        return false;
+    }
+    let callee = harp::object::r_node_car(reparsed);
+    let callee = parenthesized(callee).unwrap_or(callee);
+    if !differs_only_in_callee_parentheses(harp::object::r_node_car(installed), callee) {
+        return false;
+    }
+    let mut installed = harp::object::r_node_cdr(installed);
+    let mut reparsed = harp::object::r_node_cdr(reparsed);
+    let is_node = |value| harp::utils::r_typeof(value) == libr::LISTSXP;
+    while is_node(installed) && is_node(reparsed) {
+        if harp::object::r_node_tag(installed) != harp::object::r_node_tag(reparsed)
+            || !differs_only_in_callee_parentheses(
+                harp::object::r_node_car(installed),
+                harp::object::r_node_car(reparsed),
+            )
+        {
+            return false;
+        }
+        installed = harp::object::r_node_cdr(installed);
+        reparsed = harp::object::r_node_cdr(reparsed);
+    }
+    !is_node(installed) && !is_node(reparsed)
+}
+
+fn parenthesized(call: libr::SEXP) -> Option<libr::SEXP> {
+    let is_parenthesis = harp::utils::r_typeof(call) == libr::LANGSXP
+        && harp::symbol::RSymbol::new(harp::object::r_node_car(call))
+            .is_ok_and(|symbol| symbol == "(");
+    is_parenthesis.then(|| nth_argument(call, 1)).flatten()
 }
 
 fn function_parts(assignment: libr::SEXP) -> Option<(libr::SEXP, libr::SEXP)> {

@@ -1,7 +1,7 @@
 use crate::analysis::NodeId;
 use crate::package::{BindingName, PackageId};
 use crate::syntax::Span;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Timing {
@@ -82,6 +82,70 @@ impl Dependencies {
 
     pub(super) fn runs_at_load(&self, reach: &LoadReach, node: NodeId, span: &Span) -> bool {
         reach.nodes.contains(&node) && (reach.runs_stored || !self.is_stored(span))
+    }
+
+    pub(super) fn load_chains<L: Ord>(
+        &self,
+        hooks: &[NodeId],
+        reach: &LoadReach,
+        label: impl Fn(NodeId) -> L,
+    ) -> HashMap<NodeId, NodeId> {
+        let mut hooks = hooks.to_vec();
+        hooks.sort_by_cached_key(|node| label(*node));
+        let mut reached_from = HashMap::new();
+        let mut seen = hooks.iter().copied().collect::<HashSet<_>>();
+        let mut queue = VecDeque::from(hooks);
+        while let Some(node) = queue.pop_front() {
+            let mut next = self
+                .edges
+                .get(&node)
+                .into_iter()
+                .flatten()
+                .filter(|(_, timing)| reach.runs_stored || **timing == Timing::Immediate)
+                .map(|(next, _)| *next)
+                .collect::<Vec<_>>();
+            next.sort_by_cached_key(|node| label(*node));
+            for next in next {
+                if seen.insert(next) {
+                    reached_from.insert(next, node);
+                    queue.push_back(next);
+                }
+            }
+        }
+        reached_from
+    }
+
+    #[cfg(feature = "profile")]
+    pub(super) fn load_graph(
+        &self,
+        hooks: &[NodeId],
+        label: impl Fn(NodeId) -> String,
+        binding_of: impl Fn(NodeId) -> Option<(PackageId, BindingName)>,
+        observations: impl Iterator<Item = (NodeId, String, Span)>,
+    ) -> serde_json::Value {
+        let nodes = self
+            .edges
+            .iter()
+            .flat_map(|(from, next)| std::iter::once(from).chain(next.keys()))
+            .chain(hooks)
+            .copied()
+            .collect::<HashSet<_>>();
+        serde_json::json!({
+            "hooks": hooks.iter().map(|node| node.0).collect::<Vec<_>>(),
+            "nodes": nodes.iter().map(|node| serde_json::json!({
+                "id": node.0,
+                "label": label(*node),
+                "active": binding_of(*node).is_some_and(|binding| self.active.contains(&binding)),
+            })).collect::<Vec<_>>(),
+            "edges": self.edges.iter().flat_map(|(from, next)| next.iter().map(|(to, timing)| {
+                serde_json::json!({"from": from.0, "to": to.0, "stored": *timing == Timing::Stored})
+            })).collect::<Vec<_>>(),
+            "effects": observations.map(|(node, operation, span)| serde_json::json!({
+                "node": node.0,
+                "operation": operation,
+                "stored": self.is_stored(&span),
+            })).collect::<Vec<_>>(),
+        })
     }
 
     fn reach(&self, starts: &[NodeId], follow: impl Fn(Timing) -> bool) -> HashSet<NodeId> {
