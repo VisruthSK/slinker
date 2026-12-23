@@ -51,7 +51,10 @@ impl std::fmt::Display for GenericSpec {
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
 pub struct NativeFacts {
+    #[serde(default)]
     pub callbacks: Vec<BindingName>,
+    #[serde(default)]
+    pub returned_classes: Option<Vec<ClassName>>,
 }
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
@@ -59,6 +62,8 @@ pub struct NativeRoutineSummary {
     pub selector: SymbolName,
     #[serde(default)]
     pub callback_arguments: Vec<usize>,
+    #[serde(default)]
+    pub returned_classes: Option<Vec<ClassName>>,
 }
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
