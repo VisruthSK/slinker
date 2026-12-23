@@ -68,3 +68,45 @@ fn a_function_run_both_now_and_later_still_blocks() {
         "cat",
     );
 }
+
+#[test]
+fn reading_one_active_binding_runs_only_its_function() {
+    let fixture = fixture(
+        r#"
+        makeActiveBinding('status', function() announce(), environment(anchor))
+        makeActiveBinding('mode', function() 'quiet', environment(anchor))
+        state$option <- mode
+        "#,
+    );
+    assert_success(&fixture.build(), "build");
+    fixture.assert_behavior("stopifnot(identical(linkroot::use(), c('quiet', 'announced')))");
+}
+
+#[test]
+fn an_active_binding_read_by_another_one_runs() {
+    assert_blocks(
+        r#"
+        makeActiveBinding('status', function() announce(), environment(anchor))
+        makeActiveBinding('mode', function() status, environment(anchor))
+        state$option <- mode
+        "#,
+        "cat",
+    );
+}
+
+#[test]
+fn storing_a_binding_from_inside_a_read_one_does_not_run_it() {
+    let fixture = fixture(
+        r#"
+        makeActiveBinding('mode', function() {
+          addTaskCallback(function(...) { announce(); TRUE }, 'slinker-mode')
+          removeTaskCallback('slinker-mode')
+          'quiet'
+        }, environment(anchor))
+        state$option <- mode
+        makeActiveBinding('status', function() announce(), environment(anchor))
+        "#,
+    );
+    assert_success(&fixture.build(), "build");
+    fixture.assert_behavior("stopifnot(identical(linkroot::use(), c('quiet', 'announced')))");
+}
