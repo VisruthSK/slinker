@@ -969,14 +969,8 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 site.lexical_environment,
                 &reference.name,
             )?;
-            if matches!(reference.name.as_str(), "topenv" | "parent.env")
-                && matches!(resolved, Resolution::Static(BindingTarget::Base))
-            {
-                self.dependencies.lock().read_enclosure(
-                    site.node,
-                    site.package,
-                    &reference.span.in_source(site.source),
-                );
+            if matches!(resolved, Resolution::Static(BindingTarget::Base)) {
+                self.observe_enclosure_use(site, expression, &reference.name, reference.span);
             }
             if reference.name == "environment<-"
                 && matches!(resolved, Resolution::Static(BindingTarget::Base))
@@ -1038,6 +1032,30 @@ impl<P: PackageProvider> AnalyzerState<P> {
         Ok(())
     }
 
+    fn observe_enclosure_use(
+        &self,
+        site: ParsedSite<'_>,
+        expression: &ParsedExpression,
+        name: &str,
+        span: crate::syntax::TextRange,
+    ) {
+        let uses = match name {
+            "topenv" | "parent.env" => true,
+            "assign" => !expression
+                .calls
+                .starting_at(span.start)
+                .any(|call| call.callee == "assign" && writes_only_its_environment(call)),
+            _ => false,
+        };
+        if uses {
+            self.dependencies.lock().read_enclosure(
+                site.node,
+                site.package,
+                &span.in_source(site.source),
+            );
+        }
+    }
+
     fn process_package_refs(
         &self,
         site: ParsedSite<'_>,
@@ -1050,6 +1068,14 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 &reference.span.in_source(site.source),
             )? {
                 continue;
+            }
+            if reference.package.as_str() == "base" {
+                self.observe_enclosure_use(
+                    site,
+                    expression,
+                    reference.symbol.as_str(),
+                    reference.span,
+                );
             }
             let direct = expression
                 .calls
@@ -1640,4 +1666,16 @@ fn uses_own_frame(expression: &ParsedExpression) -> bool {
                     )
             })
     })
+}
+
+fn writes_only_its_environment(call: &CallSite) -> bool {
+    const FORMALS: &[&str] = &["x", "value", "pos", "envir", "inherits", "immediate"];
+    let passes_dots = call.arguments.iter().any(|argument| {
+        matches!(&argument.value, Some(StaticArg::Symbol(name)) if name.as_str() == "...")
+    });
+    !passes_dots
+        && match matched_arg_index(call, FORMALS, "inherits") {
+            Some(index) => matches!(call.static_arg(index), Some(StaticArg::Logical(false))),
+            None => call.arguments.len() < 5,
+        }
 }
