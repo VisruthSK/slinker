@@ -1,5 +1,5 @@
 use slinker_core::analysis::{
-    EdgeKind, ExplanationDag, GraphEdgeReasonExport, Linker, NodeKind, RejectCode,
+    EdgeKind, ExplanationDag, GraphEdgeReasonExport, Linker, NodeKind, RejectCode, Schedule,
 };
 use slinker_core::package::{
     BindingImage, BindingName, BindingOrigin, BindingRepresentation, CanonicalSyntax,
@@ -863,6 +863,47 @@ fn onload_can_create_a_missing_exported_active_binding() {
             && diagnostic.binding.as_deref() == Some("pb")
     }));
     assert!(retained_binding(&plan, "root", "get_pb"));
+}
+
+#[test]
+fn names_wait_for_a_load_hook_that_another_thread_is_still_analyzing() {
+    let on_load = format!(
+        ".onLoad <- function(lib, pkg) {{ {} makeActiveBinding('status', get_status, environment(dummy)) }}",
+        "dummy(); ".repeat(400)
+    );
+    let mut dep = PackageFixture::new(
+        "dep",
+        &[
+            ("dummy", Some("dummy <- function() NULL")),
+            ("get_status", Some("get_status <- function() 1")),
+            ("run", Some("run <- function() status")),
+            (".onLoad", Some(&on_load)),
+        ],
+    )
+    .exports(export("run"))
+    .build();
+    Arc::make_mut(&mut dep.index).lifecycle.on_load = true;
+    let root = PackageFixture::new("root", &[("f", Some("f <- function() dep::run()"))])
+        .exports(export("f"))
+        .description("Imports: dep\n")
+        .build();
+    for schedule in [Schedule::Fifo, Schedule::Lifo]
+        .into_iter()
+        .chain((0..30).map(Schedule::Seeded))
+    {
+        let plan = Linker::new(FakeProvider::new(vec![root.clone(), dep.clone()]), 4)
+            .with_schedule(schedule)
+            .analyze("root")
+            .unwrap();
+        assert!(
+            !plan
+                .blockers()
+                .iter()
+                .any(|diagnostic| diagnostic.code == RejectCode::UnresolvedBinding),
+            "{schedule:?}: {:?}",
+            plan.blockers()
+        );
+    }
 }
 
 #[test]

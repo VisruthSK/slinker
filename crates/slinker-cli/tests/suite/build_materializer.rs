@@ -487,6 +487,56 @@ fn linked_datasets_behave_as_in_the_original_and_only_reached_ones_are_carried()
 }
 
 #[test]
+fn linked_package_that_holds_only_data_behaves_as_in_the_original() {
+    let r_home = discover_r_home();
+    let fixture = tempfile::tempdir().expect("fixture tempdir");
+    let dependency = fixture.path().join("dsonly");
+    write_dataset_package(&r_home, &dependency, "dsonly", true, "");
+    fs::remove_dir_all(dependency.join("R")).expect("remove the R code");
+    fs::write(dependency.join("NAMESPACE"), "").expect("NAMESPACE");
+    let original = fixture.path().join("original");
+    fs::create_dir(&original).expect("original library");
+    install_package(&r_home, &dependency, &original);
+    assert!(!original.join("dsonly").join("R").exists());
+
+    let root = fixture.path().join("dsroot");
+    write_package(
+        &root,
+        "dsroot",
+        "Imports: dsonly\n",
+        "export(direct)\n",
+        "direct <- function() dsonly::alpha\n",
+    );
+    let output = fixture.path().join("generated-dsroot");
+    let result = Command::new(env!("CARGO_BIN_EXE_slinker"))
+        .args(["build", "--lib"])
+        .arg(&original)
+        .arg("--output")
+        .arg(&output)
+        .arg(&root)
+        .output()
+        .expect("run data-only build");
+    assert_success(&result, "slinker build data-only fixture");
+
+    let behavior = "stopifnot(identical(dsroot::direct(), structure(list(a = 1:3, b = letters[1:3]), class = c('tbl_x', 'data.frame'), row.names = 1:3, note = 'hi')))";
+    install_package(&r_home, &root, &original);
+    run_r(&r_home, &original, behavior);
+    let absent = fixture.path().join("absent");
+    fs::create_dir(&absent).expect("library without the Linked package");
+    install_package(&r_home, &output, &absent);
+    run_r(&r_home, &absent, behavior);
+    let installed = fixture.path().join("installed");
+    fs::create_dir(&installed).expect("library with the real Linked package");
+    install_packages(&r_home, &[&dependency, &output], &installed);
+    run_r(&r_home, &installed, behavior);
+    run_r(
+        &r_home,
+        &installed,
+        &format!("loadNamespace('dsonly'); {behavior}"),
+    );
+}
+
+#[test]
 fn dynamic_or_file_backed_dataset_access_blocks_the_build() {
     let r_home = discover_r_home();
     let fixture = tempfile::tempdir().expect("fixture tempdir");

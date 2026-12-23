@@ -86,6 +86,10 @@ impl<K: Eq + Hash + Clone> Machine<K> {
         true
     }
 
+    pub(super) fn is_running_here(&self, key: &K) -> bool {
+        self.table().phases.get(key) == Some(&Phase::Running(std::thread::current().id()))
+    }
+
     pub(super) fn claim(&self, key: &K) -> Claim {
         let me = std::thread::current().id();
         let mut table = self.table();

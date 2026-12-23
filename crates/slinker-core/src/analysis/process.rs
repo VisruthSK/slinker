@@ -1373,11 +1373,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
             package: id,
             hook: LifecycleHook::OnLoad,
         };
-        let hook = Need::Binding {
-            package: id,
-            binding: ".onLoad".into(),
-        };
-        for need in [lifecycle, hook] {
+        for need in [lifecycle, Need::on_load_binding(id)] {
             let key = WorkKey::Need(need.clone());
             match self.work.claim(&key) {
                 Claim::Mine => {
