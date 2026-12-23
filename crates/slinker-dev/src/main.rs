@@ -11,6 +11,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
+const CHECKS_COMPLETED: &str = "com.github.pull_request.check_suite.status.changed.v1";
+
 type Result<T> = std::result::Result<T, String>;
 
 /// Development commands for slinker.
@@ -57,7 +59,11 @@ enum Task {
         runs: usize,
     },
     /// Summarize the pull request's checks and print the errors of failed jobs
-    Ci,
+    Ci {
+        /// Wait until no check is pending
+        #[arg(long)]
+        wait: bool,
+    },
 }
 
 #[derive(Args)]
@@ -136,7 +142,7 @@ fn run(task: Task) -> Result<bool> {
             flags,
         } => probe(&dep, dep2.as_deref(), &run, &flags),
         Task::Cold { target, runs } => cold(&target, runs),
-        Task::Ci => ci(),
+        Task::Ci { wait } => ci(wait),
     }
 }
 
@@ -157,6 +163,9 @@ fn status(command: &mut Command) -> Result<bool> {
 
 fn text(command: &mut Command) -> Result<String> {
     let output = command.output().map_err(|error| error.to_string())?;
+    if output.stdout.is_empty() {
+        return Err(String::from_utf8_lossy(&output.stderr).into_owned());
+    }
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
@@ -473,10 +482,24 @@ fn probe(dep: &str, dep2: Option<&str>, expression: &str, flags: &[String]) -> R
     Ok(different.is_empty())
 }
 
-fn ci() -> Result<bool> {
+fn pull_request_checks() -> Result<Vec<Value>> {
     let checks = text(in_workspace("gh").args(["pr", "checks", "--json", "name,bucket,link"]))?;
-    let checks = serde_json::from_str::<Vec<Value>>(&checks)
-        .map_err(|error| format!("gh returned no checks: {error}"))?;
+    serde_json::from_str(&checks).map_err(|error| error.to_string())
+}
+
+fn ci(wait: bool) -> Result<bool> {
+    let mut checks = pull_request_checks()?;
+    if wait {
+        let url = text(in_workspace("gh").args(["pr", "view", "--json", "url", "--jq", ".url"]))?;
+        while checks.iter().any(|check| check["bucket"] == "pending") {
+            in_workspace("gh")
+                .args(["event", "listen", "--resource", url.trim()])
+                .args(["--event", CHECKS_COMPLETED, "--timeout", "5m"])
+                .output()
+                .map_err(|error| error.to_string())?;
+            checks = pull_request_checks()?;
+        }
+    }
     let mut buckets = BTreeMap::<&str, Vec<&Value>>::new();
     for check in &checks {
         buckets
