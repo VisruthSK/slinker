@@ -20,7 +20,7 @@ use crate::ir::NamespaceOperation;
 use crate::package::BindingName;
 use crate::package::EnvironmentLabel;
 use crate::package::PackageRole;
-use crate::package::{PackageId, PackageImage, PackageProvider};
+use crate::package::{NativeSafety, PackageId, PackageImage, PackageProvider};
 use crate::syntax::{CallSite, FunctionOrigin, ParsedExpression, ParsedRFile, Span, StaticArg};
 
 impl<P: PackageProvider> AnalyzerState<P> {
@@ -889,6 +889,8 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 | ":::"
                 | "eval"
                 | "evalq"
+                | "eval.parent"
+                | "Recall"
                 | "require"
                 | "requireNamespace"
                 | "loadNamespace"
@@ -1042,9 +1044,13 @@ impl<P: PackageProvider> AnalyzerState<P> {
             return self.reflective_lookup(site, parsed, expression, call, formals, target);
         }
         match call.callee.as_str() {
-            "eval" => self.diagnostic(
+            "Recall" => self.record_escape(CallableId {
+                package: current,
+                binding: binding.into(),
+            })?,
+            "eval" | "eval.parent" => self.diagnostic(
                 from, current, Some(binding), RejectCode::SemanticAmbiguity,
-                "eval() executable code and environment are not established by the target frontend",
+                format!("{}() executable code and environment are not established by the target frontend", call.callee),
                 Some(call.span.in_source(site.source)),
             ),
             "call" | "as.name" | "as.symbol" => {
@@ -1310,6 +1316,29 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 ),
                 Some(call.span.in_source(site.source)),
             );
+            if let Some(NativeSafety::Safe(facts)) = image
+                .index
+                .dynlibs
+                .iter()
+                .find(|native| native.name == component)
+                .map(|native| &native.safety)
+                && !facts.session_effects.is_empty()
+            {
+                self.reflection
+                    .lock()
+                    .process_observations
+                    .push(ProcessObservation {
+                        node: from,
+                        package: current,
+                        binding: binding.into(),
+                        operation: format!(
+                            "{} into compiled code that can use {}",
+                            call.callee,
+                            facts.session_effects.join(", ")
+                        ),
+                        span: call.span.in_source(site.source),
+                    });
+            }
             self.process_native_routine_callbacks(NativeCallbackContext {
                 owner: from,
                 package: current,

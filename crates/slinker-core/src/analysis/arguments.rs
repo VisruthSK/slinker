@@ -303,6 +303,7 @@ pub(super) fn evaluates_its_arguments(name: &str) -> bool {
         "eval"
             | "evalq"
             | "eval.parent"
+            | "Recall"
             | "get"
             | "get0"
             | "mget"

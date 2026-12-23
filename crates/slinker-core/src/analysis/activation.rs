@@ -48,16 +48,17 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 && self.package_is_suggested_only(id, package_name)?
                 && !self.optional_package_selected(package_name)
             {
-                self.loaded(id)?
-                    .namespace
-                    .lock()
-                    .optional_registrations
-                    .push(OptionalRegistration {
-                        package: package_name.into(),
-                        generic: registration.generic.name.clone(),
-                        class: registration.class.clone(),
-                        method: registration.method.clone(),
-                    });
+                let package = self.loaded(id)?;
+                let mut namespace = package.namespace.lock();
+                let preceding = namespace.registrations.len();
+                namespace.optional_registrations.push(OptionalRegistration {
+                    preceding,
+                    package: package_name.into(),
+                    generic: registration.generic.name.clone(),
+                    class: registration.class.clone(),
+                    method: registration.method.clone(),
+                });
+                drop(namespace);
                 let method = Need::Binding {
                     package: id,
                     binding: registration.method.clone(),
@@ -334,7 +335,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
             }
 
             match &native.safety {
-                NativeSafety::Unanalyzed => {
+                NativeSafety::Unproven(obstacles) => {
                     let identity = self.packages.identity(id);
                     let audit = match self.packages.native_source_fingerprint(id) {
                         Some(source) => {
@@ -346,8 +347,12 @@ impl<P: PackageProvider> AnalyzerState<P> {
                         }
                         None => format!("image `{}`", identity.image_fingerprint),
                     };
+                    let reasons = obstacles
+                        .iter()
+                        .map(|obstacle| format!("; {obstacle}"))
+                        .collect::<String>();
                     let message = format!(
-                        "native component `{component}` has unanalyzed C-to-R callbacks; an audited SLINKER_NATIVE_SUMMARIES entry for package `{}` version `{}` {audit} makes it analyzable",
+                        "native component `{component}` has unanalyzed C-to-R callbacks{reasons}; an audited SLINKER_NATIVE_SUMMARIES entry for package `{}` version `{}` {audit} makes it analyzable",
                         identity.name, identity.version
                     );
                     self.diagnostic(

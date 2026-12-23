@@ -1404,6 +1404,7 @@ fn registered_native_symbol_is_not_an_unresolved_r_binding() {
             safety: NativeSafety::Safe(NativeFacts {
                 callbacks: Vec::new(),
                 returned_classes: None,
+                session_effects: Vec::new(),
             }),
         }])
         .build();
@@ -1427,7 +1428,7 @@ fn opaque_registered_component() -> NativeComponent {
         }),
         symbols: Vec::new(),
         library: NativeLibrary::Missing,
-        safety: NativeSafety::Unanalyzed,
+        safety: NativeSafety::Unproven(Vec::new()),
     }
 }
 
@@ -1437,6 +1438,7 @@ fn computed_native_selector_is_not_proven_by_a_sole_audited_dll() {
     component.safety = NativeSafety::Safe(NativeFacts {
         callbacks: Vec::new(),
         returned_classes: None,
+        session_effects: Vec::new(),
     });
     let root = PackageFixture::new(
         "root",
@@ -1590,6 +1592,7 @@ fn string_native_selector_matches_routine_symbol_not_r_binding() {
         safety: NativeSafety::Safe(NativeFacts {
             callbacks: Vec::new(),
             returned_classes: None,
+            session_effects: Vec::new(),
         }),
     };
     let root = PackageFixture::new(
@@ -1631,6 +1634,7 @@ fn string_native_selector_matches_routine_symbol_not_r_binding() {
         safety: NativeSafety::Safe(NativeFacts {
             callbacks: Vec::new(),
             returned_classes: None,
+            session_effects: Vec::new(),
         }),
     }])
     .build();
@@ -1669,6 +1673,7 @@ fn registered_native_symbol_can_be_assigned_into_namespace_state() {
         safety: NativeSafety::Safe(NativeFacts {
             callbacks: Vec::new(),
             returned_classes: None,
+            session_effects: Vec::new(),
         }),
     }])
     .build();
@@ -1708,7 +1713,7 @@ fn opaque_registration_without_symbol_facts_still_blocks_onload() {
         }),
         symbols: Vec::new(),
         library: NativeLibrary::Missing,
-        safety: NativeSafety::Unanalyzed,
+        safety: NativeSafety::Unproven(Vec::new()),
     }])
     .build();
     Arc::make_mut(&mut root.index).lifecycle.on_load = true;
@@ -1747,6 +1752,7 @@ fn native_activation_keeps_component_without_widening_r_bindings() {
         safety: NativeSafety::Safe(NativeFacts {
             callbacks: Vec::new(),
             returned_classes: None,
+            session_effects: Vec::new(),
         }),
     }])
     .build();
@@ -1780,6 +1786,7 @@ fn known_native_callback_adds_binding_edge() {
         safety: NativeSafety::Safe(NativeFacts {
             callbacks: vec!["callback".into()],
             returned_classes: None,
+            session_effects: Vec::new(),
         }),
     }])
     .build();
@@ -6056,6 +6063,7 @@ mod schedule_equivalence {
             safety: NativeSafety::Safe(NativeFacts {
                 callbacks: Vec::new(),
                 returned_classes: None,
+                session_effects: Vec::new(),
             }),
         }])
         .build();

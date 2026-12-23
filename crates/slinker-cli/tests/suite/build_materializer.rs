@@ -1,4 +1,6 @@
-use crate::common::{assert_success, discover_r_home, install_package, install_packages, run_r};
+use crate::common::{
+    assert_success, build_native, discover_r_home, install_package, install_packages, run_r,
+};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -483,6 +485,56 @@ fn linked_datasets_behave_as_in_the_original_and_only_reached_ones_are_carried()
         &r_home,
         &installed,
         &format!("loadNamespace('dsdata'); {behavior}; {artifact}"),
+    );
+}
+
+#[test]
+fn linked_package_that_holds_only_data_behaves_as_in_the_original() {
+    let r_home = discover_r_home();
+    let fixture = tempfile::tempdir().expect("fixture tempdir");
+    let dependency = fixture.path().join("dsonly");
+    write_dataset_package(&r_home, &dependency, "dsonly", true, "");
+    fs::remove_dir_all(dependency.join("R")).expect("remove the R code");
+    fs::write(dependency.join("NAMESPACE"), "").expect("NAMESPACE");
+    let original = fixture.path().join("original");
+    fs::create_dir(&original).expect("original library");
+    install_package(&r_home, &dependency, &original);
+    assert!(!original.join("dsonly").join("R").exists());
+
+    let root = fixture.path().join("dsroot");
+    write_package(
+        &root,
+        "dsroot",
+        "Imports: dsonly\n",
+        "export(direct)\n",
+        "direct <- function() dsonly::alpha\n",
+    );
+    let output = fixture.path().join("generated-dsroot");
+    let result = Command::new(env!("CARGO_BIN_EXE_slinker"))
+        .args(["build", "--lib"])
+        .arg(&original)
+        .arg("--output")
+        .arg(&output)
+        .arg(&root)
+        .output()
+        .expect("run data-only build");
+    assert_success(&result, "slinker build data-only fixture");
+
+    let behavior = "stopifnot(identical(dsroot::direct(), structure(list(a = 1:3, b = letters[1:3]), class = c('tbl_x', 'data.frame'), row.names = 1:3, note = 'hi')))";
+    install_package(&r_home, &root, &original);
+    run_r(&r_home, &original, behavior);
+    let absent = fixture.path().join("absent");
+    fs::create_dir(&absent).expect("library without the Linked package");
+    install_package(&r_home, &output, &absent);
+    run_r(&r_home, &absent, behavior);
+    let installed = fixture.path().join("installed");
+    fs::create_dir(&installed).expect("library with the real Linked package");
+    install_packages(&r_home, &[&dependency, &output], &installed);
+    run_r(&r_home, &installed, behavior);
+    run_r(
+        &r_home,
+        &installed,
+        &format!("loadNamespace('dsonly'); {behavior}"),
     );
 }
 
@@ -1442,7 +1494,7 @@ fn computed_native_selector_blocks_even_with_one_audited_dll() {
     );
 
     let output = fixture.path().join("generated");
-    let build = |summaries: Option<&Path>| {
+    let build = || {
         let mut command = Command::new(env!("CARGO_BIN_EXE_slinker"));
         command
             .arg("build")
@@ -1450,25 +1502,10 @@ fn computed_native_selector_blocks_even_with_one_audited_dll() {
             .arg("--lib")
             .arg(&library)
             .arg("--output")
-            .arg(&output)
-            .env_remove("SLINKER_NATIVE_SUMMARIES");
-        if let Some(summaries) = summaries {
-            command.env("SLINKER_NATIVE_SUMMARIES", summaries);
-        }
-        command.output().unwrap()
+            .arg(&output);
+        command
     };
-    let unaudited = build(None);
-    assert!(!unaudited.status.success());
-    let stderr = String::from_utf8_lossy(&unaudited.stderr);
-    let key = "package `counterdep` version `1.0.0` image `";
-    let fingerprint = stderr
-        .find(key)
-        .map(|start| &stderr[start + key.len()..])
-        .and_then(|rest| rest.split('`').next())
-        .unwrap_or_else(|| panic!("native audit key missing: {stderr}"));
-    let summaries = fixture.path().join("summaries.json");
-    fs::write(&summaries, format!(r#"{{"schema":1,"packages":[{{"package":"counterdep","version":"1.0.0","origin":"installed","image_fingerprint":"{fingerprint}","components":[{{"component":"counterdep","safety":"safe"}}]}}]}}"#)).unwrap();
-    let result = build(Some(&summaries));
+    let result = build_native(build, "counterdep", &fixture.path().join("summaries.json"));
     let stderr = String::from_utf8_lossy(&result.stderr);
     assert!(
         !result.status.success(),
@@ -1510,39 +1547,24 @@ fn linked_native_lookups_by_name_reach_their_own_dll_copy() {
         "ticks <- function() c(by_name(), by_symbol(), by_name())\n",
     );
     let output = fixture.path().join("generated-nativeroot");
-    let build = |summaries: Option<&Path>| {
+    let build = || {
         let mut command = Command::new(env!("CARGO_BIN_EXE_slinker"));
         command
             .args(["build", "--lib"])
             .arg(&build_library)
             .arg("--output")
             .arg(&output)
-            .arg(&root_source)
-            .env_remove("SLINKER_NATIVE_SUMMARIES");
-        if let Some(summaries) = summaries {
-            command.env("SLINKER_NATIVE_SUMMARIES", summaries);
-        }
-        command.output().expect("run native build")
+            .arg(&root_source);
+        command
     };
-    let unaudited = build(None);
-    let stderr = String::from_utf8_lossy(&unaudited.stderr);
-    assert!(!unaudited.status.success(), "{stderr}");
-    assert!(!output.exists());
-    let key = "package `tinyc` version `1.0.0` image `";
-    let fingerprint = stderr
-        .find(key)
-        .map(|start| &stderr[start + key.len()..])
-        .and_then(|rest| rest.split('`').next())
-        .unwrap_or_else(|| panic!("UnknownNativeEffects names the manifest key: {stderr}"));
-    let summaries = fixture.path().join("native-summaries.json");
-    fs::write(
-        &summaries,
-        format!(
-            r#"{{"schema": 1, "packages": [{{"package": "tinyc", "version": "1.0.0", "origin": "installed", "image_fingerprint": "{fingerprint}", "components": [{{"component": "tinyc", "safety": "safe"}}]}}]}}"#
+    assert_success(
+        &build_native(
+            build,
+            "tinyc",
+            &fixture.path().join("native-summaries.json"),
         ),
-    )
-    .expect("audited native summary: tinyc.c makes no R callbacks");
-    assert_success(&build(Some(&summaries)), "slinker build native fixture");
+        "slinker build native fixture",
+    );
 
     let behavior = "library(nativeroot); stopifnot(identical(ticks(), 1:3), isTRUE(same_copy()), identical(loaded_libraries(), structure('tinyc', names = '')))";
     let original = fixture.path().join("original");
