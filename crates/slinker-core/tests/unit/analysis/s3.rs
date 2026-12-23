@@ -1,4 +1,4 @@
-use super::super::invocation::PassedFunction;
+use super::super::invocation::PassedValue;
 use super::*;
 use crate::syntax::{OakParser, SourceId};
 
@@ -18,7 +18,7 @@ fn partial_selector_matching_uses_the_named_argument_class() {
     let invocation = Invocation::new(
         &parsed,
         call,
-        vec![PassedFunction::Unknown; call.arg_count()],
+        vec![PassedValue::Unknown; call.arg_count()],
         |_| true,
     );
     let definition = GenericDefinition {

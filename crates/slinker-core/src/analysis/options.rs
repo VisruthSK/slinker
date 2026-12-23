@@ -1,4 +1,5 @@
 use super::arguments::matched_arg_index;
+use super::invocation::{InvocationModel, OwnFormal};
 use super::relocation::PendingRelocation;
 use super::state::{AnalyzerState, ParsedSite};
 use crate::Result;
@@ -43,14 +44,16 @@ impl FromStr for PrivateOption {
 enum OptionQuery {
     Exact(String),
     Prefix(String),
+    PassedTo(OwnFormal),
     Any,
 }
 
 impl OptionQuery {
-    fn may_name(&self, option: &str) -> bool {
+    fn may_name(&self, option: &str, invocations: &InvocationModel) -> bool {
         match self {
             Self::Exact(name) => name == option,
             Self::Prefix(prefix) => option.starts_with(prefix.as_str()),
+            Self::PassedTo(formal) => invocations.may_pass_text(formal, |name| name == option),
             Self::Any => true,
         }
     }
@@ -139,6 +142,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
         let external = self.has_external_package();
         let kept = {
             let mut guard = self.options.lock();
+            let invocations = self.invocations.lock();
             let OptionModel { held, reads, .. } = &mut *guard;
             let (kept, waiting) = std::mem::take(held)
                 .into_iter()
@@ -146,7 +150,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     external
                         || reads
                             .iter()
-                            .any(|read| read.query.may_name(&held.setting.name))
+                            .any(|read| read.query.may_name(&held.setting.name, &invocations))
                 });
             *held = waiting;
             kept
@@ -204,10 +208,18 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     source: kept.setting.callee.in_source(kept.parsed.source),
                 });
         }
-        for read in reads
-            .iter()
-            .filter(|read| names.iter().any(|name| read.query.may_name(name)))
-        {
+        let readers = {
+            let invocations = self.invocations.lock();
+            reads
+                .iter()
+                .filter(|read| {
+                    names
+                        .iter()
+                        .any(|name| read.query.may_name(name, &invocations))
+                })
+                .collect::<Vec<_>>()
+        };
+        for read in readers {
             match &read.lookup {
                 Some(source) => self
                     .relocations
@@ -325,6 +337,11 @@ impl<P: PackageProvider> AnalyzerState<P> {
         };
         if let Some(StaticArg::String(name)) = &argument.value {
             return Ok(OptionQuery::Exact(name.to_string()));
+        }
+        if let Some(StaticArg::Symbol(name)) = &argument.value
+            && let Some(formal) = self.own_formal(site, expression, name)
+        {
+            return Ok(OptionQuery::PassedTo(formal));
         }
         let Some(paste) = argument
             .span
