@@ -23,42 +23,7 @@ in rprojroot, and whisker has two unrelated blockers.
 
 ## What stops cli
 
-A package that imports one cli function has 86 blockers. The count is the same for
-`ansi_strip()`, `col_red()`, `rule()` and `cli_text()`, because all of them come from
-loading cli. About 53 are effects slinker thinks cli's load hook runs.
-
-A load hook's reach is every function slinker cannot rule out running at load. For cli it
-covers 600 graph nodes and 62 effects. Each row ignores one kind of edge and counts again:
-
-| Ignored | Effects left |
-| --- | --- |
-| Nothing | 62 |
-| Members of `err` other than the one called | 56 |
-| The callr handler in `options()` | 62 |
-| Functions behind registered S3 methods | 46 |
-| All three | 2 |
-
-Fix all three before judging any of them. Leaving out one of them leaves 40 to 56 effects.
-
-1. **List members.** `.onLoad` calls `err$onload_hook()`. `err` is a list of functions, and
-   reading it counts every member as run. The syntax side can already name the field in
-   `err$x`. The worker does not record element names. `err` has a class, so a `$` method
-   for that class would have to be ruled out. Any other use of `err` must still count every
-   member.
-2. **The callr handler.** `--private-option` drops the handler only if no Linked code may
-   read the option. `code_theme_opt()` calls `getOption(option)` with a parameter, which
-   may name any option. Its callers pass fixed strings.
-3. **S3 methods.** Activating a namespace counts its registered methods as run. Calls to
-   `UseMethod()` and dispatching primitives already add their own edges. Base closures do
-   not: `sapply()` can call an `as.list` method. The registration edges are the only
-   protection against that, so they cannot simply be removed. This needs a design.
-
-`symbol` and the progress-bar bindings count only because item 1 reads `symbol`.
-
-The other blockers are separate: `Sys.time()` and the timer thread in the hook, C code
-without a `SLINKER_NATIVE_SUMMARIES` entry, S4 class definitions for `cli_boxx`, `cli_rule`
-and `cli_tree`, `do.call()` and `exists()` with computed names, and uses of cli's own
-namespace as a value.
+[Linking cli](cli.md) has the measured causes.
 
 ## Calls through helpers
 

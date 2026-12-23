@@ -1,5 +1,6 @@
 mod fixture;
 mod guarded;
+mod load;
 
 use clap::{Args, Parser, Subcommand};
 use fixture::{R, export_directive, exports, write_package};
@@ -37,6 +38,14 @@ enum Task {
     },
     /// Count what blocks a package that uses PKG::FUNCTION, against the last run
     Blockers(Targets),
+    /// Show what a package's load hook reaches, and what ignoring edges would clear
+    Load {
+        #[command(flatten)]
+        target: Target,
+        /// Ignore these edges: 'cli::err>*'
+        #[arg(long = "cut", value_name = "FROM>TO")]
+        cuts: Vec<load::Cut>,
+    },
     /// Compare original and generated behavior with the dependency absent, and with a decoy of it installed or loaded
     Probe {
         /// Code of the Linked package `dep`
@@ -136,6 +145,7 @@ fn run(task: Task) -> Result<bool> {
                 .args(arguments),
         ),
         Task::Blockers(targets) => blockers(&targets),
+        Task::Load { target, cuts } => load(&target, &cuts),
         Task::Probe {
             dep,
             dep2,
@@ -235,6 +245,7 @@ struct Checked {
     run: Run,
     document: Value,
     errors: String,
+    graph: Value,
 }
 
 fn check_use(
@@ -254,13 +265,14 @@ fn check_use(
         &format!("importFrom({package}, {function})\nexport(use)\n"),
         &format!("use <- function(...) {function}(...)\n"),
     )?;
-    let [stdout, stderr] = ["stdout", "stderr"].map(|name| work.path().join(name));
+    let [stdout, stderr, graph] = ["stdout", "stderr", "graph"].map(|name| work.path().join(name));
     let default_cache = state().join("cache");
     let run = guarded::run(
         Command::new(program)
             .args(["check", "--json"])
             .args(flags)
             .arg(&root)
+            .env("SLINKER_LOAD_GRAPH", &graph)
             .env("SLINKER_CACHE_DIR", cache.unwrap_or(&default_cache)),
         &stdout,
         &stderr,
@@ -272,6 +284,7 @@ fn check_use(
         run,
         document: serde_json::from_str(&read(&stdout)).unwrap_or_default(),
         errors: read(&stderr),
+        graph: serde_json::from_str(&read(&graph)).unwrap_or_default(),
     })
 }
 
@@ -362,6 +375,14 @@ fn blockers(targets: &Targets) -> Result<bool> {
             .map_err(|error| error.to_string())?;
     }
     Ok(all_finished)
+}
+
+fn load(target: &Target, cuts: &[load::Cut]) -> Result<bool> {
+    let checked = check_use(&slinker()?, &target.target, &target.flags, None)?;
+    found_blockers(&checked)?;
+    let graph = load::LoadGraph::read(&checked.graph).ok_or("slinker wrote no load graph")?;
+    load::report(&graph, cuts);
+    Ok(true)
 }
 
 fn cold(target: &Target, runs: usize) -> Result<bool> {

@@ -238,6 +238,7 @@ these before writing a one-off script:
 | --- | --- |
 | `cargo dev probe --dep 'f <- function(x) x' --run 'f(1)'` | Compare original and generated behavior with the dependency absent, and with a broken decoy of it installed or loaded. |
 | `cargo dev blockers cli::rule` | Count what blocks a package that uses a function, and what changed since the last run. |
+| `cargo dev load cli::rule --cut 'cli::err>*'` | Show what a load hook reaches, and what a fix would clear if it removed those edges. |
 | `cargo dev cold cli::rule` | Run from an empty cache. Stops hangs and runaway memory. |
 | `cargo dev test NAME` | Run matching tests and print only failures. Add `--test FILE` to compile one test file. |
 | `cargo dev check` | Check formatting and lints. |
