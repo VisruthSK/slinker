@@ -25,7 +25,9 @@ use census::{
     FunctionCall, IfRegion, IndexedNodes, expressions, function_calls, if_regions, node_name,
     node_range, parameter_name, statement_expressions, static_arg_of,
 };
+mod caller_frames;
 mod context;
+mod contradictions;
 mod declarations;
 mod enclosures;
 mod guards;
@@ -42,7 +44,9 @@ pub use context::OakParseContext;
 pub(crate) use context::SharedNames;
 pub(crate) use context::{NamespaceImportResolution, NamespaceImports};
 
+use caller_frames::caller_frame_writes;
 use context::SlinkerImportsResolver;
+use contradictions::contradicted_declarations;
 use declarations::{Declarations, callable_name, collect_declarations, sole_positional_argument};
 use enclosures::{FunctionSources, modified_name};
 use guards::{apply_guard_regions, hook_guard_regions, if_guard_regions};
@@ -421,6 +425,12 @@ fn translate_index(
     let mut issues = translate_diagnostics(index);
     issues.extend(declarations.issues);
     issues.extend(removals.issues);
+    issues.extend(caller_frame_writes(&expressions, &calls, context));
+    issues.extend(contradicted_declarations(
+        index,
+        &expressions,
+        &declarations.declarations,
+    ));
     issues.extend(rebound_dispatch_state(index, &expressions, &function_calls));
     issues.extend(shadowed_control_forms(
         context,
