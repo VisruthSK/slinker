@@ -2,6 +2,7 @@
 mod common;
 
 mod analysis_determinism;
+mod base_classes;
 mod build_materializer;
 mod cli;
 mod cran_packages;
@@ -14,6 +15,7 @@ mod functions_by_name;
 mod harp_runtime;
 mod load_hooks;
 mod load_members;
+mod load_methods;
 mod native_soundness;
 mod private_options;
 mod publication;

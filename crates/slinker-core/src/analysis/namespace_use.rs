@@ -6,7 +6,9 @@ use super::resolution::{BindingTarget, ReferenceUse, Resolution};
 use super::state::AnalyzerState;
 use crate::Result;
 use crate::analysis::{EdgeKind, Need, RejectCode};
-use crate::package::{Atom, EnvironmentLabel, PackageId, PackageProvider, PackageRole};
+use crate::package::{
+    Atom, BindingName, EnvironmentLabel, PackageId, PackageProvider, PackageRole,
+};
 use crate::syntax::{
     CallId, CallSite, CallableName, FunctionSource, NamespaceUseKind, SourceKey, StaticArg,
     StaticEnvironment,
@@ -543,6 +545,27 @@ impl<P: PackageProvider> AnalyzerState<P> {
         })
     }
 
+    fn use_active_binding(
+        &self,
+        observation: &NamespaceUseObservation,
+        package: PackageId,
+        name: &str,
+    ) -> bool {
+        let binding = BindingName::from(name);
+        if !self.dependencies.lock().is_active(package, &binding) {
+            return false;
+        }
+        self.require_binding_at(
+            observation.node,
+            Need::Binding { package, binding },
+            EdgeKind::Lexical,
+            "namespace value uses this active binding".into(),
+            Some(observation.usage.span.in_source(observation.source)),
+            ReferenceUse::Unrecorded,
+        );
+        true
+    }
+
     pub(super) fn settle_namespace_uses(&self) -> Result<bool> {
         let observations = std::mem::take(&mut self.reflection.lock().namespace_uses);
         let mut added = false;
@@ -629,6 +652,21 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     .prove_mutation(call.span.in_source(observation.source));
             }
             let target = self.namespace_target(observation)?;
+            if let (NamespaceTarget::Package(package), NamespaceAction::Write(Some(name))) =
+                (&target, &action)
+            {
+                let assigns = match &usage.operation {
+                    NamespaceUseKind::Argument { call, .. } => self
+                        .calls
+                        .lock()
+                        .get(&(observation.source, call.clone()))
+                        .is_some_and(|call| call.name().is_some_and(|name| name == "assign")),
+                    _ => true,
+                };
+                if assigns && self.use_active_binding(observation, *package, name) {
+                    added = true;
+                }
+            }
             let mut problem: Option<String> = None;
             match (target, action) {
                 (NamespaceTarget::Base, NamespaceAction::Write(_)) => {
@@ -714,6 +752,8 @@ impl<P: PackageProvider> AnalyzerState<P> {
                                 Some(usage.span.in_source(observation.source)),
                                 ReferenceUse::Unrecorded,
                             );
+                            added = true;
+                        } else if self.use_active_binding(observation, package, &name) {
                             added = true;
                         }
                     }

@@ -2,10 +2,15 @@ use super::census::{argument_name, node_name, statement_expressions};
 use super::context::OakParseContext;
 use super::proofs::is_base_call;
 use super::{node_range, outer_function};
+use crate::base_classes::{ConsumedValue, OPTION_CONSUMERS};
 use crate::package::Atom;
-use crate::syntax::facts::{Calls, OptionSetting, StaticArg};
-use air_r_syntax::{AnyRExpression, RArgument, RCall, RIfStatement, RRoot};
-use biome_rowan::AstSeparatedList;
+use crate::syntax::facts::{Calls, OptionRead, OptionSetting, OptionUses, StaticArg};
+use air_r_syntax::{
+    AnyRExpression, RArgument, RBinaryExpression, RCall, RIfStatement, RParameter, RRoot,
+};
+use biome_rowan::{AstNode, AstSeparatedList};
+use oak_semantic::semantic_index::SemanticIndex;
+use std::collections::BTreeSet;
 
 pub(super) fn collect_option_settings(
     root: &RRoot,
@@ -130,4 +135,154 @@ fn evaluates_without_effect(argument: &RArgument) -> bool {
             .is_some_and(|package| node_name(&package).is_some()),
         _ => false,
     }
+}
+
+pub(super) fn collect_option_reads(
+    expressions: &[AnyRExpression],
+    context: &OakParseContext,
+    index: &SemanticIndex,
+    calls: &Calls,
+) -> Vec<OptionRead> {
+    let mut reads = expressions
+        .iter()
+        .filter_map(|expression| {
+            let AnyRExpression::RCall(_) = expression else {
+                return None;
+            };
+            let span = node_range(expression);
+            let read = calls.spanning(span)?;
+            if read.callee != "getOption" || !is_base_call(context, read) {
+                return None;
+            }
+            let mut flow = OptionFlow {
+                expressions,
+                context,
+                index,
+                calls,
+                generics: BTreeSet::new(),
+                variables: BTreeSet::new(),
+            };
+            let uses = match flow.follow(expression) {
+                Some(()) => OptionUses::Known {
+                    generics: flow.generics,
+                    held_in_variable: !flow.variables.is_empty(),
+                },
+                None => OptionUses::Unknown,
+            };
+            Some(OptionRead { span, uses })
+        })
+        .collect::<Vec<_>>();
+    reads.sort_by_key(|read| (read.span.start, read.span.end));
+    reads.dedup_by_key(|read| read.span);
+    reads
+}
+
+struct OptionFlow<'a> {
+    expressions: &'a [AnyRExpression],
+    context: &'a OakParseContext,
+    index: &'a SemanticIndex,
+    calls: &'a Calls,
+    generics: BTreeSet<Atom>,
+    variables: BTreeSet<String>,
+}
+
+impl OptionFlow<'_> {
+    fn follow(&mut self, value: &AnyRExpression) -> Option<()> {
+        for ancestor in value.syntax().ancestors().skip(1) {
+            if let Some(parameter) = RParameter::cast_ref(&ancestor) {
+                return self.follow_variable(&node_name(&parameter.name().ok()?)?);
+            }
+            if let Some(consumer) = AnyRExpression::cast(ancestor) {
+                return self.follow_into(value, &consumer);
+            }
+        }
+        None
+    }
+
+    fn follow_into(&mut self, value: &AnyRExpression, consumer: &AnyRExpression) -> Option<()> {
+        match consumer {
+            AnyRExpression::RParenthesizedExpression(_) => self.follow(consumer),
+            AnyRExpression::RBracedStatements(block) => {
+                let last = statement_expressions(&block.statements()).last()?;
+                if last.syntax() == value.syntax() {
+                    self.follow(consumer)
+                } else {
+                    Some(())
+                }
+            }
+            AnyRExpression::RIfStatement(branch) => {
+                if branch.condition().ok()?.syntax() == value.syntax() {
+                    Some(())
+                } else {
+                    self.follow(consumer)
+                }
+            }
+            AnyRExpression::RBinaryExpression(assignment) if is_local_assignment(assignment) => {
+                if assignment.right().ok()?.syntax() != value.syntax() {
+                    return None;
+                }
+                let AnyRExpression::RIdentifier(target) = assignment.left().ok()? else {
+                    return None;
+                };
+                self.follow_variable(&node_name(&target)?)?;
+                self.follow(consumer)
+            }
+            AnyRExpression::RBinaryExpression(_) | AnyRExpression::RUnaryExpression(_) => {
+                self.consume(consumer)
+            }
+            AnyRExpression::RCall(call) => {
+                if call.function().ok()?.syntax() == value.syntax() {
+                    return None;
+                }
+                self.consume(consumer)
+            }
+            _ => None,
+        }
+    }
+
+    fn consume(&mut self, call: &AnyRExpression) -> Option<()> {
+        let site = self.calls.spanning(node_range(call))?;
+        if !is_base_call(self.context, site) {
+            return None;
+        }
+        let consumer = OPTION_CONSUMERS
+            .iter()
+            .find(|consumer| site.callee == consumer.name)?;
+        self.generics
+            .extend(consumer.generics.iter().map(|generic| Atom::from(*generic)));
+        match consumer.result {
+            ConsumedValue::Dropped => Some(()),
+            ConsumedValue::Kept => self.follow(call),
+        }
+    }
+
+    fn follow_variable(&mut self, name: &str) -> Option<()> {
+        if !self.variables.insert(name.to_owned()) {
+            return Some(());
+        }
+        let reads = self
+            .index
+            .uses_of(name)
+            .into_iter()
+            .map(|(_, _, read)| usize::from(read.range().start()))
+            .collect::<Vec<_>>();
+        for start in reads {
+            let read = self
+                .expressions
+                .iter()
+                .find(|expression| {
+                    matches!(expression, AnyRExpression::RIdentifier(_))
+                        && node_range(*expression).start == start
+                })?
+                .clone();
+            self.follow(&read)?;
+        }
+        Some(())
+    }
+}
+
+fn is_local_assignment(expression: &RBinaryExpression) -> bool {
+    expression
+        .operator()
+        .is_ok_and(|operator| matches!(operator.text_trimmed(), "<-" | "="))
 }

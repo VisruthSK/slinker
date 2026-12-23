@@ -3,10 +3,10 @@ use crate::metadata::required_runtime_relations;
 use crate::package::inspection::{Batcher, Lanes, Slot};
 use crate::package::locator::fingerprint_strings;
 use crate::package::{
-    BindingName, ComponentName, Digest, DispatchObservation, EnvironmentLabel, FrozenPackages,
-    InstalledPackage, LifecycleMetadata, NativeFacts, NativeRoutineSummary, NativeSafety,
-    ObjectImage, PackageData, PackageIdentity, PackageImage, PackageIndex, PackageName,
-    PrivateEnvironmentImage, ResourcePath,
+    ComponentName, Digest, DispatchObservation, EnvironmentLabel, FrozenPackages, InstalledPackage,
+    LifecycleMetadata, NativeFacts, NativeRoutineSummary, NativeSafety, ObjectImage, PackageData,
+    PackageIdentity, PackageImage, PackageIndex, PackageName, PrivateEnvironmentImage,
+    ResourcePath,
 };
 use crate::syntax::{
     OakParseContext, OakParser, ParsedRFile, SourceId, facts::ParsedFacts, oak::Lookups,
@@ -118,16 +118,9 @@ struct NativeComponentSummary {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(tag = "safety", rename_all = "snake_case")]
 enum NativeSummarySafety {
-    Safe {
-        #[serde(default)]
-        callbacks: Vec<BindingName>,
-    },
-    Summarized {
-        routines: Vec<NativeRoutineSummary>,
-    },
-    Unsupported {
-        effects: Vec<String>,
-    },
+    Safe(NativeFacts),
+    Summarized { routines: Vec<NativeRoutineSummary> },
+    Unsupported { effects: Vec<String> },
 }
 
 impl NativeSummaryManifest {
@@ -217,9 +210,7 @@ impl NativeSummaryManifest {
                 continue;
             };
             component.safety = match &summary.safety {
-                NativeSummarySafety::Safe { callbacks } => NativeSafety::Safe(NativeFacts {
-                    callbacks: callbacks.clone(),
-                }),
+                NativeSummarySafety::Safe(facts) => NativeSafety::Safe(facts.clone()),
                 NativeSummarySafety::Summarized { routines } => {
                     NativeSafety::Summarized(routines.clone())
                 }
