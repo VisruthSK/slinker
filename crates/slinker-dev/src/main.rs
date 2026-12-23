@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 const CHECKS_COMPLETED: &str = "com.github.pull_request.check_suite.status.changed.v1";
+const LISTEN_TIMED_OUT: i32 = 8;
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -492,11 +493,14 @@ fn ci(wait: bool) -> Result<bool> {
     if wait {
         let url = text(in_workspace("gh").args(["pr", "view", "--json", "url", "--jq", ".url"]))?;
         while checks.iter().any(|check| check["bucket"] == "pending") {
-            in_workspace("gh")
+            let heard = in_workspace("gh")
                 .args(["event", "listen", "--resource", url.trim()])
                 .args(["--event", CHECKS_COMPLETED, "--timeout", "5m"])
                 .output()
                 .map_err(|error| error.to_string())?;
+            if !matches!(heard.status.code(), Some(0 | LISTEN_TIMED_OUT)) {
+                return Err(String::from_utf8_lossy(&heard.stderr).into_owned());
+            }
             checks = pull_request_checks()?;
         }
     }
