@@ -179,6 +179,13 @@ impl S3Model {
             .into_iter()
             .flatten()
             .flatten()
+            .flat_map(|class| {
+                let implicit = implicit_classes(&class);
+                implicit
+                    .iter()
+                    .map(|class| (*class).to_owned())
+                    .chain([class])
+            })
             .chain(std::iter::once("default".to_owned()))
             .map(ClassName::from)
             .collect::<BTreeSet<_>>();
@@ -685,6 +692,26 @@ pub(super) fn callable_target(resolved: &Resolution) -> Option<CallableId> {
         Resolution::Static(
             BindingTarget::Namespace { package, binding }
             | BindingTarget::Imported { package, binding },
+fn implicit_classes(class: &str) -> &'static [&'static str] {
+    match class {
+        "integer" | "double" | "numeric" => &["integer", "double", "numeric"],
+        "matrix" | "array" => &[
+            "array",
+            "character",
+            "complex",
+            "double",
+            "expression",
+            "integer",
+            "list",
+            "logical",
+            "matrix",
+            "numeric",
+            "raw",
+        ],
+        _ => &[],
+    }
+}
+
         ) => Some(CallableId {
             package: *package,
             binding: binding.clone(),
