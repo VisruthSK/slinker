@@ -77,7 +77,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 )?
                 .returned_classes
                 .clone(),
-                NativeSafety::Unanalyzed | NativeSafety::Unsupported(_) => None,
+                NativeSafety::Unproven(_) | NativeSafety::Unsupported(_) => None,
             });
         Ok(returned.map_or(NativeCallClasses::Unknown, NativeCallClasses::Known))
     }

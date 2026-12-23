@@ -54,6 +54,18 @@ fn calling_one_member_runs_only_that_member_and_keeps_the_others() {
 }
 
 #[test]
+fn a_called_member_is_settled_beside_a_package_that_has_no_r_code() {
+    let fixture = fixture(
+        "",
+        "list(quiet = function() state$ran <- 'quiet', rows = function() nrow(datasets::iris))",
+        "",
+        "tools$quiet()",
+    );
+    assert_success(&fixture.build(), "build beside datasets");
+    fixture.assert_behavior("stopifnot(identical(linkroot::use('rows'), c('quiet', '150')))");
+}
+
+#[test]
 fn the_called_member_runs() {
     assert_blocks("", TOOLS, "", "tools$loud()");
 }

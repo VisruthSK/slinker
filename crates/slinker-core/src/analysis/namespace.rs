@@ -11,6 +11,7 @@ pub(super) struct NamespaceBuilder {
 
 #[derive(Clone, Debug)]
 pub(super) struct OptionalRegistration {
+    pub(super) preceding: usize,
     pub(super) package: PackageName,
     pub(super) generic: GenericName,
     pub(super) class: ClassName,

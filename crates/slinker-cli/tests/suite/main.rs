@@ -14,6 +14,7 @@ mod function_bodies;
 mod function_environments;
 mod functions_by_name;
 mod harp_runtime;
+mod import_loading;
 mod load_hooks;
 mod load_members;
 mod load_methods;
