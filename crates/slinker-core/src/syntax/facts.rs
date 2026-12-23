@@ -210,6 +210,7 @@ pub enum StaticEnvironment {
 pub enum FunctionSource {
     Named(CallableName),
     Returned(CallId),
+    TopLevel,
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
@@ -427,6 +428,7 @@ pub enum NamespaceUseKind {
     Argument {
         call: CallId,
         index: usize,
+        peer: Option<CallId>,
     },
     Escape,
 }

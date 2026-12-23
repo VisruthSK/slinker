@@ -72,6 +72,19 @@ fn the_environment_of_an_unknown_function_must_not_escape() {
 }
 
 #[test]
+fn a_linked_namespace_is_only_compared_with_a_known_one() {
+    let fixture = fixture(&format!(
+        "{HELPERS}run <- function() {{ ns <- topenv(); fetched <- getExportedValue('linkdep', 'run'); c(identical(environment(fetched), ns), identical(environment(run), asNamespace('linkdep')), identical(environment(list(sum = stats::sd)$sum), asNamespace('stats'))) }}\n"
+    ));
+    assert_success(&fixture.build(), "build");
+    fixture.assert_behavior("stopifnot(identical(linkroot::use(), c(TRUE, TRUE, TRUE)))");
+    assert_blocks(
+        &format!("{HELPERS}run <- function(f) identical(environment(f), asNamespace('linkdep'))\n"),
+        "namespace value escapes without an established consumer",
+    );
+}
+
+#[test]
 fn a_replaced_function_is_not_the_one_first_assigned() {
     assert_blocks(
         &format!(

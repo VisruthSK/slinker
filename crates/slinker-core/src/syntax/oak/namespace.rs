@@ -406,9 +406,14 @@ pub(super) fn collect_namespace_uses(
                         .map(|(position, _)| (call, position))
                 })
             {
+                let peer = 1usize
+                    .checked_sub(argument)
+                    .and_then(|other| call.arguments.get(other)?.span)
+                    .and_then(|span| sources.producing_call(span, calls));
                 operation = NamespaceUseKind::Argument {
                     call: call.id(),
                     index: argument,
+                    peer,
                 };
             }
             uses.push(NamespaceUse {

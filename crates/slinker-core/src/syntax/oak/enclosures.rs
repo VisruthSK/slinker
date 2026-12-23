@@ -4,7 +4,8 @@ use super::declarations::{Declarations, callable_name, sole_positional_argument}
 use super::{callee_kind, outer_function, syntax_callee, text_offset};
 use crate::package::Atom;
 use crate::syntax::facts::{
-    CallableName, CalleeKind, Calls, FunctionSource, ReturnedFrame, StaticArg, StaticEnvironment,
+    CallId, CallSite, CallableName, CalleeKind, Calls, FunctionSource, ReturnedFrame, StaticArg,
+    StaticEnvironment,
 };
 use crate::syntax::source::TextRange;
 use air_r_syntax::{
@@ -130,6 +131,9 @@ impl<'a> FunctionSources<'a> {
             AnyRExpression::RCall(_) => calls
                 .spanning(node_range(origin))
                 .map(|call| FunctionSource::Returned(call.id())),
+            AnyRExpression::RFunctionDefinition(function) => {
+                is_assigned_at_top_level(function).then_some(FunctionSource::TopLevel)
+            }
             _ => None,
         });
         let free = origins.free_names.iter().map(|name| {
@@ -140,6 +144,21 @@ impl<'a> FunctionSources<'a> {
         });
         let sources = written.chain(free).collect::<Option<Vec<_>>>()?;
         (!sources.is_empty()).then(|| sources.into())
+    }
+
+    pub(super) fn producing_call(&self, span: TextRange, calls: &Calls) -> Option<CallId> {
+        let expression = self
+            .expressions
+            .iter()
+            .find(|expression| node_range(*expression) == span)?;
+        let origins = self.values.of(expression);
+        let [producer] = origins.expressions.as_slice() else {
+            return None;
+        };
+        if !origins.is_complete || !origins.free_names.is_empty() {
+            return None;
+        }
+        calls.spanning(node_range(producer)).map(CallSite::id)
     }
 
     pub(super) fn returned_frame(
@@ -247,6 +266,15 @@ fn call_name(call: &RCall) -> Option<String> {
 
 fn enclosing_function(node: &RSyntaxNode) -> Option<RFunctionDefinition> {
     node.ancestors().skip(1).find_map(RFunctionDefinition::cast)
+}
+
+fn is_assigned_at_top_level(function: &RFunctionDefinition) -> bool {
+    function
+        .syntax()
+        .parent()
+        .and_then(RBinaryExpression::cast)
+        .and_then(|assignment| assignment.syntax().parent()?.parent()?.parent())
+        .is_some_and(|root| RRoot::can_cast(root.kind()))
 }
 
 fn function_scope(index: &SemanticIndex, function: &RFunctionDefinition) -> Option<ScopeId> {
