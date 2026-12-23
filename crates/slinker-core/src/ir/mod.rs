@@ -952,10 +952,10 @@ impl ProgramBuilder {
         for (local, slot) in &owner.imports {
             match slot {
                 ImportSlotIr::Bound(target) => {
-                    let stage = if self.is_linked_binding(*target) {
-                        &mut load.after_activation
-                    } else {
+                    let stage = if self.is_imported_by_namespace(*target) {
                         &mut load.before_bootstrap
+                    } else {
+                        &mut load.after_activation
                     };
                     stage.imports.push(ImportBindingIr {
                         local: local.clone(),
@@ -1035,10 +1035,18 @@ impl ProgramBuilder {
             Some(LinkBindingState::Payload { .. }) => false,
             _ => match owner.imports.get(name) {
                 None => true,
-                Some(ImportSlotIr::Bound(target)) => !self.is_linked_binding(*target),
+                Some(ImportSlotIr::Bound(target)) => self.is_imported_by_namespace(*target),
                 Some(ImportSlotIr::Removed(_)) => false,
             },
         }
+    }
+
+    fn is_imported_by_namespace(&self, binding: BindingId) -> bool {
+        let package = self.namespaces[self.binding_namespace(binding).index()].package;
+        matches!(
+            &self.packages[&package],
+            PackageIr::External { contract, .. } if contract.platform
+        )
     }
 
     fn is_linked_binding(&self, binding: BindingId) -> bool {
