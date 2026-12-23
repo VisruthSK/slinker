@@ -28,13 +28,22 @@ member is the only one counted at load, and fixed option names are followed thro
 parameters. Using an active binding counts only its own function. `docs/semantics.md`
 describes the S3 rule.
 
-With no summary for its C code, cli still has 54 effects over 523 nodes, because every method
-counts. The next step is that summary. Each summarized routine has to declare
-`returned_classes`.
+cli still has 54 effects over 523 nodes, because every method counts. A trial summary of its
+C code changes nothing by itself. Neither does adding
+`--private-option cli::callr.condition_handler_cli_message`, which leaves 53.
 
-`cargo dev load cli::ansi_strip` lists what makes every method count. Most of the entries are
-in functions that the methods themselves reach, so they should go once the ones the hook
-reaches directly are gone.
+The callr handler reaches most of the package, and that code reads options under computed
+names, so the handler has to stay. Leaving out the handler and the methods by hand gives 2
+effects over 66 nodes. In those 66 nodes, these still make every method count, even with the
+trial summary:
+
+- `options()` and `environment()` in `.onLoad`;
+- `sink.number()`, `cat()`, `.packages()`, `search()`, `commandArgs()`, `package_version()`,
+  `getNamespaceVersion()` and `asNamespace()`, which are not on the checked list or not in a
+  form it accepts;
+- `ps_ppid()` from the ps package, and the option value `is_dynamic_tty()` keeps in `x`.
+
+Each needs a rule before a C code summary can lower the count.
 
 **Decided on 2026-12-22:**
 
