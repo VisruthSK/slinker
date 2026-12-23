@@ -278,8 +278,17 @@ impl<P: PackageProvider> AnalyzerState<P> {
 
     pub(super) fn settle_loaded_queries(&self) -> Result<()> {
         for observation in self.reflection.lock().take_raw_registry_observations() {
-            self.diagnostic(observation.node, observation.package, Some(&observation.binding), RejectCode::UnsupportedRootTransformation,
-                "raw namespace registry observation cannot preserve private activation and registration", Some(observation.span));
+            self.diagnostic(
+                observation.node,
+                observation.package,
+                Some(&observation.binding),
+                RejectCode::UnsupportedRootTransformation,
+                format!(
+                    "raw {}() observation cannot preserve private activation and registration",
+                    observation.operation
+                ),
+                Some(observation.span),
+            );
         }
         let queries = std::mem::take(&mut self.reflection.lock().loaded_queries);
         for query in queries {
@@ -441,6 +450,16 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 self.namespace_argument(caller, call, &["x", "value", "ns", "pos", "envir"], "ns")
             }
             "citation" => self.installed_package_query(caller, call, &["package"], "package"),
+            "installed.packages" | "sessionInfo" | "getAnywhere" | "argsAnywhere" => {
+                self.reflection.lock().observe_registry(ProcessObservation {
+                    node: from,
+                    package: current,
+                    binding: caller.binding.into(),
+                    operation: call.callee.as_str().into(),
+                    span: call.span.in_source(caller.source),
+                });
+                Ok(())
+            }
             "vignette" | "help" => {
                 self.installed_package_query(caller, call, &["topic", "package"], "package")
             }
@@ -845,6 +864,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
         ) && Self::is_slinker_semantic_callee(&call.callee)
         {
             self.diagnostic(from, current, Some(binding), RejectCode::SemanticAmbiguity,
+                | ".packages"
                 format!("conditionally local callee `{}` can fall through to base; linker-specific effects are path-dependent", call.callee), Some(call.span.in_source(site.source)));
         }
         if !fact.base() {
@@ -1043,6 +1063,19 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 self.s3_dispatch(site, parsed, None, call)?;
             }
             ".Call" | ".External" | ".External2" | ".C" | ".Fortran" => {
+            ".packages" => {
+                let formals = &["all.available", "lib.loc"];
+                if call.arg_count() > 0
+                    && !matches!(
+                        matched_static_arg(call, formals, "all.available"),
+                        Some(StaticArg::Logical(false))
+                    )
+                {
+                    self.reflection.lock().observe_registry(ProcessObservation {
+                node: from, package: current, binding: binding.into(), operation: call.callee.as_str().into(), span: call.span.in_source(site.source),
+            });
+                }
+            }
                 self.native_call(site, parsed, call)?;
             }
             "getNativeSymbolInfo" if !self.is_root(current) => {
