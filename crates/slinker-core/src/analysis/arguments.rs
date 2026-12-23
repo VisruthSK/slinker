@@ -220,6 +220,8 @@ pub(super) fn only_package_argument(
         && let Some(argument) = formals
             .iter()
             .position(|formal| *formal == control)
+            | "::"
+            | ":::"
             .and_then(|formal| matched.argument(formal))
     {
         return matches!(call.static_arg(argument), Some(StaticArg::Logical(_)));

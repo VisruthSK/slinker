@@ -606,6 +606,85 @@ fn raw_namespace_registry_observations_block() {
 }
 
 #[test]
+fn namespace_operators_used_as_functions_block() {
+    for (name, code) in [
+        (
+            "valueroot",
+            "run <- function() { g <- `::`; g(obligationdep, entry)() }\n",
+        ),
+        (
+            "qualifiedroot",
+            "run <- function() base::`::`(obligationdep, entry)()\n",
+        ),
+        (
+            "internalroot",
+            "run <- function() { g <- `:::`; g(obligationdep, entry)() }\n",
+        ),
+        (
+            "namedroot",
+            "run <- function() do.call('::', list('obligationdep', 'entry'))()\n",
+        ),
+    ] {
+        blocked_observation(
+            name,
+            code,
+            &format!("stopifnot(identical({name}::run(), 42L))"),
+            "entry <- function() 42L\n",
+        );
+    }
+}
+
+#[test]
+fn shadowed_namespace_operators_block() {
+    for (name, code, oracle) in [
+        (
+            "localroot",
+            "run <- function() { `::` <- function(a, b) function() 'mine'; obligationdep::entry() }\n",
+            "localroot::run()",
+        ),
+        (
+            "formalroot",
+            "run <- function(`:::` = function(a, b) function() 'mine') obligationdep:::entry()\n",
+            "formalroot::run()",
+        ),
+        (
+            "ownroot",
+            "`::` <- function(a, b) function() 'mine'\nrun <- function() obligationdep::entry()\n",
+            "ownroot::run()",
+        ),
+    ] {
+        blocked_observation(
+            name,
+            code,
+            &format!("stopifnot(identical({oracle}, 'mine'))"),
+            "entry <- function() 42L\n",
+        );
+    }
+}
+
+#[test]
+fn installed_library_and_session_queries_block() {
+    for (name, query) in [
+        ("installedroot", "rownames(utils::installed.packages())"),
+        ("availableroot", ".packages(all.available = TRUE)"),
+        (
+            "anywhereroot",
+            "sub('namespace:', '', grep('obligationdep', utils::getAnywhere('entry')$where, value=TRUE))",
+        ),
+        ("sessionroot", "names(utils::sessionInfo()$loadedOnly)"),
+    ] {
+        blocked_observation(
+            name,
+            &format!(
+                "run <- function() {{ obligationdep::entry(); 'obligationdep' %in% {query} }}\n"
+            ),
+            &format!("stopifnot(isTRUE({name}::run()))"),
+            "entry <- function() 42L\n",
+        );
+    }
+}
+
+#[test]
 fn root_namespace_enumeration_and_support_reads_block() {
     for (name, code, oracle) in [
         (

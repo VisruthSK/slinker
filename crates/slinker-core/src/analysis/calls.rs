@@ -834,6 +834,8 @@ impl<P: PackageProvider> AnalyzerState<P> {
             node: from,
             package: current,
             image,
+                | "::"
+                | ":::"
             binding,
             lexical_environment,
         } = site;
@@ -976,6 +978,11 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 self.namespace_operation(
                     caller,
                     parsed,
+            "::" | ":::" => self.diagnostic(
+                from, current, Some(binding), RejectCode::DynamicLookup,
+                format!("{}() is called as a function, so the package it reads is not established", call.callee),
+                Some(call.span.in_source(site.source)),
+            ),
                     call,
                     NamespaceCall::Operation(NamespaceOperation::Get),
                 )?;
@@ -988,6 +995,11 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     NamespaceCall::Operation(NamespaceOperation::As),
                 )?;
             }
+            "::" | ":::" => self.diagnostic(
+                from, current, Some(binding), RejectCode::DynamicLookup,
+                format!("{}() is called as a function, so the package it reads is not established", call.callee),
+                Some(call.span.in_source(site.source)),
+            ),
             "getNamespaceImports" => {
                 self.namespace_argument(caller, call, &["ns"], "ns")?;
             }

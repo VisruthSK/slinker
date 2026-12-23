@@ -152,6 +152,37 @@ fn namespace_info_receiver(receiver: &AnyRExpression) -> NamespaceInfoReceiver {
     }
 }
 
+pub(super) fn shadowed_namespace_operators(
+    context: &OakParseContext,
+    index: &SemanticIndex,
+    declarations: &Declarations,
+) -> Vec<SemanticIssue> {
+    let is_shadowed = |operator: &str| {
+        !context.resolves_to_base(operator)
+            || index.scope_ids().any(|scope| {
+                index.definitions(scope).iter().any(|(_, definition)| {
+                    index.symbols(scope).symbol(definition.symbol()).name() == operator
+                })
+            })
+    };
+    index
+        .namespace_accesses()
+        .iter()
+        .filter_map(|access| {
+            let start = text_offset(access.offset());
+            let operator = match access.kind() {
+                NamespaceAccessKind::Internal => ":::",
+                NamespaceAccessKind::Export => "::",
+            };
+            (!declarations.is_inert(start) && is_shadowed(operator)).then(|| SemanticIssue {
+                kind: SemanticIssueKind::UnsupportedControl,
+                message: format!("shadowed `{operator}` has no established namespace lookup"),
+                span: Some(TextRange::new(start, start)),
+            })
+        })
+        .collect()
+}
+
 pub(super) fn namespace_access_facts(
     translation: Translation<'_>,
     live_calls: &mut Vec<CallSite>,
@@ -427,6 +458,27 @@ pub(super) fn collect_namespace_uses(
     uses
 }
 
+enum EnclosingCall {
+    OwnFrame,
+    CallerFrame,
+}
+
+fn enclosing_call(
+    argument: &CallArgument,
+    sources: &FunctionSources<'_>,
+    calls: &Calls,
+) -> Option<EnclosingCall> {
+    let producer = sources.producing_call(argument.span?, calls)?;
+    let call = calls.iter().find(|call| call.id() == producer)?;
+    match call.callee.as_str() {
+        "environment" if call.arguments.is_empty() && sources.in_outer_function(call) => {
+            Some(EnclosingCall::OwnFrame)
+        }
+        "parent.frame" => Some(EnclosingCall::CallerFrame),
+        _ => None,
+    }
+}
+
 fn static_environment(
     call: &CallSite,
     sources: &FunctionSources<'_>,
@@ -454,31 +506,6 @@ fn static_environment(
             }
         }
         "environment" => sources.environment(formal_argument(call, &["fun"], "fun")?.span?, calls),
-        "baseenv" | "baseNamespaceEnv" => Some(StaticEnvironment::Namespace("base".into())),
-        _ => None,
-    }
-}
-enum EnclosingCall {
-    OwnFrame,
-    CallerFrame,
-}
-
-fn enclosing_call(
-    argument: &CallArgument,
-    sources: &FunctionSources<'_>,
-    calls: &Calls,
-) -> Option<EnclosingCall> {
-    let producer = sources.producing_call(argument.span?, calls)?;
-    let call = calls.iter().find(|call| call.id() == producer)?;
-    match call.callee.as_str() {
-        "environment" if call.arguments.is_empty() && sources.in_outer_function(call) => {
-            Some(EnclosingCall::OwnFrame)
-        }
-        "parent.frame" => Some(EnclosingCall::CallerFrame),
-        _ => None,
-    }
-}
-
         "topenv" => Some(match call.arguments.first() {
             None => StaticEnvironment::TopLevel,
             Some(argument) => match enclosing_call(argument, sources, calls) {
@@ -492,3 +519,7 @@ fn enclosing_call(
             )),
             EnclosingCall::CallerFrame => Some(StaticEnvironment::Unproved),
         },
+        "baseenv" | "baseNamespaceEnv" => Some(StaticEnvironment::Namespace("base".into())),
+        _ => None,
+    }
+}
