@@ -23,6 +23,7 @@ mod target_env;
 pub mod worker;
 
 pub mod analysis;
+pub mod base_classes;
 pub mod build;
 pub mod cache;
 pub mod ir;

@@ -320,6 +320,7 @@ const PASSIVE: &[&str] = &[
     "Rf_bessel_i",
     "Rf_bessel_k",
     "Rf_charIsASCII",
+    "Rf_coerceVector",
     "Rf_cons",
     "Rf_copyMatrix",
     "Rf_dbinom",
