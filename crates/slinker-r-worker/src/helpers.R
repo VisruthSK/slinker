@@ -600,8 +600,11 @@ invisible(loadNamespace("tools", lib.loc = R.home("library")))
 )
 
 .slinker_s3_aliases <- list(
+  Ops = "chooseOpsMethod",
+  anyNA = c("is.na", "length", "[["),
   as.numeric = "as.double",
   crossprod = "crossprod",
+  matrixOps = "chooseOpsMethod",
   `names<-` = "as.character",
   seq.int = "seq",
   seq_along = "length",
@@ -625,7 +628,6 @@ invisible(loadNamespace("tools", lib.loc = R.home("library")))
     if (!length(identities) || any(identities %in% c("UseMethod", "NextMethod"))) {
       return(list(known = FALSE, generics = character()))
     }
-    aliased <- .slinker_s3_aliases[intersect(identities, names(.slinker_s3_aliases))]
     identities <- intersect(
       identities,
       c(tools:::.get_internal_S3_generics(), names(.slinker_s3_aliases))
@@ -634,7 +636,9 @@ invisible(loadNamespace("tools", lib.loc = R.home("library")))
       function(members) any(identities %in% members),
       .slinker_s3_groups
     ))
-    return(list(known = TRUE, generics = unique(c(identities, groups, unlist(aliased)))))
+    generics <- c(identities, groups)
+    aliased <- .slinker_s3_aliases[intersect(generics, names(.slinker_s3_aliases))]
+    return(list(known = TRUE, generics = unique(c(generics, unlist(aliased)))))
   }
   list(known = FALSE, generics = character())
 }
