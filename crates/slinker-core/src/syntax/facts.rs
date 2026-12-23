@@ -202,8 +202,19 @@ pub enum StaticArg {
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub enum StaticEnvironment {
     Unproved,
-    ClosureBinding(BindingName),
+    Enclosure(Box<[FunctionSource]>),
     Namespace(PackageName),
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
+pub enum FunctionSource {
+    Named(CallableName),
+    Returned(CallId),
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct ReturnedFrame {
+    pub writable: Vec<Atom>,
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
@@ -335,6 +346,7 @@ pub struct ParsedExpression {
     pub effects: Vec<SyntaxEffect>,
     pub namespace_info_reads: Vec<NamespaceInfoRead>,
     pub namespace_uses: Vec<NamespaceUse>,
+    pub returned_frame: Option<ReturnedFrame>,
     pub member_calls: Vec<MemberCall>,
 }
 
@@ -362,6 +374,7 @@ impl ParsedExpression {
             parameters: self.parameters.clone(),
             used_parameters: self.used_parameters.clone(),
             fixed_names: self.fixed_names.clone(),
+            returned_frame: self.returned_frame.clone(),
             ..*self
         }
     }
