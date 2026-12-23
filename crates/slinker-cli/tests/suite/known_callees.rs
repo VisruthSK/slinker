@@ -1,0 +1,81 @@
+use crate::common::{LinkedFixture, assert_success};
+
+const THINGS: &str = r#"
+format.thing <- function(x, ...) "thing"
+shape <- function(x) UseMethod("shape")
+shape.thing <- function(x) "shape"
+unrelated.helper <- function(x) "unrelated"
+"#;
+
+fn fixture(run: &str) -> LinkedFixture {
+    LinkedFixture::new(
+        ("export(run)\n", &format!("{THINGS}\n{run}\n")),
+        ("export(use)\n", "use <- function(...) linkdep::run(...)\n"),
+    )
+}
+
+#[test]
+fn calling_a_helper_written_in_the_same_function_keeps_no_unrelated_methods() {
+    for run in [
+        "run <- function(x) { helper <- function(y) y + 1L; helper(x) }",
+        "run <- function(x) { `%plus%` <- function(a, b) a + b; x %plus% 1L }",
+        "run <- function(x) { helper <- function(n) if (n > 0L) helper(n - 1L) + 1L else 1L; helper(x) }",
+        "run <- function(x) { if (x > 1L) helper <- function(y) y + 1L else helper <- function(y) 2L; other <- helper; other(x) }",
+    ] {
+        let fixture = fixture(run);
+        assert_success(&fixture.build(), run);
+        assert!(
+            !fixture.generated_code().contains("unrelated"),
+            "kept an unrelated method: {run}"
+        );
+        fixture.assert_behavior("stopifnot(identical(linkroot::use(1L), 2L))");
+    }
+}
+
+#[test]
+fn a_helper_that_dispatches_keeps_the_methods_it_reaches() {
+    for (run, expected) in [
+        (
+            "run <- function(x) { helper <- function(y) shape(y); helper(x) }",
+            "shape",
+        ),
+        (
+            "run <- function(x) { helper <- function(y) format(y); helper(x) }",
+            "thing",
+        ),
+        (
+            "run <- function(x) { shape <- function(y) UseMethod('shape'); shape(x) }",
+            "shape",
+        ),
+    ] {
+        let fixture = fixture(run);
+        assert_success(&fixture.build(), run);
+        fixture.assert_behavior(&format!(
+            "stopifnot(identical(linkroot::use(structure(1, class = 'thing')), '{expected}'))"
+        ));
+    }
+}
+
+#[test]
+fn a_helper_that_may_be_replaced_while_running_still_finds_every_method() {
+    for change in [
+        "name <- 'helper'; assign(name, base::format)",
+        "name <- 'helper'; list2env(stats::setNames(list(base::format), name), environment())",
+        "body(helper) <- as.call(list(base::format, quote(y)))",
+        "body(first) <- as.call(list(base::format, quote(y))); helper <- first",
+        "(function() helper <<- base::format)()",
+    ] {
+        let run = format!(
+            "run <- function(x) {{ first <- function(y) 'closure'; helper <- first; {change}; helper(x) }}"
+        );
+        let fixture = fixture(&run);
+        let result = fixture.build();
+        if result.status.success() {
+            fixture.assert_behavior(
+                "stopifnot(identical(linkroot::use(structure(1, class = 'thing')), 'thing'))",
+            );
+        } else {
+            assert!(!fixture.output().exists(), "{run}");
+        }
+    }
+}
