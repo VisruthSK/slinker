@@ -77,13 +77,17 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 Some(name) => match self.known_package(name) {
                     Some(package) => {
                         let index = self.packages.index(package)?;
-                        let binding = match &call.qualification {
-                            Some(crate::syntax::QualifiedCall::Exported(_)) => index
-                                .exports
-                                .get(call.callee.as_str())
-                                .cloned()
-                                .unwrap_or_else(|| call.callee.clone().into()),
-                            _ => call.callee.clone().into(),
+                        let (package, binding) = match &call.qualification {
+                            Some(crate::syntax::QualifiedCall::Exported(_)) => self
+                                .defining_binding(
+                                    package,
+                                    index
+                                        .exports
+                                        .get(call.callee.as_str())
+                                        .cloned()
+                                        .unwrap_or_else(|| call.callee.clone().into()),
+                                )?,
+                            _ => (package, call.callee.clone().into()),
                         };
                         if self.packages.is_external(package) {
                             Resolution::Static(BindingTarget::External { package, binding })
