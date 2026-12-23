@@ -866,6 +866,66 @@ fn onload_can_create_a_missing_exported_active_binding() {
 }
 
 #[test]
+fn every_thread_sees_the_active_bindings_a_load_hook_creates() {
+    let hook = (0..200)
+        .map(|index| format!("makeActiveBinding(\"pb{index}\", get_pb, environment(dummy))"))
+        .collect::<Vec<_>>()
+        .join("; ");
+    let hook = format!(".onLoad <- function(lib, pkg) {{ {hook} }}");
+    for steps in 0..60 {
+        let chain = (0..=steps)
+            .map(|step| {
+                let next = if step == steps {
+                    "foo::read".to_owned()
+                } else {
+                    format!("step{}", step + 1)
+                };
+                (
+                    format!("step{step}"),
+                    format!("step{step} <- function() {next}()"),
+                )
+            })
+            .collect::<Vec<_>>();
+        let steps = chain
+            .iter()
+            .map(|(name, code)| (name.as_str(), Some(code.as_str())))
+            .collect::<Vec<_>>();
+        let root = PackageFixture::new("root", &steps)
+            .exports(export("step0"))
+            .imports(vec![ImportSpec::From {
+                package: "foo".into(),
+                bindings: vec![ImportBinding {
+                    local: "read".into(),
+                    remote: "read".into(),
+                }],
+            }])
+            .description("Imports: foo\n")
+            .build();
+        let mut foo = package(
+            "foo",
+            &[
+                ("dummy", Some("dummy <- function() NULL")),
+                ("get_pb", Some("get_pb <- function() 1")),
+                ("read", Some("read <- function() pb199")),
+                (".onLoad", Some(&hook)),
+            ],
+        );
+        Arc::make_mut(&mut foo.index).lifecycle.on_load = true;
+        let plan = Linker::new(FakeProvider::new(vec![root, foo]), 4)
+            .analyze("root")
+            .unwrap();
+        assert!(
+            !plan
+                .blockers()
+                .iter()
+                .any(|diagnostic| diagnostic.code == RejectCode::UnresolvedBinding),
+            "{:?}",
+            plan.blockers()
+        );
+    }
+}
+
+#[test]
 fn dependency_onload_can_create_a_missing_exported_active_binding() {
     let root = PackageFixture::new("root", &[("f", Some("f <- function() foo::pb"))])
         .exports(export("f"))

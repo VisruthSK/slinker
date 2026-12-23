@@ -5,7 +5,7 @@ fn fixture(hook: &str) -> LinkedFixture {
         (
             "export(run)\n",
             &format!(
-                "state <- new.env()\nanchor <- function() NULL\nannounce <- function() {{ cat('announced\\n'); 'announced' }}\n.onLoad <- function(libname, pkgname) {{ {hook} }}\nrun <- function() c(state$option, state$variable, status)\n"
+                "state <- new.env()\nanchor <- function() NULL\nannounce <- function() {{ cat('announced\\n'); 'announced' }}\n.onLoad <- function(libname, pkgname) {{ {hook} }}\nrun <- function() c(state$option, state$variable, state$directory, status)\n"
             ),
         ),
         (
@@ -33,12 +33,13 @@ fn a_load_hook_may_read_settings_and_store_functions() {
         r#"
         state$option <- getOption('slinker.hook', 'no option')
         state$variable <- Sys.getenv('SLINKER_HOOK', 'no variable')
+        state$directory <- basename(getwd())
         makeActiveBinding('status', function() announce(), environment(anchor))
         "#,
     );
     assert_success(&fixture.build(), "build");
     fixture.assert_behavior(
-        "options(slinker.hook='chosen'); Sys.setenv(SLINKER_HOOK='set'); stopifnot(identical(linkroot::use(), c('chosen', 'set', 'announced')))",
+        "directory <- file.path(tempdir(), 'chosen-directory'); dir.create(directory); setwd(directory); options(slinker.hook='chosen'); Sys.setenv(SLINKER_HOOK='set'); stopifnot(identical(linkroot::use(), c('chosen', 'set', 'chosen-directory', 'announced')))",
     );
 }
 
@@ -67,4 +68,96 @@ fn a_function_run_both_now_and_later_still_blocks() {
         "#,
         "cat",
     );
+}
+
+#[test]
+fn reading_one_active_binding_runs_only_its_function() {
+    let fixture = fixture(
+        r#"
+        makeActiveBinding('status', function() announce(), environment(anchor))
+        makeActiveBinding('mode', function() 'quiet', environment(anchor))
+        state$option <- mode
+        "#,
+    );
+    assert_success(&fixture.build(), "build");
+    fixture.assert_behavior("stopifnot(identical(linkroot::use(), c('quiet', 'announced')))");
+}
+
+#[test]
+fn an_active_binding_used_through_its_namespace_runs() {
+    for usage in [
+        "asNamespace('linkdep')$status",
+        "ns <- asNamespace('linkdep'); state$option <- ns[['status']]",
+        "get('status', envir = asNamespace('linkdep'))",
+        "get0('status', asNamespace('linkdep'))",
+        "environment(anchor)$status",
+        "topenv()$status",
+        "parent.env(environment())$status",
+        "assign('status', 1, envir = asNamespace('linkdep'))",
+        "ns <- asNamespace('linkdep'); ns$status <- 1",
+        "e <- environment(anchor); e[['status']] <- 1",
+    ] {
+        assert_blocks(
+            &format!(
+                "makeActiveBinding('status', function(value) announce(), environment(anchor)); {usage}"
+            ),
+            "cat",
+        );
+    }
+}
+
+#[test]
+fn an_assignment_that_reaches_the_namespace_runs_the_active_binding() {
+    for assignment in [
+        "assign('status', 1, inherits = TRUE)",
+        "base::assign('status', 1, inherits = TRUE)",
+        "assign('status', 1, inh = TRUE)",
+        "(function() assign('status', 1, envir = parent.frame(), inherits = TRUE))()",
+        "store <- assign; store('status', 1, inherits = TRUE)",
+    ] {
+        assert_blocks(
+            &format!(
+                "makeActiveBinding('status', function(value) announce(), environment(anchor)); {assignment}"
+            ),
+            "cat",
+        );
+    }
+    let fixture = fixture(
+        "makeActiveBinding('status', function(value) announce(), environment(anchor)); assign('status', 1); assign('status', 1, inherits = FALSE)",
+    );
+    assert_success(&fixture.build(), "a local assignment");
+}
+
+#[test]
+fn an_active_binding_read_by_another_one_runs() {
+    assert_blocks(
+        r#"
+        makeActiveBinding('status', function() announce(), environment(anchor))
+        makeActiveBinding('mode', function() status, environment(anchor))
+        state$option <- mode
+        "#,
+        "cat",
+    );
+}
+
+#[test]
+fn storing_a_binding_from_inside_a_read_one_does_not_run_it() {
+    let fixture = fixture(
+        r#"
+        makeActiveBinding('mode', function() {
+          addTaskCallback(function(...) { announce(); TRUE }, 'slinker-mode')
+          removeTaskCallback('slinker-mode')
+          'quiet'
+        }, environment(anchor))
+        state$option <- mode
+        makeActiveBinding('status', function() announce(), environment(anchor))
+        "#,
+    );
+    assert_success(&fixture.build(), "build");
+    fixture.assert_behavior("stopifnot(identical(linkroot::use(), c('quiet', 'announced')))");
+}
+
+#[test]
+fn a_load_hook_may_not_change_the_working_directory() {
+    assert_blocks("setwd(tempdir())", "setwd");
 }
