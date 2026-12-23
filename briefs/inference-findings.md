@@ -29,13 +29,17 @@ and testthat have the most, at 1,336 to 1,969 each. These packages are the close
 | curl, tzdb, yaml | A `SLINKER_NATIVE_SUMMARIES` entry for its own C code. |
 | digest | The same, and two uses of its namespace as a value. |
 | askpass | The same for sys, and `$` in one object, whose deparsed defaults differ. |
-| here, prettyunits | Three `eval()` calls each. |
-| generics, whisker | A check for an optional package, and one use of a namespace as a value. |
+| here | Three `eval()` calls, and a `warning()` and a print method slinker counts in its load hook. |
+| prettyunits | Three `eval()` calls. |
+| generics | A check for an optional package, and one use of a namespace as a value. A package that imports only `tidy()` has neither, and builds. |
+| whisker | A check for an optional package. It has none with `--external markdown`. |
 
 All of the `eval()` calls behind here are in rprojroot, which builds functions from templates:
 `eval(bquote(function(path) { ... .(x) ... }))`. With no `envir` argument, this makes an
 ordinary function in the calling frame, so slinker could analyze the function as written.
 The trap is `.(x)`: if `x` can hold a call or a symbol, it inserts code slinker never saw.
+rprojroot does not rule this out: `has_basename(quote(f()))` returns a function that runs
+`f()`, so the proof has to come from the callers.
 Accept it only when every inserted value is known not to be code, and block otherwise.
 prettyunits is different. It evaluates expressions stored in a list, with that list's data.
 

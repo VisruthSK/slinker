@@ -899,7 +899,6 @@ impl<P: PackageProvider> AnalyzerState<P> {
         if matches!(
             call.callee.as_str(),
             "options"
-                | "getwd"
                 | "setwd"
                 | "Sys.setenv"
                 | "Sys.unsetenv"

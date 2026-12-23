@@ -5,7 +5,7 @@ fn fixture(hook: &str) -> LinkedFixture {
         (
             "export(run)\n",
             &format!(
-                "state <- new.env()\nanchor <- function() NULL\nannounce <- function() {{ cat('announced\\n'); 'announced' }}\n.onLoad <- function(libname, pkgname) {{ {hook} }}\nrun <- function() c(state$option, state$variable, status)\n"
+                "state <- new.env()\nanchor <- function() NULL\nannounce <- function() {{ cat('announced\\n'); 'announced' }}\n.onLoad <- function(libname, pkgname) {{ {hook} }}\nrun <- function() c(state$option, state$variable, state$directory, status)\n"
             ),
         ),
         (
@@ -33,12 +33,13 @@ fn a_load_hook_may_read_settings_and_store_functions() {
         r#"
         state$option <- getOption('slinker.hook', 'no option')
         state$variable <- Sys.getenv('SLINKER_HOOK', 'no variable')
+        state$directory <- basename(getwd())
         makeActiveBinding('status', function() announce(), environment(anchor))
         "#,
     );
     assert_success(&fixture.build(), "build");
     fixture.assert_behavior(
-        "options(slinker.hook='chosen'); Sys.setenv(SLINKER_HOOK='set'); stopifnot(identical(linkroot::use(), c('chosen', 'set', 'announced')))",
+        "directory <- file.path(tempdir(), 'chosen-directory'); dir.create(directory); setwd(directory); options(slinker.hook='chosen'); Sys.setenv(SLINKER_HOOK='set'); stopifnot(identical(linkroot::use(), c('chosen', 'set', 'chosen-directory', 'announced')))",
     );
 }
 
@@ -67,4 +68,9 @@ fn a_function_run_both_now_and_later_still_blocks() {
         "#,
         "cat",
     );
+}
+
+#[test]
+fn a_load_hook_may_not_change_the_working_directory() {
+    assert_blocks("setwd(tempdir())", "setwd");
 }
