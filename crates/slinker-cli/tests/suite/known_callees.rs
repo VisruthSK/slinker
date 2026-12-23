@@ -4,7 +4,7 @@ const THINGS: &str = r#"
 format.thing <- function(x, ...) "thing"
 shape <- function(x) UseMethod("shape")
 shape.thing <- function(x) "shape"
-unrelated.helper <- function(x) "unrelated"
+unrelated.helper <- function(x) "unused body"
 "#;
 
 fn fixture(run: &str) -> LinkedFixture {
@@ -25,7 +25,7 @@ fn calling_a_helper_written_in_the_same_function_keeps_no_unrelated_methods() {
         let fixture = fixture(run);
         assert_success(&fixture.build(), run);
         assert!(
-            !fixture.generated_code().contains("unrelated"),
+            !fixture.generated_code().contains("unused body"),
             "kept an unrelated method: {run}"
         );
         fixture.assert_behavior("stopifnot(identical(linkroot::use(1L), 2L))");

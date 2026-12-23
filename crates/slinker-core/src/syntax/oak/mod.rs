@@ -667,6 +667,7 @@ fn lexical_calls(
         live_calls.push(CallSite {
             callee: Atom::from(live_use.name),
             callee_kind: live_use.callee_kind,
+            callee_functions: function_origins(&values.of_use(live_use.scope, live_use.use_id)),
             qualification: None,
             arguments,
             scope: lexical_scope(live_use.scope),
@@ -764,6 +765,7 @@ fn syntax_call_facts(
         live_calls.push(CallSite {
             callee: Atom::from(callee),
             callee_kind,
+            callee_functions: function_origins(&values.of_use(call.scope, use_id)),
             qualification: None,
             arguments,
             scope: lexical_scope(call.scope),
