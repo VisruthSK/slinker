@@ -294,6 +294,22 @@ fn replaced_object(target: &AnyRExpression) -> Option<AnyRExpression> {
     }
 }
 
+pub(super) fn modified_name(expression: &AnyRExpression) -> Option<String> {
+    let AnyRExpression::RBinaryExpression(assignment) = expression else {
+        return None;
+    };
+    let target = match assignment.operator().ok()?.text_trimmed() {
+        "<-" | "=" | "<<-" => assignment.left().ok()?,
+        "->" | "->>" => assignment.right().ok()?,
+        _ => return None,
+    };
+    let mut object = replaced_object(&target)?;
+    while let Some(inner) = replaced_object(&object) {
+        object = inner;
+    }
+    node_name(&object)
+}
+
 fn replaces_in_enclosing_scope(expression: &AnyRExpression) -> bool {
     let AnyRExpression::RBinaryExpression(assignment) = expression else {
         return false;

@@ -42,7 +42,7 @@ pub(crate) use context::{NamespaceImportResolution, NamespaceImports};
 
 use context::SlinkerImportsResolver;
 use declarations::{Declarations, callable_name, collect_declarations, sole_positional_argument};
-use enclosures::FunctionSources;
+use enclosures::{FunctionSources, modified_name};
 use guards::{apply_guard_regions, hook_guard_regions, if_guard_regions};
 use namespace::{
     collect_active_bindings, collect_member_calls, collect_namespace_info_reads,
@@ -146,10 +146,37 @@ const FRAME_REBINDING_CALLEES: &[&str] = &[
     "environment<-",
 ];
 
-fn fixed_names(index: &SemanticIndex, calls: &[CallSite], effects: &[SyntaxEffect]) -> FixedNames {
-    if calls
-        .iter()
-        .any(|call| FRAME_REBINDING_CALLEES.contains(&call.callee.as_str()))
+fn fixed_names(
+    index: &SemanticIndex,
+    expressions: &[AnyRExpression],
+    calls: &[CallSite],
+    references: &[NameRef],
+    package_refs: &[PackageRef],
+    effects: &[SyntaxEffect],
+) -> FixedNames {
+    let named_by_calls = calls.iter().flat_map(|call| {
+        let looked_up = matches!(
+            call.callee.as_str(),
+            "do.call" | "match.fun" | "get" | "get0"
+        );
+        std::iter::once(call.callee.as_str()).chain(
+            call.arguments
+                .iter()
+                .filter(move |_| looked_up)
+                .filter_map(|argument| match &argument.value {
+                    Some(StaticArg::String(name)) => Some(name.as_str()),
+                    _ => None,
+                }),
+        )
+    });
+    if named_by_calls
+        .chain(references.iter().map(|reference| reference.name.as_str()))
+        .chain(
+            package_refs
+                .iter()
+                .map(|reference| reference.symbol.as_str()),
+        )
+        .any(|name| FRAME_REBINDING_CALLEES.contains(&name))
     {
         return FixedNames::Unknown;
     }
@@ -160,6 +187,12 @@ fn fixed_names(index: &SemanticIndex, calls: &[CallSite], effects: &[SyntaxEffec
         .filter_map(|effect| effect.target.as_deref().map(Atom::from))
         .collect::<BTreeSet<_>>();
     for scope in index.scope_ids() {
+        .chain(
+            expressions
+                .iter()
+                .filter_map(modified_name)
+                .map(|name| Atom::from(name.as_str())),
+        )
         for (_, definition) in index.definitions(scope).iter() {
             let name = index.symbols(scope).symbol(definition.symbol()).name();
             if !seen.insert(name) {
@@ -378,7 +411,14 @@ fn translate_index(
     ));
 
     let used_parameters = used_parameters(index);
-    let fixed_names = fixed_names(index, &calls, &effects);
+    let fixed_names = fixed_names(
+        index,
+        &expressions,
+        &calls,
+        &references,
+        &package_refs,
+        &effects,
+    );
     let pinned_defaults = pinned_defaults(root, &fixed_names);
     Ok(ParsedRFile {
         source,

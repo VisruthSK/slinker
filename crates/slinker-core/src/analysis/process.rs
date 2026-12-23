@@ -1118,7 +1118,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     )?
                     .base()
             {
-                self.s3_dispatch(site, parsed, Some(&expression.parameters), call)?;
+                self.s3_dispatch(site, parsed, Some(expression), call)?;
                 continue;
             }
             self.semantic_call(site, parsed, expression, call)?;
