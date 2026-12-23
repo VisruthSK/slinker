@@ -27,28 +27,36 @@ run <- function(x) {
 
 #[test]
 fn a_method_that_replaces_its_dispatch_class_blocks() {
-    let fixture = LinkedFixture::new(
-        (
-            "export(run)\n",
-            r#"
+    for body in [
+        ".Class <- 'bar'; NextMethod()",
+        ".Class <- 'bar'; base::NextMethod()",
+        ".Class[1] <- 'bar'; NextMethod()",
+    ] {
+        let fixture = LinkedFixture::new(
+            (
+                "export(run)\n",
+                &format!(
+                    r#"
 gen <- function(x) UseMethod("gen")
-gen.foo <- function(x) { .Class <- "bar"; NextMethod() }
+gen.foo <- function(x) {{ {body} }}
 gen.bar <- function(x) "bar"
 gen.default <- function(x) "default"
-run <- function(x) {
+run <- function(x) {{
   declare(slinker(x = s3("foo")))
   gen(x)
-}
-"#,
-        ),
-        ("export(use)\n", "use <- function(...) linkdep::run(...)\n"),
-    );
-    let result = fixture.build();
-    assert!(!result.status.success());
-    assert!(!fixture.output().exists());
-    let stderr = String::from_utf8_lossy(&result.stderr);
-    assert!(
-        stderr.contains("changes which method NextMethod()"),
-        "{stderr}"
-    );
+}}
+"#
+                ),
+            ),
+            ("export(use)\n", "use <- function(...) linkdep::run(...)\n"),
+        );
+        let result = fixture.build();
+        assert!(!result.status.success(), "{body} was accepted");
+        assert!(!fixture.output().exists());
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert!(
+            stderr.contains("changes which method NextMethod()"),
+            "{stderr}"
+        );
+    }
 }

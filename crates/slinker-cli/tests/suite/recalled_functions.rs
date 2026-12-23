@@ -27,7 +27,12 @@ run <- function() each(function(x) x, TRUE)
 
 #[test]
 fn an_aliased_assign_can_replace_an_argument() {
-    for alias in ["assign", "base::assign", "get('assign')"] {
+    for alias in [
+        "assign",
+        "base::assign",
+        "get('assign')",
+        "getExportedValue('base', 'assign')",
+    ] {
         let fixture = LinkedFixture::new(
             (
                 "export(run)\n",

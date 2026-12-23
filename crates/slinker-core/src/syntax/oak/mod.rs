@@ -138,6 +138,7 @@ const FRAME_REBINDING_CALLEES: &[&str] = &[
     "with",
     "within",
     "rm",
+    "remove",
     "environment",
     "sys.frame",
     "sys.frames",
@@ -148,6 +149,20 @@ const FRAME_REBINDING_CALLEES: &[&str] = &[
     "environment<-",
 ];
 
+fn fetches_functions_by_name(callee: &str) -> bool {
+    matches!(
+        callee,
+        "do.call"
+            | "match.fun"
+            | "get"
+            | "get0"
+            | "mget"
+            | "dynGet"
+            | "getExportedValue"
+            | "getFromNamespace"
+    )
+}
+
 fn fixed_names(
     index: &SemanticIndex,
     expressions: &[AnyRExpression],
@@ -157,10 +172,7 @@ fn fixed_names(
     effects: &[SyntaxEffect],
 ) -> FixedNames {
     let named_by_calls = calls.iter().flat_map(|call| {
-        let looked_up = matches!(
-            call.callee.as_str(),
-            "do.call" | "match.fun" | "get" | "get0"
-        );
+        let looked_up = fetches_functions_by_name(&call.callee);
         std::iter::once(call.callee.as_str()).chain(
             call.arguments
                 .iter()
@@ -316,7 +328,7 @@ fn translate_index(
     let declarations = profile::scoped(Probe::ParseDeclarations, || {
         collect_declarations(&function_calls, context, index)
     });
-    let removals = Removals::collect(&function_calls, context, index);
+    let removals = Removals::collect(&function_calls, context, index, &expressions, &declarations);
     let live_uses = collect_live_uses(index, context, &declarations, &removals);
     let values = ValueOrigins::new(root, index);
 
@@ -406,7 +418,7 @@ fn translate_index(
     let mut issues = translate_diagnostics(index);
     issues.extend(declarations.issues);
     issues.extend(removals.issues);
-    issues.extend(rebound_dispatch_state(index, &function_calls));
+    issues.extend(rebound_dispatch_state(index, &expressions, &function_calls));
     issues.extend(shadowed_control_forms(
         context,
         &nodes,

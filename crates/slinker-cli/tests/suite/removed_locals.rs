@@ -38,6 +38,42 @@ run <- function() {
 }
 
 #[test]
+fn every_spelling_of_a_removal_uncovers_the_namespace_binding() {
+    let removals = [
+        "e <- environment(); rm('NAME', envir = e)",
+        "rm('NAME', envir = sys.frame(sys.nframe()))",
+        "rm('NAME', pos = environment())",
+        "rm('NAME', pos = -1)",
+        "g <- function() rm(NAME, inherits = TRUE); g()",
+        "r <- rm; r(NAME)",
+        "r <- base::remove; r(NAME)",
+        "do.call(rm, list('NAME'))",
+        "do.call('rm', list(list = 'NAME', envir = environment()))",
+    ];
+    let mut linked = String::new();
+    let mut calls = Vec::new();
+    for (index, removal) in removals.iter().enumerate() {
+        let name = format!("fn{index}");
+        let removal = removal.replace("NAME", &name);
+        linked.push_str(&format!(
+            "{name} <- function() 'namespace'\nrun{index} <- function() {{ {name} <- function() 'local'; {removal}; {name}() }}\n"
+        ));
+        calls.push(format!("run{index}()"));
+    }
+    linked.push_str(
+        "late <- function() 'namespace'\nmake <- function() { late <- function() 'local'; on.exit(rm(late)); function() late() }\n",
+    );
+    calls.push("make()()".to_owned());
+    linked.push_str(&format!("run <- function() c({})\n", calls.join(", ")));
+    let fixture = fixture(&linked);
+    assert_success(&fixture.build(), "build every removal");
+    fixture.assert_behavior(&format!(
+        "stopifnot(identical(linkroot::use(), rep('namespace', {})))",
+        calls.len()
+    ));
+}
+
+#[test]
 fn a_removed_local_uncovers_an_imported_binding() {
     let fixture = LinkedFixture::new(
         ("export(shared)\n", "shared <- function() 'imported'\n"),
