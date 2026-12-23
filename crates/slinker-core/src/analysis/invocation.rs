@@ -402,17 +402,45 @@ impl<P: PackageProvider> AnalyzerState<P> {
         let Some(functions) = &argument.functions else {
             return Ok(PassedValue::Unknown);
         };
+        let assigned_later = functions.iter().any(|function| {
+            matches!(function, FunctionOrigin::Named(callable) if callable.package.is_none()
+                && argument
+                    .binding
+                    .as_ref()
+                    .is_some_and(|binding| binding.name.as_str() == callable.name.as_str()))
+        });
+        if assigned_later {
+            return Ok(PassedValue::Unknown);
+        }
+        self.functions_at(site, functions)
+    }
+
+    pub(super) fn called_value(
+        &self,
+        site: ParsedSite<'_>,
+        expression: &ParsedExpression,
+        call: &CallSite,
+    ) -> Result<PassedValue> {
+        if !expression.fixed_names.contains(&call.callee) {
+            return Ok(PassedValue::Unknown);
+        }
+        if let Some(formal) = self.own_formal(site, expression, &call.callee) {
+            return Ok(PassedValue::Forwarded(formal));
+        }
+        match &call.callee_functions {
+            Some(functions) => self.functions_at(site, functions),
+            None => Ok(PassedValue::Unknown),
+        }
+    }
+
+    fn functions_at(
+        &self,
+        site: ParsedSite<'_>,
+        functions: &[FunctionOrigin],
+    ) -> Result<PassedValue> {
         let mut named = Vec::new();
-        for function in functions.iter() {
+        for function in functions {
             if let FunctionOrigin::Named(callable) = function {
-                let assigned_later = callable.package.is_none()
-                    && argument
-                        .binding
-                        .as_ref()
-                        .is_some_and(|binding| binding.name.as_str() == callable.name.as_str());
-                if assigned_later {
-                    return Ok(PassedValue::Unknown);
-                }
                 let resolution = self.declared_callable_resolution(
                     site.package,
                     site.image,
