@@ -84,6 +84,29 @@ fn reading_one_active_binding_runs_only_its_function() {
 }
 
 #[test]
+fn an_active_binding_used_through_its_namespace_runs() {
+    for usage in [
+        "asNamespace('linkdep')$status",
+        "ns <- asNamespace('linkdep'); state$option <- ns[['status']]",
+        "get('status', envir = asNamespace('linkdep'))",
+        "get0('status', asNamespace('linkdep'))",
+        "environment(anchor)$status",
+        "topenv()$status",
+        "parent.env(environment())$status",
+        "assign('status', 1, envir = asNamespace('linkdep'))",
+        "ns <- asNamespace('linkdep'); ns$status <- 1",
+        "e <- environment(anchor); e[['status']] <- 1",
+    ] {
+        assert_blocks(
+            &format!(
+                "makeActiveBinding('status', function(value) announce(), environment(anchor)); {usage}"
+            ),
+            "cat",
+        );
+    }
+}
+
+#[test]
 fn an_active_binding_read_by_another_one_runs() {
     assert_blocks(
         r#"

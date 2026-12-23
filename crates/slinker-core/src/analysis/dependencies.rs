@@ -40,6 +40,7 @@ pub(super) struct Dependencies {
     registered: Vec<(S3Method, NodeId)>,
     registrations: HashSet<(NodeId, NodeId)>,
     created: HashMap<NodeId, HashMap<ClassSource, Timing>>,
+    enclosure_reads: HashMap<(NodeId, PackageId), Timing>,
     member_calls: Vec<MemberExecution>,
     extracts_members_dynamically: bool,
 }
@@ -161,6 +162,37 @@ impl Dependencies {
             .merge(timing);
     }
 
+    pub(super) fn is_active(&self, package: PackageId, binding: &BindingName) -> bool {
+        self.active.contains_key(&(package, binding.clone()))
+    }
+
+    pub(super) fn read_enclosure(&mut self, node: NodeId, package: PackageId, span: &Span) {
+        let timing = self.timing(Some(span));
+        self.enclosure_reads
+            .entry((node, package))
+            .or_insert(Timing::Unread)
+            .merge(timing);
+    }
+
+    fn run_through_enclosures(
+        &self,
+        nodes: &HashSet<NodeId>,
+        running: &BTreeSet<StoredFunction>,
+    ) -> BTreeSet<StoredFunction> {
+        let packages = self
+            .enclosure_reads
+            .iter()
+            .filter(|((node, _), timing)| nodes.contains(node) && timing.runs(running))
+            .map(|((_, package), _)| *package)
+            .collect::<HashSet<_>>();
+        self.active
+            .iter()
+            .filter(|((package, _), _)| packages.contains(package))
+            .flat_map(|(_, functions)| functions)
+            .copied()
+            .collect()
+    }
+
     pub(super) fn successors(&self, node: NodeId) -> impl Iterator<Item = NodeId> + '_ {
         self.edges
             .get(&node)
@@ -208,6 +240,7 @@ impl Dependencies {
                     .filter_map(|node| self.active.get(&binding_of(*node)?))
                     .flatten(),
             );
+            running.extend(self.run_through_enclosures(&nodes, &running));
             if (running.len(), roots.len()) == known {
                 return LoadReach {
                     roots,
