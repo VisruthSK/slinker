@@ -1372,17 +1372,12 @@ fn linked_native_library_whose_init_fails_in_the_worker_blocks() {
     fs::create_dir_all(linked_source.join("src")).expect("src directory");
     fs::write(
         linked_source.join("src/ccuse.c"),
-        "#include <R.h>\n#include <Rinternals.h>\n#include <R_ext/Rdynload.h>\nstatic int (*value)(void) = NULL;\nSEXP ccuse_tick(void) { return Rf_ScalarInteger(value()); }\nstatic const R_CallMethodDef calls[] = {{\"ccuse_tick\", (DL_FUNC) &ccuse_tick, 0}, {NULL, NULL, 0}};\nvoid R_init_ccuse(DllInfo *dll) { R_registerRoutines(dll, NULL, calls, NULL, NULL); value = (int (*)(void)) R_GetCCallable(\"ccprov\", \"ccprov_value\"); }\n",
+        "#include <R.h>\n#include <Rinternals.h>\n#include <R_ext/Rdynload.h>\nstatic int (*value)(void) = NULL;\nSEXP ccuse_tick(void) { return Rf_ScalarInteger(value()); }\nstatic const R_CallMethodDef calls[] = {{\"ccuse_tick\", (DL_FUNC) &ccuse_tick, 0}, {NULL, NULL, 0}};\nvoid R_init_ccuse(DllInfo *dll) { R_registerRoutines(dll, NULL, calls, NULL, NULL); value = (int (*)(void)) R_GetCCallable(\"ccprov\", \"ccprov_missing\"); }\n",
     )
     .expect("consumer C source");
     let build_library = fixture.path().join("build-library");
     fs::create_dir(&build_library).expect("build library");
     install_packages(&r_home, &[&provider_source, &linked_source], &build_library);
-    run_r(
-        &r_home,
-        &build_library,
-        "stopifnot(identical(ccuse::tick(), 7L))",
-    );
 
     let root_source = fixture.path().join("ccroot");
     write_package(
@@ -1405,7 +1400,7 @@ fn linked_native_library_whose_init_fails_in_the_worker_blocks() {
     assert!(!result.status.success(), "{stderr}");
     assert!(
         stderr.contains("native component `ccuse` failed to load in the worker")
-            && stderr.contains("function 'ccprov_value' not provided by package 'ccprov'"),
+            && stderr.contains("function 'ccprov_missing' not provided by package 'ccprov'"),
         "{stderr}"
     );
     assert!(!output.exists());

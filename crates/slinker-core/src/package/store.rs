@@ -1,4 +1,5 @@
 use crate::cache::{ArtifactKey, ArtifactKind, Cache, CacheLocation};
+use crate::metadata::required_runtime_relations;
 use crate::package::inspection::{Batcher, Lanes, Slot};
 use crate::package::locator::fingerprint_strings;
 use crate::package::{
@@ -18,7 +19,7 @@ use crate::worker::service::WorkerService;
 use crate::{Error, Result, TargetEnvironment};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
@@ -376,6 +377,7 @@ type BindingBatcher = Batcher<String, Arc<PackageImage>>;
 pub struct PackageStore {
     locator: Arc<FrozenPackages>,
     indexes: Memo<PackageIdentity, Arc<PackageIndex>>,
+    package_digests: Memo<PackageIdentity, Digest>,
     bindings: Mutex<HashMap<PackageIdentity, Arc<BindingBatcher>>>,
     delivered:
         Mutex<HashMap<PackageIdentity, HashMap<EnvironmentLabel, Arc<PrivateEnvironmentImage>>>>,
@@ -413,18 +415,13 @@ impl PackageStore {
                 .chain(std::iter::once(format!(
                     "R={} OS={} ARCH={}",
                     target.target.r_version, target.target.os, target.target.arch
-                )))
-                .chain(
-                    target
-                        .libraries
-                        .iter()
-                        .map(|path| path.to_string_lossy().into_owned()),
-                ),
+                ))),
         );
         Ok(Self {
             lanes: workers.inspection(),
             locator: workers.packages(),
             indexes: Memo::default(),
+            package_digests: Memo::default(),
             bindings: Mutex::new(HashMap::new()),
             delivered: Mutex::new(HashMap::new()),
             published_environments: Mutex::new(HashSet::new()),
@@ -540,45 +537,79 @@ impl PackageStore {
         self.locator.target()
     }
 
-    fn package_digest(&self, identity: &PackageIdentity) -> Digest {
-        fingerprint_strings([
-            self.target_fingerprint.as_str(),
-            AIR_VERSION,
-            ANALYSIS_SCHEMA,
-            identity.name.as_str(),
-            identity.version.as_ref(),
-            identity.image_fingerprint.as_str(),
-        ])
+    fn package_digest(&self, package: &InstalledPackage) -> Result<Digest> {
+        self.package_digests.get_or_compute(&package.identity, || {
+            let identity = &package.identity;
+            let mut parts = vec![
+                self.target_fingerprint.as_str().to_owned(),
+                AIR_VERSION.to_owned(),
+                ANALYSIS_SCHEMA.to_owned(),
+                identity.name.to_string(),
+                identity.version.to_string(),
+                identity.image_fingerprint.as_str().to_owned(),
+            ];
+            for (name, image) in self.dependency_images(package)? {
+                parts.push(name.to_string());
+                parts.push(
+                    image.map_or_else(|| "absent".to_owned(), |image| image.as_str().to_owned()),
+                );
+            }
+            Ok(fingerprint_strings(parts))
+        })
     }
 
-    fn index_key(&self, identity: &PackageIdentity) -> ArtifactKey {
-        ArtifactKey {
-            kind: ArtifactKind::Index,
-            package: Some(identity.name.clone()),
-            digest: self.package_digest(identity),
+    fn dependency_images(
+        &self,
+        package: &InstalledPackage,
+    ) -> Result<BTreeMap<PackageName, Option<Digest>>> {
+        let mut images = BTreeMap::new();
+        let mut pending = vec![package.description.clone()];
+        while let Some(description) = pending.pop() {
+            for relation in required_runtime_relations(&description).map_err(Error::Analysis)? {
+                let name = PackageName::from(relation.package());
+                if images.contains_key(&name) {
+                    continue;
+                }
+                let installed = self.locator.locate(&name)?;
+                images.insert(
+                    name,
+                    installed
+                        .as_ref()
+                        .map(|installed| installed.identity.image_fingerprint.clone()),
+                );
+                pending.extend(installed.map(|installed| installed.description));
+            }
         }
+        Ok(images)
+    }
+
+    fn index_key(&self, package: &InstalledPackage) -> Result<ArtifactKey> {
+        Ok(ArtifactKey {
+            kind: ArtifactKind::Index,
+            package: Some(package.identity.name.clone()),
+            digest: self.package_digest(package)?,
+        })
     }
 
     fn member_key(
         &self,
         kind: ArtifactKind,
-        identity: &PackageIdentity,
+        package: &InstalledPackage,
         member: &str,
-    ) -> ArtifactKey {
-        ArtifactKey {
+    ) -> Result<ArtifactKey> {
+        Ok(ArtifactKey {
             kind,
-            package: Some(identity.name.clone()),
-            digest: fingerprint_strings([self.package_digest(identity).as_str(), member]),
-        }
+            package: Some(package.identity.name.clone()),
+            digest: fingerprint_strings([self.package_digest(package)?.as_str(), member]),
+        })
     }
 
-    fn binding_key(&self, identity: &PackageIdentity, binding: &str) -> ArtifactKey {
-        self.member_key(ArtifactKind::Binding, identity, binding)
+    fn binding_key(&self, package: &InstalledPackage, binding: &str) -> Result<ArtifactKey> {
+        self.member_key(ArtifactKind::Binding, package, binding)
     }
 
     fn load_cached_index(&self, package: &InstalledPackage) -> Option<Arc<PackageIndex>> {
-        let worker =
-            self.load_cached_package(&self.index_key(&package.identity), &package.identity)?;
+        let worker = self.load_cached_package(&self.index_key(package).ok()?, &package.identity)?;
         self.package_index(worker, package).ok()
     }
 
@@ -612,8 +643,12 @@ impl PackageStore {
         );
     }
 
-    fn environment_key(&self, identity: &PackageIdentity, label: &EnvironmentLabel) -> ArtifactKey {
-        self.member_key(ArtifactKind::Environment, identity, &label.to_string())
+    fn environment_key(
+        &self,
+        package: &InstalledPackage,
+        label: &EnvironmentLabel,
+    ) -> Result<ArtifactKey> {
+        self.member_key(ArtifactKind::Environment, package, &label.to_string())
     }
 
     fn publish_binding(
@@ -622,7 +657,7 @@ impl PackageStore {
         name: &str,
         binding: &WorkerBinding,
         environments: &HashMap<EnvironmentLabel, Arc<PrivateEnvironmentImage>>,
-    ) {
+    ) -> Result<()> {
         for (label, environment) in environments {
             let fresh = self
                 .published_environments
@@ -631,7 +666,7 @@ impl PackageStore {
                 .insert((package.identity.clone(), label.clone()));
             if fresh {
                 self.publish_cached_package(
-                    &self.environment_key(&package.identity, label),
+                    &self.environment_key(package, label)?,
                     &package.identity,
                     environment.as_ref(),
                 );
@@ -640,10 +675,11 @@ impl PackageStore {
         let mut fragment = binding.clone();
         fragment.private_environments.clear();
         self.publish_cached_package(
-            &self.binding_key(&package.identity, name),
+            &self.binding_key(package, name)?,
             &package.identity,
             fragment,
         );
+        Ok(())
     }
 
     fn load_cached_environments(
@@ -660,7 +696,7 @@ impl PackageStore {
                 continue;
             }
             let environment: PrivateEnvironmentImage = self.load_cached_package(
-                &self.environment_key(&package.identity, &label),
+                &self.environment_key(package, &label).ok()?,
                 &package.identity,
             )?;
             if environment.id != label {
@@ -684,10 +720,8 @@ impl PackageStore {
         index: &Arc<PackageIndex>,
         binding: &str,
     ) -> Option<Arc<PackageImage>> {
-        let cached: WorkerBinding = self.load_cached_package(
-            &self.binding_key(&package.identity, binding),
-            &package.identity,
-        )?;
+        let cached: WorkerBinding =
+            self.load_cached_package(&self.binding_key(package, binding).ok()?, &package.identity)?;
         if cached.binding.name != binding {
             return None;
         }
@@ -703,15 +737,19 @@ impl PackageStore {
         Self::package_image(&package.identity, Arc::clone(index), cached, environments).ok()
     }
 
-    fn dispatch_key(&self, identity: Option<&PackageIdentity>, binding: &str) -> ArtifactKey {
-        identity.map_or_else(
-            || ArtifactKey {
+    fn dispatch_key(
+        &self,
+        package: Option<&InstalledPackage>,
+        binding: &str,
+    ) -> Result<ArtifactKey> {
+        match package {
+            Some(package) => self.member_key(ArtifactKind::Dispatch, package, binding),
+            None => Ok(ArtifactKey {
                 kind: ArtifactKind::Dispatch,
                 package: None,
                 digest: fingerprint_strings([self.target_fingerprint.as_str(), binding]),
-            },
-            |identity| self.member_key(ArtifactKind::Dispatch, identity, binding),
-        )
+            }),
+        }
     }
 
     fn normalization_key(&self, source: &str) -> ArtifactKey {
@@ -891,7 +929,7 @@ impl PackageStore {
             .map(|(mut binding, name)| {
                 let privates = self.deliver(&package.identity, &mut binding);
                 self.adopt_worker_normalizations(std::mem::take(&mut binding.normalizations));
-                self.publish_binding(package, name, &binding, &privates);
+                self.publish_binding(package, name, &binding, &privates)?;
                 Self::package_image(&package.identity, Arc::clone(index), binding, privates)
             })
             .collect()
@@ -1010,7 +1048,7 @@ impl PackageProvider for PackageStore {
                     let worker = self.lanes.acquire(lane).client()?.package_index(package)?;
                     let index = self.package_index(worker.clone(), package)?;
                     self.publish_cached_package(
-                        &self.index_key(&package.identity),
+                        &self.index_key(package)?,
                         &package.identity,
                         worker,
                     );
@@ -1060,7 +1098,7 @@ impl PackageProvider for PackageStore {
             binding.to_owned(),
         );
         self.dispatch.get_or_compute(&key, || {
-            let artifact = self.dispatch_key(package.map(|package| &package.identity), binding);
+            let artifact = self.dispatch_key(package, binding)?;
             if let Some(cached) = self
                 .cache
                 .read::<CachedDispatch>(&artifact)

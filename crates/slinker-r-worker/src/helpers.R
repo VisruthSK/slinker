@@ -138,7 +138,44 @@ invisible(loadNamespace("tools", lib.loc = R.home("library")))
   )
 }
 
+.slinker_native_libraries <- new.env(hash = TRUE, parent = emptyenv())
+
 .slinker_native_library <- function(root, name) {
+  key <- paste(root, name, sep = "\n")
+  if (is.null(.slinker_native_libraries[[key]])) {
+    .slinker_load_dependency_libraries(root)
+    .slinker_native_libraries[[key]] <- .slinker_read_native_library(root, name)
+  }
+  .slinker_native_libraries[[key]]
+}
+
+# A DLL whose static initializers call into a package that is not loaded yet
+# raises an R error inside LoadLibrary, which leaves the Windows loader lock held.
+.slinker_load_dependency_libraries <- function(root) {
+  if (isTRUE(.slinker_native_libraries[[root]])) {
+    return(invisible())
+  }
+  .slinker_native_libraries[[root]] <- TRUE
+  description <- read.dcf(
+    file.path(root, "DESCRIPTION"),
+    fields = c("Depends", "Imports")
+  )
+  fields <- description[!is.na(description)]
+  dependencies <- trimws(sub("\\(.*", "", unlist(strsplit(fields, ","))))
+  for (dependency in setdiff(dependencies, c("", "R"))) {
+    candidates <- file.path(.libPaths(), dependency)
+    installed <- candidates[file.exists(file.path(candidates, "Meta", "nsInfo.rds"))]
+    if (length(installed)) {
+      found <- installed[[1L]]
+      for (library in readRDS(file.path(found, "Meta", "nsInfo.rds"))$dynlibs) {
+        .slinker_native_library(found, library)
+      }
+      .slinker_load_dependency_libraries(found)
+    }
+  }
+}
+
+.slinker_read_native_library <- function(root, name) {
   library <- paste(
     c(
       "libs",
