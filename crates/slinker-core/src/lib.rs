@@ -18,10 +18,12 @@ pub type Result<T> = std::result::Result<T, Error>;
 
 mod filesystem;
 mod metadata;
+mod native;
 mod target_env;
 pub mod worker;
 
 pub mod analysis;
+pub mod base_classes;
 pub mod build;
 pub mod cache;
 pub mod ir;

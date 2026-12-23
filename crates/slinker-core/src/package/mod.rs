@@ -15,14 +15,15 @@ pub use identity::{
 };
 pub use image::{
     BindingImage, BindingOrigin, BindingRepresentation, ClosureSource, CodeForm, Definition,
-    EmbeddedClosureSource, EmbeddedEnvironmentRef, ObjectImage, ObjectIssue, ObjectIssueKind,
-    ObjectKind, PackageImage, PrivateBindingImage, PrivateEnvironmentImage, UnsupportedObject,
+    EmbeddedClosureSource, EmbeddedEnvironmentRef, HeldClasses, ObjectImage, ObjectIssue,
+    ObjectIssueKind, ObjectKind, PackageImage, PrivateBindingImage, PrivateEnvironmentImage,
+    UnsupportedObject,
 };
 pub use index::{
     BindingNames, DataStorage, ExportMap, GenericSpec, ImportBinding, ImportSpec,
     LifecycleMetadata, NameLookup, NativeComponent, NativeFacts, NativeInterface, NativeLibrary,
-    NativeRegistration, NativeRoutine, NativeRoutineSummary, NativeRoutines, NativeSafety,
-    NativeSymbolBinding, PackageData, PackageIndex, S3Registration,
+    NativeObstacle, NativeRegistration, NativeRoutine, NativeRoutineSummary, NativeRoutines,
+    NativeSafety, NativeSymbolBinding, PackageData, PackageIndex, S3Registration,
 };
 pub(crate) use locator::FrozenPackages;
 pub use locator::PackageLocator;

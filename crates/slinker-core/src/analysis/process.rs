@@ -1,6 +1,7 @@
-use super::arguments::{matched_arg_index, matched_static_arg};
-use super::dependencies::MemberExecution;
+use super::arguments::{looks_up_functions, matched_arg_index, matched_static_arg};
+use super::dependencies::{MemberExecution, StoredFunctionUse};
 use super::dynamic_names::{CreatedName, CreatorOperation, NameCreator};
+use super::load_classes::S3Method;
 use super::need::WorkKey;
 use super::parse_cache::ParseState;
 use super::resolution::{BindingTarget, OpenReason, ReferenceUse, Resolution};
@@ -19,7 +20,7 @@ use crate::profile::{self, Counter, Probe};
 use crate::syntax::{
     ActiveBindingDef, CallSite, FunctionSource, NameRefKind, NamespaceInfoReceiver,
     ParsedExpression, ParsedRFile, SemanticIssueKind, SourceId, SourceKey, Span, StaticArg,
-    StaticEnvironment, SyntaxEffect, SyntaxEffectKind,
+    StaticEnvironment, SyntaxEffect, SyntaxEffectKind, TextRange,
 };
 use crate::{Error, Result};
 use std::sync::Arc;
@@ -118,6 +119,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
             },
             &binding_image.object,
         );
+        self.observe_object_classes(node, &image, &binding_image.object);
         self.retain_primitive_dispatch(node, id, binding, &binding_image.object)?;
         self.require_member_closures(
             node,
@@ -554,6 +556,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
             },
             &binding_image.object,
         );
+        self.observe_object_classes(node, &image, &binding_image.object);
         self.retain_primitive_dispatch(node, id, binding, &binding_image.object)?;
         self.require_member_closures(
             node,
@@ -739,6 +742,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
             let (formals, target): (&[&str], &str) = match call.callee.as_str() {
                 "makeActiveBinding" => (&["sym", "fun", "env"], "fun"),
                 "addTaskCallback" => (&["f", "data", "name"], "f"),
+                "registerS3method" => (&["genname", "class", "method", "envir"], "method"),
                 _ => continue,
             };
             let Some(argument) = matched_arg_index(call, formals, target)
@@ -760,7 +764,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
             )? {
                 continue;
             }
-            let mut read_through = None;
+            let mut usage = StoredFunctionUse::Later;
             if target == "fun" {
                 let Some(active) = expression
                     .active_bindings
@@ -777,12 +781,21 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 )? {
                     continue;
                 }
-                read_through = Some(BindingName::from(active.name.as_str()));
+                usage = StoredFunctionUse::ActiveBinding(site.package, active.name.as_str().into());
             }
-            self.dependencies.lock().store_function(
-                range.in_source(site.source),
-                read_through.map(|binding| (site.package, binding)),
-            );
+            if target == "method" {
+                let literal = |formal| match matched_static_arg(call, formals, formal) {
+                    Some(StaticArg::String(value)) => Some(value),
+                    _ => None,
+                };
+                let (Some(generic), Some(class)) = (literal("genname"), literal("class")) else {
+                    continue;
+                };
+                usage = StoredFunctionUse::S3Method(S3Method::new(generic, class));
+            }
+            self.dependencies
+                .lock()
+                .store_function(range.in_source(site.source), usage);
         }
         Ok(())
     }
@@ -963,6 +976,20 @@ impl<P: PackageProvider> AnalyzerState<P> {
             }) {
                 continue;
             }
+            if site.package == self.root
+                && reference.kind == NameRefKind::External
+                && super::namespace_use::changed_root_binding(&reference.name)
+            {
+                self.diagnostic(
+                    site.node,
+                    site.package,
+                    Some(site.binding),
+                    RejectCode::UnsupportedRootTransformation,
+                    "observes generated Root support bindings",
+                    Some(reference.span.in_source(site.source)),
+                );
+                continue;
+            }
             let is_called = expression
                 .calls
                 .starting_at(reference.span.start)
@@ -993,6 +1020,13 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     ReferenceUse::Unrecorded,
                 );
             }
+            self.observe_value_classes(
+                site,
+                expression,
+                &reference.name,
+                &resolved,
+                reference.span,
+            );
             if matches!(resolved, Resolution::Static(BindingTarget::Base)) {
                 self.observe_enclosure_use(site, expression, &reference.name, reference.span);
             }
@@ -1034,6 +1068,8 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 .calls
                 .starting_at(reference.span.start)
                 .any(|call| call.callee.as_str() == reference.name.as_str())
+                && !(reference.name == "parent.env"
+                    && is_applied_to_elements(expression, reference.span))
             {
                 self.evaluator_value(
                     site.node,
@@ -1119,12 +1155,42 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     ReferenceUse::Unrecorded
                 },
             )?;
-            if !direct && reference.package.as_str() == "base" {
+            let resolved = match self.known_package(&reference.package) {
+                Some(package) if !self.packages.is_external(package) => None,
+                _ if reference.package.as_str() == "base" => {
+                    Some(Resolution::Static(BindingTarget::Base))
+                }
+                _ => Some(Resolution::OpenDynamic(OpenReason::MissingPackage {
+                    package: reference.package.clone(),
+                    binding: None,
+                })),
+            };
+            if let Some(resolved) = resolved {
+                self.observe_value_classes(
+                    site,
+                    expression,
+                    &reference.symbol,
+                    &resolved,
+                    reference.span,
+                );
+            }
+            let platform_value = match reference.package.as_str() {
+                "base" => Some(BindingTarget::Base),
+                "methods" | "stats" | "utils" => {
+                    self.known_package(&reference.package)
+                        .map(|package| BindingTarget::External {
+                            package,
+                            binding: reference.symbol.as_str().into(),
+                        })
+                }
+                _ => None,
+            };
+            if !direct && let Some(target) = platform_value {
                 self.evaluator_value(
                     site.node,
                     site.package,
                     Some(site.binding),
-                    &Resolution::Static(BindingTarget::Base),
+                    &Resolution::Static(target),
                     &reference.symbol,
                     &reference.span.in_source(site.source),
                 );
@@ -1165,6 +1231,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 let invocation = self.invocation_of(site, parsed, expression, call, |_| true)?;
                 self.record_use(callable, Some(invocation))?;
             }
+            self.observe_call_classes(site, expression, call)?;
             self.retain_lexical_s3_methods(site, call)?;
             if matches!(call.callee.as_str(), "UseMethod" | "NextMethod")
                 && self
@@ -1177,7 +1244,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     )?
                     .base()
             {
-                self.s3_dispatch(site, parsed, Some(&expression.parameters), call)?;
+                self.s3_dispatch(site, parsed, Some(expression), call)?;
                 continue;
             }
             self.semantic_call(site, parsed, expression, call)?;
@@ -1469,7 +1536,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
     ) -> Result<bool> {
         let expected = EnvironmentLabel::namespace(&self.packages.name(package));
         Ok(match &active.target {
-            StaticEnvironment::Unproved => false,
+            StaticEnvironment::Unproved | StaticEnvironment::TopLevel => false,
             StaticEnvironment::Namespace(name) => {
                 name.as_str() == self.packages.name(package).as_str()
             }
@@ -1692,6 +1759,17 @@ fn uses_own_frame(expression: &ParsedExpression) -> bool {
                             | "sys.function"
                     )
             })
+    })
+}
+
+fn is_applied_to_elements(expression: &ParsedExpression, function: TextRange) -> bool {
+    expression.calls.iter().any(|call| {
+        looks_up_functions(&call.callee)
+            && !matches!(call.callee.as_str(), "do.call" | "match.fun")
+            && call
+                .arguments
+                .iter()
+                .any(|argument| argument.span == Some(function))
     })
 }
 

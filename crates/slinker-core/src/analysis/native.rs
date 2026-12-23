@@ -4,12 +4,12 @@ use super::arguments::{
 };
 use super::relocation::PendingRelocation;
 use super::resolution::{BindingTarget, OpenReason, Resolution};
-use super::state::{AnalyzerState, NativeCallbackContext};
+use super::state::{AnalyzerState, NativeCallbackContext, ParsedSite};
 use crate::Result;
 use crate::analysis::{EdgeKind, Need, RejectCode};
 use crate::ir::ExternalBindingAccess;
 use crate::package::EnvironmentLabel;
-use crate::package::{BindingName, ComponentName, NativeComponent};
+use crate::package::{BindingName, ClassName, ComponentName, NativeComponent};
 use crate::package::{
     NameLookup, NativeInterface, NativeLibrary, NativeRoutineSummary, NativeSafety, PackageId,
     PackageImage, PackageIndex, PackageProvider,
@@ -46,6 +46,40 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     .bindings()
                     .any(|symbol| symbol.binding == selector && symbol.symbol == summary.selector)
         })
+    }
+
+    pub(super) fn native_call_classes(
+        &self,
+        site: ParsedSite<'_>,
+        call: &CallSite,
+    ) -> Result<NativeCallClasses> {
+        let Some(component) = self.native_component_for_call(
+            site.package,
+            site.image,
+            site.lexical_environment,
+            call,
+        )?
+        else {
+            return Ok(NativeCallClasses::Unknown);
+        };
+        let returned = site
+            .image
+            .index
+            .dynlibs
+            .iter()
+            .find(|native| native.name == component)
+            .and_then(|native| match &native.safety {
+                NativeSafety::Safe(facts) => facts.returned_classes.clone(),
+                NativeSafety::Summarized(summaries) => Self::native_summary_for_selector(
+                    native,
+                    Self::native_selector(call)?,
+                    summaries,
+                )?
+                .returned_classes
+                .clone(),
+                NativeSafety::Unproven(_) | NativeSafety::Unsupported(_) => None,
+            });
+        Ok(returned.map_or(NativeCallClasses::Unknown, NativeCallClasses::Known))
     }
 
     pub(super) fn process_native_routine_callbacks(
@@ -494,6 +528,11 @@ OpenReason::Unresolved(_)) => self.diagnostic(
             | Resolution::OpenDynamic(_) => Ok(None),
         }
     }
+}
+
+pub(super) enum NativeCallClasses {
+    Unknown,
+    Known(Vec<ClassName>),
 }
 
 #[derive(Clone, Debug, Default)]

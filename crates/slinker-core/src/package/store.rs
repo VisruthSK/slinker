@@ -1,11 +1,12 @@
 use crate::cache::{ArtifactKey, ArtifactKind, Cache, CacheLocation};
 use crate::metadata::required_runtime_relations;
+use crate::native::NativeInspector;
 use crate::package::inspection::{Batcher, Lanes, Slot};
 use crate::package::locator::fingerprint_strings;
 use crate::package::{
     ComponentName, Digest, DispatchObservation, EnvironmentLabel, FrozenPackages, InstalledPackage,
-    LifecycleMetadata, NativeFacts, NativeRoutineSummary, NativeSafety, ObjectImage, PackageData,
-    PackageIdentity, PackageImage, PackageIndex, PackageName, PrivateEnvironmentImage,
+    LifecycleMetadata, NativeFacts, NativeLibrary, NativeRoutineSummary, NativeSafety, ObjectImage,
+    PackageData, PackageIdentity, PackageImage, PackageIndex, PackageName, PrivateEnvironmentImage,
     ResourcePath,
 };
 use crate::syntax::{
@@ -380,6 +381,7 @@ pub struct PackageStore {
     target_fingerprint: Digest,
     lanes: Arc<Lanes>,
     native_summaries: Arc<NativeSummaryManifest>,
+    native_inspector: NativeInspector,
 }
 
 impl PackageStore {
@@ -422,6 +424,7 @@ impl PackageStore {
             cache: Cache::new(cache, ANALYSIS_SCHEMA)?,
             target_fingerprint,
             native_summaries,
+            native_inspector: NativeInspector::new(&target),
         })
     }
 
@@ -462,6 +465,15 @@ impl PackageStore {
             has_sysdata: worker.has_sysdata,
         };
         self.native_summaries.apply(&mut index);
+        for component in &mut index.dynlibs {
+            if matches!(component.safety, NativeSafety::Unproven(_))
+                && let NativeLibrary::Loaded { library, .. } = &component.library
+            {
+                component.safety = self
+                    .native_inspector
+                    .inspect(&package.location.root.join(library.as_str()));
+            }
+        }
         Ok(Arc::new(index))
     }
 

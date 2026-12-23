@@ -1,4 +1,7 @@
-use crate::common::{assert_success, discover_r_home, install_package, run_r, run_r_output};
+use crate::common::{
+    UNAUDITED_R, assert_success, build_native, discover_r_home, install_package, run_r,
+    run_r_output,
+};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -71,6 +74,14 @@ struct Fixture {
 
 impl Fixture {
     fn new(code: &str) -> Self {
+        Self::with_source(code, NATIVE_SOURCE)
+    }
+
+    fn with_source(code: &str, source: &str) -> Self {
+        Self::with_files(code, source, "", &[])
+    }
+
+    fn with_files(code: &str, source: &str, directives: &str, files: &[(&str, &str)]) -> Self {
         let directory = tempfile::tempdir().unwrap();
         let r = discover_r_home();
         let library = directory.path().join("original");
@@ -79,17 +90,22 @@ impl Fixture {
         package(&dep, "nativedep", "", code);
         fs::write(
             dep.join("NAMESPACE"),
-            "useDynLib(nativedep, .registration=TRUE, .fixes='C_')\nexport(run)\n",
+            format!(
+                "{directives}useDynLib(nativedep, .registration=TRUE, .fixes='C_')\nexport(run)\n"
+            ),
         )
         .unwrap();
         fs::create_dir(dep.join("src")).unwrap();
-        fs::write(dep.join("src/native.c"), NATIVE_SOURCE).unwrap();
+        fs::write(dep.join("src/native.c"), source).unwrap();
+        for (name, contents) in files {
+            fs::write(dep.join("src").join(name), contents).unwrap();
+        }
         install_package(&r, &dep, &library);
         // Install a companion file next to the actual DLL on every target architecture.
         run_r(
             &r,
             &library,
-            "paths <- list.files(system.file('libs', package='nativedep'), recursive=TRUE, full.names=TRUE); paths <- paths[endsWith(paths, .Platform$dynlib.ext)]; stopifnot(length(paths) == 1L); writeLines('42', file.path(dirname(paths), 'value.txt'))",
+            "paths <- list.files(system.file('libs', package='nativedep'), recursive=TRUE, full.names=TRUE); paths <- paths[endsWith(paths, .Platform$dynlib.ext)]; writeLines('42', file.path(dirname(paths[[1L]]), 'value.txt'))",
         );
         let root = directory.path().join("nativeroot");
         package(
@@ -111,7 +127,7 @@ impl Fixture {
         }
     }
 
-    fn build(&self, audited: bool) -> Output {
+    fn command(&self) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_slinker"));
         command
             .arg("build")
@@ -119,26 +135,35 @@ impl Fixture {
             .arg("--lib")
             .arg(&self.library)
             .arg("--output")
-            .arg(&self.output)
-            .env_remove("SLINKER_NATIVE_SUMMARIES");
-        if audited {
-            command.env("SLINKER_NATIVE_SUMMARIES", &self.summaries);
-        }
-        command.output().unwrap()
+            .arg(&self.output);
+        command
     }
 
-    fn audited_build(&self) -> Output {
-        let result = self.build(false);
-        assert!(!result.status.success());
-        let stderr = String::from_utf8_lossy(&result.stderr);
-        let key = "package `nativedep` version `1.0.0` image `";
-        let fingerprint = stderr
-            .find(key)
-            .map(|start| &stderr[start + key.len()..])
-            .and_then(|rest| rest.split('`').next())
-            .unwrap_or_else(|| panic!("native audit key missing: {stderr}"));
-        fs::write(&self.summaries, format!(r#"{{"schema":1,"packages":[{{"package":"nativedep","version":"1.0.0","origin":"installed","image_fingerprint":"{fingerprint}","components":[{{"component":"nativedep","safety":"safe"}}]}}]}}"#)).unwrap();
-        self.build(true)
+    fn build(&self) -> Output {
+        build_native(|| self.command(), "nativedep", &self.summaries)
+    }
+
+    fn build_declaring(&self, facts: &str) -> Output {
+        let analysis = Command::new(env!("CARGO_BIN_EXE_slinker"))
+            .args(["analyze", "--json", "--lib"])
+            .arg(&self.library)
+            .arg(&self.root)
+            .env_remove("SLINKER_NATIVE_SUMMARIES")
+            .output()
+            .unwrap();
+        let report: serde_json::Value = serde_json::from_slice(&analysis.stdout).unwrap();
+        let fingerprint = report["packages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|package| package["name"] == "nativedep")
+            .and_then(|package| package["image_fingerprint"].as_str())
+            .unwrap();
+        fs::write(&self.summaries, format!(r#"{{"schema":1,"packages":[{{"package":"nativedep","version":"1.0.0","origin":"installed","image_fingerprint":"{fingerprint}","components":[{{"component":"nativedep","safety":"safe"{facts}}}]}}]}}"#)).unwrap();
+        self.command()
+            .env("SLINKER_NATIVE_SUMMARIES", &self.summaries)
+            .output()
+            .unwrap()
     }
 
     fn compare(&self, oracle: &str, after_load: &str) {
@@ -146,7 +171,7 @@ impl Fixture {
             &run_r_output(&self.r, &self.library, oracle),
             "original native oracle",
         );
-        assert_success(&self.audited_build(), "build native regression");
+        assert_success(&self.build(), "build native regression");
         let generated = self.directory.path().join("generated-library");
         fs::create_dir(&generated).unwrap();
         install_package(&self.r, &self.output, &generated);
@@ -215,7 +240,7 @@ fn compiled_native_pointer_arity_that_source_restoration_cannot_preserve_blocks(
         &fixture.library,
         "stopifnot(identical(nativeroot::run(), 42L))",
     );
-    let result = fixture.audited_build();
+    let result = fixture.build();
     let stderr = String::from_utf8_lossy(&result.stderr);
     assert!(
         !result.status.success(),
@@ -224,4 +249,287 @@ fn compiled_native_pointer_arity_that_source_restoration_cannot_preserve_blocks(
     assert!(stderr.contains("UnknownNativeLookup"), "{stderr}");
     assert!(!stderr.contains("UnknownNativeEffects"), "{stderr}");
     assert!(!fixture.output.exists());
+}
+
+const PASSIVE_SOURCE: &str = r#"
+#include <R.h>
+#include <Rinternals.h>
+#include <R_ext/Rdynload.h>
+SEXP run(SEXP x) {
+    SEXP result = PROTECT(Rf_allocVector(INTSXP, 1));
+    INTEGER(result)[0] = Rf_asInteger(x) + 1;
+    UNPROTECT(1);
+    return result;
+}
+static const R_CallMethodDef methods[] = {{"run", (DL_FUNC)&run, 1}, {NULL, NULL, 0}};
+void R_init_nativedep(DllInfo *dll) {
+    R_registerRoutines(dll, NULL, methods, NULL, NULL);
+    R_useDynamicSymbols(dll, FALSE);
+}
+"#;
+
+fn routine(headers: &str, body: &str) -> String {
+    format!(
+        "{headers}\n#include <R.h>\n#include <Rinternals.h>\n#include <R_ext/Rdynload.h>\nSEXP run(SEXP x) {{\n{body}\n}}\nstatic const R_CallMethodDef methods[] = {{{{\"run\", (DL_FUNC)&run, 1}}, {{NULL, NULL, 0}}}};\nvoid R_init_nativedep(DllInfo *dll) {{\n    R_registerRoutines(dll, NULL, methods, NULL, NULL);\n    R_useDynamicSymbols(dll, FALSE);\n}}\n"
+    )
+}
+
+fn rejection(fixture: &Fixture, reason: &str) {
+    let result = fixture
+        .command()
+        .env_remove("SLINKER_NATIVE_SUMMARIES")
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(!result.status.success(), "unproven library was accepted");
+    assert!(stderr.contains("UnknownNativeEffects"), "{stderr}");
+    if !stderr.contains(UNAUDITED_R) {
+        assert!(stderr.contains(reason), "{stderr}");
+    }
+    assert!(!fixture.output.exists());
+}
+
+#[test]
+fn library_that_cannot_call_r_needs_no_audit() {
+    let fixture = Fixture::with_source("run <- function() .Call(C_run, 41L)\n", PASSIVE_SOURCE);
+    fixture.compare("stopifnot(identical(nativeroot::run(), 42L))", "");
+}
+
+#[test]
+fn library_that_evaluates_a_call_blocks() {
+    let source = routine(
+        "",
+        "return Rf_eval(PROTECT(Rf_lang2(Rf_install(\"helper\"), x)), R_GlobalEnv);",
+    );
+    rejection(
+        &Fixture::with_source("run <- function() .Call(C_run, 41L)\n", &source),
+        "`Rf_eval`",
+    );
+}
+
+#[test]
+fn library_that_builds_a_function_blocks() {
+    let source = routine(
+        "",
+        "return R_mkClosure(R_NilValue, Rf_install(\"helper\"), R_GlobalEnv);",
+    );
+    rejection(
+        &Fixture::with_source("run <- function() .Call(C_run, 41L)\n", &source),
+        "`R_mkClosure`",
+    );
+}
+
+#[test]
+fn library_that_looks_up_functions_while_running_blocks() {
+    let source = routine(
+        "#ifdef _WIN32\n#include <windows.h>\n#else\n#include <dlfcn.h>\n#endif",
+        "#ifdef _WIN32\n    void *found = (void *)GetProcAddress(GetModuleHandleA(\"R.dll\"), \"Rf_eval\");\n#else\n    void *found = dlsym(RTLD_DEFAULT, \"Rf_eval\");\n#endif\n    return Rf_ScalarLogical(found != NULL);",
+    );
+    rejection(
+        &Fixture::with_source("run <- function() .Call(C_run, 41L)\n", &source),
+        "can look up functions while running",
+    );
+}
+
+#[test]
+fn library_that_calls_r_through_a_second_library_blocks() {
+    let helpers = tempfile::tempdir().unwrap();
+    fs::write(
+        helpers.path().join("helper.c"),
+        "#include <R.h>\n#include <Rinternals.h>\nSEXP helper_call(SEXP x) { return Rf_eval(PROTECT(Rf_lang2(Rf_install(\"helper\"), x)), R_GlobalEnv); }\n",
+    )
+    .unwrap();
+    let name = if cfg!(windows) {
+        "helper.dll"
+    } else {
+        "helper.so"
+    };
+    let r = slinker_core::r_executable(&discover_r_home()).unwrap();
+    let compiled = Command::new(r)
+        .args(["CMD", "SHLIB", "-o", name, "helper.c"])
+        .current_dir(helpers.path())
+        .output()
+        .unwrap();
+    assert_success(&compiled, "compile the second library");
+    let helper = helpers.path().join(name);
+    if cfg!(target_os = "macos") {
+        let renamed = Command::new("install_name_tool")
+            .args(["-id", "@loader_path/helper.so"])
+            .arg(&helper)
+            .output()
+            .unwrap();
+        assert_success(&renamed, "name the second library");
+    }
+    let helper = helper.to_string_lossy().replace('\\', "/");
+    let rpath = if cfg!(target_os = "linux") {
+        " -Wl,-rpath,'$$ORIGIN'"
+    } else {
+        ""
+    };
+    let link = if cfg!(target_os = "linux") {
+        format!("-L{} -l:{name}", helpers.path().display())
+    } else {
+        helper.clone()
+    };
+    let source = routine(
+        "#include <Rinternals.h>\nextern SEXP helper_call(SEXP x);",
+        "return helper_call(x);",
+    );
+    let fixture = Fixture::with_files(
+        "run <- function() .Call(C_run, 41L)\n",
+        &source,
+        "useDynLib(helper)\n",
+        &[
+            ("Makevars", &format!("PKG_LIBS = {link}{rpath}\n")),
+            (
+                "install.libs.R",
+                &format!(
+                    "target <- file.path(R_PACKAGE_DIR, paste0('libs', R_ARCH))\ndir.create(target, recursive = TRUE, showWarnings = FALSE)\nstopifnot(file.copy(c(Sys.glob(paste0('*', SHLIB_EXT)), '{helper}'), target, overwrite = TRUE))\n"
+                ),
+            ),
+        ],
+    );
+    rejection(&fixture, &format!("`{name}` uses `Rf_eval`"));
+}
+
+#[test]
+fn library_that_prints_blocks_only_when_a_load_hook_calls_it() {
+    let source = routine("", "Rprintf(\"called\\n\");\n    return x;");
+    let fixture = Fixture::with_source("run <- function() .Call(C_run, 41L)\n", &source);
+    fixture.compare("stopifnot(identical(nativeroot::run(), 41L))", "");
+
+    let hooked = Fixture::with_source(
+        "run <- function() 1L\n.onLoad <- function(libname, pkgname) .Call(C_run, 41L)\n",
+        &source,
+    );
+    let result = hooked.build();
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    if !hooked.summaries.exists() {
+        assert!(!result.status.success(), "printing load hook was accepted");
+        assert!(stderr.contains("Linked load hook runs"), "{stderr}");
+        assert!(stderr.contains("Rprintf"), "{stderr}");
+    }
+}
+
+#[test]
+fn library_that_returns_a_classed_object_dispatches_as_the_original() {
+    let source = routine(
+        "",
+        "SEXP result = PROTECT(Rf_ScalarInteger(Rf_asInteger(x)));\n    Rf_setAttrib(result, R_ClassSymbol, Rf_mkString(\"nativething\"));\n    UNPROTECT(1);\n    return result;",
+    );
+    let fixture = Fixture::with_source(
+        "format.nativething <- function(x, ...) paste('thing', unclass(x))\nrun <- function() { result <- .Call(C_run, 41L); c(class(result), format(result)) }\n",
+        &source,
+    );
+    fixture.compare(
+        "stopifnot(identical(nativeroot::run(), c('nativething', 'thing 41')))",
+        "",
+    );
+}
+
+#[test]
+fn library_that_converts_vectors_needs_no_audit() {
+    let source = routine("", "return Rf_coerceVector(x, STRSXP);");
+    let fixture = Fixture::with_source("run <- function() .Call(C_run, c(a = 41L))\n", &source);
+    fixture.compare("stopifnot(identical(nativeroot::run(), c(a = '41')))", "");
+}
+
+#[test]
+fn a_summary_can_declare_session_effects() {
+    let source = routine("", "return x;");
+    for (hook, blocks) in [
+        ("", false),
+        (
+            ".onLoad <- function(libname, pkgname) .Call(C_run, 41L)\n",
+            true,
+        ),
+    ] {
+        let fixture = Fixture::with_source(
+            &format!("run <- function() .Call(C_run, 41L)\n{hook}"),
+            &source,
+        );
+        let result = fixture.build_declaring(r#","session_effects":["printing"]"#);
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert_eq!(result.status.success(), !blocks, "{stderr}");
+        assert_eq!(
+            stderr.contains("into compiled code that can use printing"),
+            blocks,
+            "{stderr}"
+        );
+    }
+}
+
+#[test]
+fn library_that_draws_random_numbers_follows_the_seed() {
+    let source = routine(
+        "",
+        "GetRNGstate();\n    double drawn = unif_rand();\n    PutRNGstate();\n    return Rf_ScalarReal(drawn);",
+    );
+    let fixture = Fixture::with_source("run <- function() .Call(C_run, 41L)\n", &source);
+    fixture.compare(
+        "set.seed(1); drawn <- c(nativeroot::run(), runif(1)); set.seed(1); stopifnot(identical(drawn, runif(2)))",
+        "",
+    );
+}
+
+#[test]
+fn library_that_builds_a_function_name_blocks() {
+    let source = routine(
+        "#include <stdio.h>",
+        "char name[16];\n    snprintf(name, sizeof(name), \"hel%s\", \"per\");\n    return Rf_eval(PROTECT(Rf_lang2(Rf_install(name), x)), R_GlobalEnv);",
+    );
+    rejection(
+        &Fixture::with_source("run <- function() .Call(C_run, 41L)\n", &source),
+        "`Rf_eval`",
+    );
+}
+
+#[test]
+fn library_that_finds_a_namespace_blocks() {
+    let source = routine("", "return R_FindNamespace(Rf_mkString(\"nativedep\"));");
+    rejection(
+        &Fixture::with_source(
+            "run <- function() environmentName(.Call(C_run, 41L))\n",
+            &source,
+        ),
+        "`R_FindNamespace`",
+    );
+}
+
+#[test]
+fn a_load_hook_runs_methods_for_the_classes_its_c_code_declares() {
+    let fixture = Fixture::with_files(
+        r"
+        as.list.noisy <- function(x, ...) { cat('ran\n'); unclass(x) }
+        .onLoad <- function(libname, pkgname) { sapply(.Call(C_zero), identity); invisible() }
+        run <- function() 1L
+        ",
+        NATIVE_SOURCE,
+        "S3method(as.list, noisy)\n",
+        &[],
+    );
+    fs::write(
+        fixture.root.join("NAMESPACE"),
+        "importFrom(nativedep, run)\nexport(use)\n",
+    )
+    .unwrap();
+    fs::write(fixture.root.join("R/code.R"), "use <- function() run()\n").unwrap();
+    for (facts, blocks) in [
+        ("", true),
+        (r#","returned_classes":["noisy"]"#, true),
+        (r#","returned_classes":["quiet"]"#, false),
+        (r#","returned_classes":[]"#, false),
+    ] {
+        let result = fixture.build_declaring(facts);
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert_eq!(
+            stderr.contains("Linked load hook runs `cat`"),
+            blocks,
+            "{facts}: {stderr}"
+        );
+        assert_eq!(result.status.success(), !blocks, "{facts}: {stderr}");
+        if fixture.output.exists() {
+            fs::remove_dir_all(&fixture.output).unwrap();
+        }
+    }
 }

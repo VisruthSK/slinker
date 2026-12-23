@@ -67,6 +67,7 @@ fn a_load_hook_calls_the_base_function_behind_a_local_value() {
         "function(libname, pkgname) { cat <- 'x'; cat('loaded\\n') }",
         "function(libname, pkgname) { show <- function(cat) cat('loaded\\n'); show('x') }",
         "function(libname, pkgname) for (cat in 1) cat('loaded\\n')",
+        "function(libname, pkgname) { if (nzchar(libname)) cat <- function(...) NULL; cat('loaded\\n') }",
         "local({ cat <- 'x'; function(libname, pkgname) cat('loaded\\n') })",
     ] {
         let fixture = fixture(&format!(".onLoad <- {hook}\nrun <- function() 1\n"));

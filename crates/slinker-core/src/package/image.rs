@@ -2,7 +2,7 @@ use crate::package::{
     BindingName, ClassName, DispatchObservation, EnvironmentLabel, MemberPath, PackageIndex,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
@@ -134,6 +134,26 @@ pub struct Definition<'a> {
     pub source: &'a ClosureSource,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum HeldClasses {
+    Unknown,
+    Known(BTreeSet<ClassName>),
+}
+
+impl HeldClasses {
+    pub fn none() -> Self {
+        Self::Known(BTreeSet::new())
+    }
+
+    pub fn absorb(&mut self, other: Self) {
+        match (&mut *self, other) {
+            (Self::Known(known), Self::Known(other)) => known.extend(other),
+            (Self::Unknown, _) => {}
+            (_, Self::Unknown) => *self = Self::Unknown,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ObjectImage {
     pub has_attributes: bool,
@@ -141,6 +161,7 @@ pub struct ObjectImage {
     pub representation: BindingRepresentation,
     #[serde(default)]
     pub classes: Vec<ClassName>,
+    pub held_classes: HeldClasses,
     pub object_kind: ObjectKind,
     pub closure: Option<ClosureSource>,
     pub environment: Option<EnvironmentLabel>,
@@ -263,6 +284,7 @@ impl ObjectImage {
             .extend(member.embedded_environments);
         self.issues.extend(member.issues);
         self.primitive_dispatch.extend(member.primitive_dispatch);
+        self.held_classes.absorb(member.held_classes);
     }
 
     pub fn environment_labels(&self) -> impl Iterator<Item = &EnvironmentLabel> {
@@ -288,6 +310,13 @@ impl ObjectImage {
             source_alters_body: false,
             representation,
             classes: Vec::new(),
+            held_classes: match object_kind {
+                ObjectKind::ActiveBinding
+                | ObjectKind::Promise
+                | ObjectKind::Unavailable
+                | ObjectKind::Unsupported(_) => HeldClasses::Unknown,
+                _ => HeldClasses::none(),
+            },
             object_kind,
             closure: None,
             environment: None,

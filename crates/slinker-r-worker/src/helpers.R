@@ -56,9 +56,10 @@ invisible(loadNamespace("tools", lib.loc = R.home("library")))
     if (registered && !complete) .Internal(unregisterNamespace(package))
   }, add = TRUE)
   code_db <- file.path(root, "R", package)
+  has_code <- dir.exists(file.path(root, "R"))
   if (
-    !file.exists(paste0(code_db, ".rdx")) ||
-      !file.exists(paste0(code_db, ".rdb"))
+    has_code && (!file.exists(paste0(code_db, ".rdx")) ||
+      !file.exists(paste0(code_db, ".rdb")))
   ) {
     stop(
       sprintf("installed R lazy-load database missing for %s", package),
@@ -86,7 +87,11 @@ invisible(loadNamespace("tools", lib.loc = R.home("library")))
     base:::lazyLoadDBexec(database, install)
     loaded
   }
-  code_database <- load_database(code_db)
+  code_database <- if (has_code) {
+    load_database(code_db)
+  } else {
+    list(environments = new.env(hash = TRUE, parent = emptyenv()))
+  }
   lazy_environments <- list(code = code_database$environments)
   assign(
     ".__NAMESPACE__.",
@@ -594,12 +599,22 @@ invisible(loadNamespace("tools", lib.loc = R.home("library")))
     ">=",
     ">"
   ),
-  matrixOps = "%*%",
+  matrixOps = c("%*%", "crossprod", "tcrossprod"),
   Summary = c("all", "any", "sum", "prod", "min", "max", "range"),
   Complex = c("Arg", "Conj", "Im", "Mod", "Re")
 )
 
-.slinker_s3_aliases <- list(as.numeric = "as.double", seq.int = "seq")
+.slinker_s3_aliases <- list(
+  Ops = "chooseOpsMethod",
+  anyNA = c("is.na", "length", "[["),
+  as.numeric = "as.double",
+  crossprod = "crossprod",
+  matrixOps = "chooseOpsMethod",
+  `names<-` = "as.character",
+  seq.int = "seq",
+  seq_along = "length",
+  tcrossprod = "tcrossprod"
+)
 
 .slinker_primitive_bindings <- Filter(
   is.primitive,
@@ -618,16 +633,17 @@ invisible(loadNamespace("tools", lib.loc = R.home("library")))
     if (!length(identities) || any(identities %in% c("UseMethod", "NextMethod"))) {
       return(list(known = FALSE, generics = character()))
     }
-    identities <- intersect(identities, tools:::.get_internal_S3_generics())
+    identities <- intersect(
+      identities,
+      c(tools:::.get_internal_S3_generics(), names(.slinker_s3_aliases))
+    )
     groups <- names(Filter(
       function(members) any(identities %in% members),
       .slinker_s3_groups
     ))
-    return(list(known = TRUE, generics = unique(c(
-      identities,
-      groups,
-      unlist(.slinker_s3_aliases[intersect(identities, names(.slinker_s3_aliases))])
-    ))))
+    generics <- c(identities, groups)
+    aliased <- .slinker_s3_aliases[intersect(generics, names(.slinker_s3_aliases))]
+    return(list(known = TRUE, generics = unique(c(generics, unlist(aliased)))))
   }
   list(known = FALSE, generics = character())
 }

@@ -1,18 +1,20 @@
 use super::census::{IndexedNodes, node_name, node_range, statement_expressions};
 use super::context::OakParseContext;
 use super::declarations::{Declarations, callable_name, sole_positional_argument};
-use super::{callee_kind, outer_function, syntax_callee, text_offset};
+use super::{callee_kind, lexical_scope, outer_frame, outer_function, syntax_callee, text_offset};
 use crate::package::Atom;
 use crate::syntax::facts::{
-    CallId, CallSite, CallableName, CalleeKind, Calls, FunctionSource, ReturnedFrame, StaticArg,
-    StaticEnvironment,
+    CallId, CallSite, CallableName, CalleeKind, Calls, FunctionSource, LexicalScopeId,
+    ReturnedFrame, StaticArg, StaticEnvironment,
 };
 use crate::syntax::source::TextRange;
 use air_r_syntax::{
     AnyRExpression, RBinaryExpression, RCall, RFunctionDefinition, RRoot, RSyntaxNode,
 };
 use biome_rowan::{AstNode, AstSeparatedList};
-use oak_semantic::semantic_index::{Call, CallKind, DefinitionKind, ScopeId, SemanticIndex};
+use oak_semantic::semantic_index::{
+    Call, CallKind, DefinitionKind, ScopeId, ScopeKind, SemanticIndex,
+};
 use oak_semantic::value_origins::{Origins, ValueOrigins};
 use std::cell::OnceCell;
 use std::collections::BTreeMap;
@@ -144,6 +146,26 @@ impl<'a> FunctionSources<'a> {
         });
         let sources = written.chain(free).collect::<Option<Vec<_>>>()?;
         (!sources.is_empty()).then(|| sources.into())
+    }
+
+    pub(super) fn is_outer_function(&self, scope: LexicalScopeId) -> bool {
+        outer_frame(self.index).is_some_and(|frame| frame.scope == scope)
+    }
+
+    pub(super) fn is_function(&self, scope: LexicalScopeId) -> bool {
+        self.function_scope(scope).is_some()
+    }
+
+    pub(super) fn enclosing_function(&self, scope: LexicalScopeId) -> Option<LexicalScopeId> {
+        let parent = lexical_scope(self.index.scope(self.function_scope(scope)?).parent()?);
+        self.is_function(parent).then_some(parent)
+    }
+
+    fn function_scope(&self, scope: LexicalScopeId) -> Option<ScopeId> {
+        self.index.scope_ids().find(|candidate| {
+            lexical_scope(*candidate) == scope
+                && self.index.scope(*candidate).kind() == ScopeKind::Function
+        })
     }
 
     pub(super) fn producing_call(&self, span: TextRange, calls: &Calls) -> Option<CallId> {
@@ -292,6 +314,25 @@ fn replaced_object(target: &AnyRExpression) -> Option<AnyRExpression> {
         AnyRExpression::RCall(call) => call.arguments().ok()?.items().iter().next()?.ok()?.value(),
         _ => None,
     }
+}
+
+pub(super) fn replacement_target(expression: &AnyRExpression) -> Option<AnyRExpression> {
+    let AnyRExpression::RBinaryExpression(assignment) = expression else {
+        return None;
+    };
+    match assignment.operator().ok()?.text_trimmed() {
+        "<-" | "=" | "<<-" => assignment.left().ok(),
+        "->" | "->>" => assignment.right().ok(),
+        _ => None,
+    }
+}
+
+pub(super) fn modified_name(expression: &AnyRExpression) -> Option<String> {
+    let mut object = replaced_object(&replacement_target(expression)?)?;
+    while let Some(inner) = replaced_object(&object) {
+        object = inner;
+    }
+    node_name(&object)
 }
 
 fn replaces_in_enclosing_scope(expression: &AnyRExpression) -> bool {

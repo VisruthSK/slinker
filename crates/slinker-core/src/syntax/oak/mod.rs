@@ -2,9 +2,10 @@ use crate::package::{Atom, BindingName, PackageName};
 use crate::profile::{self, Probe};
 use crate::syntax::facts::{
     CallArgument, CallSite, CallableName, CalleeKind, Calls, EvalPhase, FixedNames, FunctionFrame,
-    FunctionOrigin, LexicalBindingId, LexicalScopeId, NameRef, NameRefKind, ParsedExpression,
-    ParsedRFile, PinnedDefault, QuotedName, ResourceArguments, ResourcePackage, ResourceRef,
-    SemanticIssue, SemanticIssueKind, StaticArg, SyntaxEffect, SyntaxEffectKind,
+    FunctionOrigin, LexicalBindingId, LexicalScopeId, NameRef, NameRefKind, PackageRef,
+    ParsedExpression, ParsedRFile, PinnedDefault, QuotedName, ReplacementValue, ResourceArguments,
+    ResourcePackage, ResourceRef, SemanticIssue, SemanticIssueKind, StaticArg, SyntaxEffect,
+    SyntaxEffectKind,
 };
 use crate::syntax::source::{SourceId, TextRange};
 use air_r_parser::{RParserOptions, parse};
@@ -24,13 +25,16 @@ use census::{
     FunctionCall, IfRegion, IndexedNodes, expressions, function_calls, if_regions, node_name,
     node_range, parameter_name, statement_expressions, static_arg_of,
 };
+mod caller_frames;
 mod context;
+mod contradictions;
 mod declarations;
 mod enclosures;
 mod guards;
 mod namespace;
 mod options;
 mod proofs;
+mod removal;
 #[cfg(test)]
 #[path = "../../../tests/unit/syntax/oak/parser.rs"]
 mod tests;
@@ -40,16 +44,19 @@ pub use context::OakParseContext;
 pub(crate) use context::SharedNames;
 pub(crate) use context::{NamespaceImportResolution, NamespaceImports};
 
+use caller_frames::caller_frame_writes;
 use context::SlinkerImportsResolver;
+use contradictions::contradicted_declarations;
 use declarations::{Declarations, callable_name, collect_declarations, sole_positional_argument};
-use enclosures::FunctionSources;
+use enclosures::{FunctionSources, modified_name};
 use guards::{apply_guard_regions, hook_guard_regions, if_guard_regions};
 use namespace::{
     collect_active_bindings, collect_member_calls, collect_namespace_info_reads,
-    collect_namespace_uses, namespace_access_facts,
+    collect_namespace_uses, namespace_access_facts, shadowed_namespace_operators,
 };
-use options::collect_option_settings;
+use options::{collect_option_reads, collect_option_settings};
 use proofs::is_base_call;
+use removal::{Removals, rebound_dispatch_state};
 
 #[derive(Debug, Default, Clone, Copy)]
 pub struct OakParser;
@@ -136,6 +143,7 @@ const FRAME_REBINDING_CALLEES: &[&str] = &[
     "with",
     "within",
     "rm",
+    "remove",
     "environment",
     "sys.frame",
     "sys.frames",
@@ -146,10 +154,48 @@ const FRAME_REBINDING_CALLEES: &[&str] = &[
     "environment<-",
 ];
 
-fn fixed_names(index: &SemanticIndex, calls: &[CallSite], effects: &[SyntaxEffect]) -> FixedNames {
-    if calls
-        .iter()
-        .any(|call| FRAME_REBINDING_CALLEES.contains(&call.callee.as_str()))
+fn fetches_functions_by_name(callee: &str) -> bool {
+    matches!(
+        callee,
+        "do.call"
+            | "match.fun"
+            | "get"
+            | "get0"
+            | "mget"
+            | "dynGet"
+            | "getExportedValue"
+            | "getFromNamespace"
+    )
+}
+
+fn fixed_names(
+    index: &SemanticIndex,
+    expressions: &[AnyRExpression],
+    calls: &[CallSite],
+    references: &[NameRef],
+    package_refs: &[PackageRef],
+    effects: &[SyntaxEffect],
+) -> FixedNames {
+    let named_by_calls = calls.iter().flat_map(|call| {
+        let looked_up = fetches_functions_by_name(&call.callee);
+        std::iter::once(call.callee.as_str()).chain(
+            call.arguments
+                .iter()
+                .filter(move |_| looked_up)
+                .filter_map(|argument| match &argument.value {
+                    Some(StaticArg::String(name)) => Some(name.as_str()),
+                    _ => None,
+                }),
+        )
+    });
+    if named_by_calls
+        .chain(references.iter().map(|reference| reference.name.as_str()))
+        .chain(
+            package_refs
+                .iter()
+                .map(|reference| reference.symbol.as_str()),
+        )
+        .any(|name| FRAME_REBINDING_CALLEES.contains(&name))
     {
         return FixedNames::Unknown;
     }
@@ -158,11 +204,17 @@ fn fixed_names(index: &SemanticIndex, calls: &[CallSite], effects: &[SyntaxEffec
         .iter()
         .filter(|effect| effect.kind == SyntaxEffectKind::SuperAssignment)
         .filter_map(|effect| effect.target.as_deref().map(Atom::from))
+        .chain(
+            expressions
+                .iter()
+                .filter_map(modified_name)
+                .map(|name| Atom::from(name.as_str())),
+        )
         .collect::<BTreeSet<_>>();
     for scope in index.scope_ids() {
         for (_, definition) in index.definitions(scope).iter() {
             let name = index.symbols(scope).symbol(definition.symbol()).name();
-            if !seen.insert(name) {
+            if !seen.insert(name) || name == ".Class" {
                 rebound.insert(name.into());
             }
         }
@@ -281,7 +333,8 @@ fn translate_index(
     let declarations = profile::scoped(Probe::ParseDeclarations, || {
         collect_declarations(&function_calls, context, index)
     });
-    let live_uses = collect_live_uses(index, context, &declarations);
+    let removals = Removals::collect(&function_calls, context, index, &expressions, &declarations);
+    let live_uses = collect_live_uses(index, context, &declarations, &removals);
     let values = ValueOrigins::new(root, index);
 
     let calls_by_use = function_calls
@@ -336,6 +389,8 @@ fn translate_index(
         &if_regions,
     );
     let option_settings = collect_option_settings(root, context, &calls);
+    let replacement_values = collect_replacement_values(&expressions);
+    let option_reads = collect_option_reads(&expressions, context, index, &calls);
     let namespace_uses =
         collect_namespace_uses(&expressions, &function_sources, &calls, &declarations);
     let returned_frame = function_sources.returned_frame(root, &calls, &declarations);
@@ -368,7 +423,16 @@ fn translate_index(
         .unwrap_or_default();
     let namespace_info_reads = collect_namespace_info_reads(&expressions, &declarations);
     let mut issues = translate_diagnostics(index);
+    issues.extend(shadowed_namespace_operators(context, index, &declarations));
     issues.extend(declarations.issues);
+    issues.extend(removals.issues);
+    issues.extend(caller_frame_writes(&expressions, &calls, context));
+    issues.extend(contradicted_declarations(
+        index,
+        &expressions,
+        &declarations.declarations,
+    ));
+    issues.extend(rebound_dispatch_state(index, &expressions, &function_calls));
     issues.extend(shadowed_control_forms(
         context,
         &nodes,
@@ -378,7 +442,14 @@ fn translate_index(
     ));
 
     let used_parameters = used_parameters(index);
-    let fixed_names = fixed_names(index, &calls, &effects);
+    let fixed_names = fixed_names(
+        index,
+        &expressions,
+        &calls,
+        &references,
+        &package_refs,
+        &effects,
+    );
     let pinned_defaults = pinned_defaults(root, &fixed_names);
     Ok(ParsedRFile {
         source,
@@ -398,6 +469,8 @@ fn translate_index(
                 calls,
                 active_bindings,
                 option_settings,
+                option_reads,
+                replacement_values,
                 effects: exact(effects),
                 namespace_info_reads,
                 namespace_uses,
@@ -449,6 +522,7 @@ fn collect_live_uses<'a>(
     index: &'a SemanticIndex,
     context: &OakParseContext,
     declarations: &Declarations,
+    removals: &Removals,
 ) -> Vec<LiveUse<'a>> {
     let mut live_uses = Vec::new();
     let syntax_uses = index
@@ -474,7 +548,7 @@ fn collect_live_uses<'a>(
             let range = use_site.range();
             let start = text_offset(range.start());
             let end = text_offset(range.end());
-            live_uses.push(LiveUse {
+            let mut live_use = LiveUse {
                 name,
                 start,
                 end,
@@ -482,7 +556,13 @@ fn collect_live_uses<'a>(
                 use_id,
                 callee_kind: callee_kind(index, scope, use_id),
                 phase,
-            });
+            };
+            if live_use.callee_kind == CalleeKind::DefinitelyLexical
+                && removals.may_unbind(index, &live_use)
+            {
+                live_use.callee_kind = CalleeKind::ConditionalFallthrough;
+            }
+            live_uses.push(live_use);
         }
     }
     live_uses
@@ -557,6 +637,28 @@ fn name_references(
                 phase: live_use.phase,
                 guards: Vec::new(),
                 span: TextRange::new(live_use.start, live_use.end),
+            })
+        })
+        .collect()
+}
+
+fn collect_replacement_values(expressions: &[AnyRExpression]) -> Vec<ReplacementValue> {
+    expressions
+        .iter()
+        .filter_map(|expression| {
+            let AnyRExpression::RBinaryExpression(assignment) = expression else {
+                return None;
+            };
+            let (left, right) = (assignment.left().ok()?, assignment.right().ok()?);
+            let (target, value) = match assignment.operator().ok()?.text_trimmed() {
+                "<-" | "=" | "<<-" => (left, right),
+                "->" | "->>" => (right, left),
+                _ => return None,
+            };
+            matches!(target, AnyRExpression::RCall(_)).then(|| ReplacementValue {
+                target: ast_span(&target),
+                span: ast_span(&value),
+                value: static_arg_of(&value),
             })
         })
         .collect()
