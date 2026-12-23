@@ -1,5 +1,6 @@
 use super::relocation::NamespaceCall;
 use crate::ir::NamespaceOperation;
+use crate::syntax::facts::Calls;
 use crate::syntax::{CallSite, CallableName, ParsedRFile, StaticArg};
 pub(super) use oak_semantic::arguments::{MatchScope, match_arguments};
 use std::collections::BTreeSet;
@@ -165,6 +166,20 @@ pub(super) fn affects_or_reads_the_session(package: &str, name: &str) -> bool {
                     name,
                     ".Deprecated"
                         | ".NotYetUsed"
+                        | ".libPaths"
+                        | "RNGkind"
+                        | "RNGversion"
+                        | "Sys.setFileTime"
+                        | "Sys.umask"
+                        | "addTaskCallback"
+                        | "attach"
+                        | "detach"
+                        | "file.create"
+                        | "file.mtime"
+                        | "removeTaskCallback"
+                        | "sample"
+                        | "sample.int"
+                        | "set.seed"
                         | "Sys.Date"
                         | "Sys.getlocale"
                         | "Sys.localeconv"
@@ -195,6 +210,31 @@ pub(super) fn affects_or_reads_the_session(package: &str, name: &str) -> bool {
                 )
         }
         "methods" => name == "show",
+        "stats" => matches!(
+            name,
+            "r2dtable"
+                | "rWishart"
+                | "rbeta"
+                | "rbinom"
+                | "rcauchy"
+                | "rchisq"
+                | "rexp"
+                | "rf"
+                | "rgamma"
+                | "rgeom"
+                | "rhyper"
+                | "rlnorm"
+                | "rlogis"
+                | "rmultinom"
+                | "rnbinom"
+                | "rnorm"
+                | "rpois"
+                | "rsignrank"
+                | "rt"
+                | "runif"
+                | "rweibull"
+                | "rwilcox"
+        ),
         "utils" => matches!(
             name,
             "str" | "timestamp" | "txtProgressBar" | "write.csv" | "write.csv2" | "write.table"
@@ -236,6 +276,30 @@ fn writes_to_a_file(call: &CallSite) -> bool {
         ),
         None => writes_a_file_by_default && call.arg_count() == 1 && call.arg_name(0).is_none(),
     }
+}
+
+pub(super) fn assigns_into_the_global_environment(calls: &Calls, call: &CallSite) -> bool {
+    let (formals, environments): (&[&str], &[&str]) = match call.callee.as_str() {
+        "assign" => (
+            &["x", "value", "pos", "envir", "inherits", "immediate"],
+            &["pos", "envir"],
+        ),
+        "delayedAssign" => (&["x", "value", "eval.env", "assign.env"], &["assign.env"]),
+        "makeActiveBinding" => (&["sym", "fun", "env"], &["env"]),
+        "list2env" => (&["x", "envir", "parent"], &["envir"]),
+        _ => return false,
+    };
+    environments.iter().any(|environment| {
+        matched_arg_index(call, formals, environment)
+            .and_then(|index| call.arguments.get(index))
+            .is_some_and(|argument| {
+                matches!(&argument.value, Some(StaticArg::Symbol(name)) if name.as_str() == ".GlobalEnv")
+                    || argument
+                        .span
+                        .and_then(|span| calls.spanning(span))
+                        .is_some_and(|environment| environment.callee == "globalenv")
+            })
+    })
 }
 
 pub(super) fn call_affects_or_reads_the_session(
