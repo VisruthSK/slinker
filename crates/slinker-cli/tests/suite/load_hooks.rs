@@ -107,6 +107,28 @@ fn an_active_binding_used_through_its_namespace_runs() {
 }
 
 #[test]
+fn an_assignment_that_reaches_the_namespace_runs_the_active_binding() {
+    for assignment in [
+        "assign('status', 1, inherits = TRUE)",
+        "base::assign('status', 1, inherits = TRUE)",
+        "assign('status', 1, inh = TRUE)",
+        "(function() assign('status', 1, envir = parent.frame(), inherits = TRUE))()",
+        "store <- assign; store('status', 1, inherits = TRUE)",
+    ] {
+        assert_blocks(
+            &format!(
+                "makeActiveBinding('status', function(value) announce(), environment(anchor)); {assignment}"
+            ),
+            "cat",
+        );
+    }
+    let fixture = fixture(
+        "makeActiveBinding('status', function(value) announce(), environment(anchor)); assign('status', 1); assign('status', 1, inherits = FALSE)",
+    );
+    assert_success(&fixture.build(), "a local assignment");
+}
+
+#[test]
 fn an_active_binding_read_by_another_one_runs() {
     assert_blocks(
         r#"
