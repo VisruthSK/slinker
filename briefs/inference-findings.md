@@ -37,10 +37,8 @@ load hook and not from the function used. The hook:
 cli's C code also needs a `SLINKER_NATIVE_SUMMARIES` entry, and `cli_boxx`, `cli_rule` and
 `cli_tree` have S4 class definitions slinker cannot read.
 
-**Open decision: may a Linked hook set an option?** If the real cli loaded first, the option
-already holds its handler and the Linked copy leaves it alone. If the Linked copy loads
-first, the real cli leaves the Linked handler in place. The result depends on load order,
-so this needs a rule that holds with cli absent, installed and already loaded.
+`--private-option cli::callr.condition_handler_cli_message` accepts the option setting. The
+hook's other effects still block.
 
 ## Calls through helpers
 

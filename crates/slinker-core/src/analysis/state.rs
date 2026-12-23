@@ -7,6 +7,7 @@ use super::invocation::InvocationModel;
 use super::namespace::NamespaceBuilder;
 use super::native::NativeBindingIndex;
 use super::need::{Schedule, WorkKey};
+use super::options::{OptionModel, PrivateOption};
 use super::parse_cache::ParseCache;
 use super::reflection::ReflectionFacts;
 use super::relocation::RelocationPlan;
@@ -79,6 +80,7 @@ pub(super) struct AnalysisOptions {
     pub(super) linked_packages: HashSet<PackageName>,
     pub(super) explicit_external_packages: HashSet<PackageName>,
     pub(super) root_description: Option<Arc<str>>,
+    pub(super) private_options: BTreeSet<PrivateOption>,
 }
 
 type ShadowBase = (usize, Arc<BTreeSet<BindingName>>);
@@ -89,6 +91,8 @@ pub(crate) struct AnalyzerState<P: PackageProvider> {
     >,
     pub(super) packages: TargetUniverse<P>,
     pub(super) linked_packages: HashSet<PackageName>,
+    pub(super) private_options: BTreeSet<PrivateOption>,
+    pub(super) options: Guarded<OptionModel>,
     pub(super) explicit_external_packages: HashSet<PackageName>,
     pub(super) threads: usize,
     pub(super) schedule: Schedule,
@@ -144,6 +148,8 @@ impl<P: PackageProvider> AnalyzerState<P> {
             calls: Guarded::default(),
             packages,
             linked_packages: options.linked_packages,
+            private_options: options.private_options,
+            options: Guarded::default(),
             explicit_external_packages: options.explicit_external_packages,
             threads: options.threads.max(1),
             schedule: options.schedule,
@@ -239,6 +245,9 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     continue;
                 }
                 if self.settle_caller_coverage()? {
+                    continue;
+                }
+                if self.settle_private_options()? {
                     continue;
                 }
                 self.settle_namespace_mutations()?;

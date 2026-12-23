@@ -725,6 +725,9 @@ impl<P: PackageProvider> AnalyzerState<P> {
         name: &str,
         span: &Span,
     ) {
+        if matches!(resolved, Resolution::Static(BindingTarget::Base)) {
+            self.option_value(from, current, binding, name, span);
+        }
         if matches!(resolved, Resolution::Static(BindingTarget::Base))
             && evaluates_its_arguments(name)
         {
@@ -878,6 +881,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 name,
             });
         }
+        self.option_call(site, expression, call)?;
         if matches!(
             call.callee.as_str(),
             "assign" | "delayedAssign" | "makeActiveBinding" | "unlockBinding"

@@ -97,6 +97,13 @@ struct UniverseArgs {
         help = "Select declared optional packages and link them in when reachable code uses them"
     )]
     linked: Vec<PackageName>,
+    #[arg(
+        long = "private-option",
+        value_name = "PKG::OPTION",
+        value_delimiter = ',',
+        help = "Keep an option that a linked package's .onLoad sets private to the generated package"
+    )]
+    private_options: Vec<slinker_core::analysis::PrivateOption>,
     #[arg(long, value_name = "N", default_value_t = DEFAULT_THREADS, help = "Analysis threads")]
     threads: NonZeroUsize,
 }
@@ -108,6 +115,7 @@ impl UniverseArgs {
             libraries: self.libraries.clone(),
             external: self.external.clone(),
             linked: self.linked.clone(),
+            private_options: self.private_options.clone(),
             threads: self.threads,
             cache: cache_location(),
             worker_executable: slinker_core::WorkerExecutable::CurrentProcess,

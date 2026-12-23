@@ -170,6 +170,24 @@ impl Replacement {
                 r_string(version.as_ref())
             ))),
             RelocationTarget::AbsentResource => Self::expression(r_string("")),
+            RelocationTarget::DroppedOption => {
+                Self::expression(RExpr::from("base::invisible(NULL)"))
+            }
+            RelocationTarget::RenamedOption => Self::expression(RExpr::new(format!(
+                "(function(...) {{ settings <- base::list(...); base::names(settings) <- base::paste0({}, base::names(settings)); base::options(settings) }})",
+                r_string(&private_option_prefix(program))
+            ))),
+            RelocationTarget::OptionLookup { names } => {
+                let names = names
+                    .iter()
+                    .map(|name| r_string(name).to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                Self::expression(RExpr::new(format!(
+                    "(function(x, default = NULL) {{ value <- base::getOption(x); if (base::is.null(value) && base::is.character(x) && base::length(x) == 1L && x %in% base::c({names})) value <- base::getOption(base::paste0({}, x)); if (base::is.null(value)) default else value }})",
+                    r_string(&private_option_prefix(program))
+                )))
+            }
             RelocationTarget::Resource { target } => {
                 let resource = program.resource(*target);
                 let package = program.package(resource.package).identity();
@@ -212,4 +230,9 @@ fn splice(original: &str, sites: &[(TextRange, Replacement)]) -> String {
         source.replace_range(range.start..range.end, &replacement.text());
     }
     source
+}
+
+fn private_option_prefix(program: &ProgramIr) -> String {
+    let root = program.package(program.root_package()).identity();
+    format!("slinker.{}.", root.name)
 }

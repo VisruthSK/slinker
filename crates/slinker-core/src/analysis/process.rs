@@ -592,6 +592,13 @@ impl<P: PackageProvider> AnalyzerState<P> {
             binding,
             lexical_environment,
         };
+        match self.hold_private_options(site, parsed) {
+            Some(remaining) => self.process_facts(site, &remaining),
+            None => self.process_facts(site, parsed),
+        }
+    }
+
+    pub(super) fn process_facts(&self, site: ParsedSite<'_>, parsed: &ParsedRFile) -> Result<()> {
         self.report_semantic_issues(site, parsed);
         for expression in &parsed.expressions {
             self.register_active_bindings(site, expression)?;
@@ -787,6 +794,15 @@ impl<P: PackageProvider> AnalyzerState<P> {
         let _span = profile::span(Probe::ProcessReferences);
         let enclosure_known = !site.lexical_environment.is_unsupported();
         for reference in &expression.references {
+            if reference.name == ".Options" {
+                self.option_value(
+                    site.node,
+                    site.package,
+                    Some(site.binding),
+                    &reference.name,
+                    &reference.span.in_source(site.source),
+                );
+            }
             if !self.guards_active(
                 site,
                 &reference.guards,

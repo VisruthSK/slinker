@@ -65,6 +65,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
 
     pub(super) fn finalize(self) -> Result<LinkIr> {
         self.finalize_function_arguments()?;
+        self.finalize_private_options();
         self.finalize_syntax_observations();
         let mut eager = HashSet::new();
         let mut pending = vec![self.root];
@@ -660,6 +661,11 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     }
                 }
                 PendingRelocation::AbsentResource { .. } => RelocationTarget::AbsentResource,
+                PendingRelocation::DroppedOption { .. } => RelocationTarget::DroppedOption,
+                PendingRelocation::RenamedOption { .. } => RelocationTarget::RenamedOption,
+                PendingRelocation::OptionLookup { names, .. } => RelocationTarget::OptionLookup {
+                    names: names.clone(),
+                },
                 PendingRelocation::RequireNamespace { loaded, .. } => {
                     RelocationTarget::RequireNamespace {
                         result: loaded.is_some(),
@@ -1077,8 +1083,13 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 Some(&observation.binding),
                 RejectCode::UnsupportedRootTransformation,
                 format!(
-                    "Linked load hook runs `{}`, whose effect on the R session slinker does not reproduce",
-                    observation.operation
+                    "Linked load hook runs `{}`, whose effect on the R session slinker does not reproduce{}",
+                    observation.operation,
+                    if &*observation.operation == "options" {
+                        "; `--private-option PKG::OPTION` accepts a statement that sets one option"
+                    } else {
+                        ""
+                    }
                 ),
                 Some(observation.span),
             );

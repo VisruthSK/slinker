@@ -28,6 +28,7 @@ mod context;
 mod declarations;
 mod guards;
 mod namespace;
+mod options;
 mod proofs;
 #[cfg(test)]
 #[path = "../../../tests/unit/syntax/oak/parser.rs"]
@@ -45,6 +46,7 @@ use namespace::{
     collect_active_bindings, collect_namespace_info_reads, collect_namespace_uses,
     namespace_access_facts,
 };
+use options::collect_option_settings;
 use proofs::is_base_call;
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -325,6 +327,7 @@ fn translate_index(
     let resource_refs = collect_resources(context, &calls);
     let active_bindings =
         collect_active_bindings(context, &calls, &values, &expressions, &if_regions);
+    let option_settings = collect_option_settings(root, context, &calls);
     let namespace_uses = collect_namespace_uses(&expressions, &values, &calls, &declarations);
     drop(guards_span);
 
@@ -383,6 +386,7 @@ fn translate_index(
                 resource_refs: exact(resource_refs),
                 calls,
                 active_bindings,
+                option_settings,
                 effects: exact(effects),
                 namespace_info_reads,
                 namespace_uses,

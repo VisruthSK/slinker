@@ -18,6 +18,7 @@ mod namespace;
 mod namespace_use;
 mod native;
 pub mod need;
+mod options;
 mod parse_cache;
 mod process;
 mod reflection;
@@ -30,7 +31,7 @@ mod state;
 use crate::Result;
 use crate::package::{PackageName, PackageProvider};
 use state::{AnalysisOptions, AnalyzerState};
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::sync::Arc;
 
 pub use diagnostic::{Diagnostic, Evidence, RejectCode};
@@ -47,6 +48,7 @@ pub use export::{
 pub use finalize::LinkIr;
 pub use graph::{Edge, EdgeKind, Graph, Node, NodeId, NodeKind};
 pub use need::{GenericId, LifecycleHook, Need, S3Id, Schedule};
+pub use options::PrivateOption;
 
 pub const ANALYSIS_STACK_BYTES: usize = 64 * 1024 * 1024;
 
@@ -65,6 +67,7 @@ impl<P: PackageProvider> Linker<P> {
                 provenance: true,
                 linked_packages: HashSet::new(),
                 explicit_external_packages: HashSet::new(),
+                private_options: BTreeSet::new(),
                 root_description: None,
             },
         }
@@ -102,6 +105,15 @@ impl<P: PackageProvider> Linker<P> {
         self.options
             .explicit_external_packages
             .extend(packages.into_iter().map(Into::into));
+        self
+    }
+
+    #[must_use]
+    pub fn with_private_options(
+        mut self,
+        options: impl IntoIterator<Item = PrivateOption>,
+    ) -> Self {
+        self.options.private_options.extend(options);
         self
     }
 

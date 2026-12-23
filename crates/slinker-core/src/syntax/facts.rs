@@ -207,6 +207,13 @@ pub enum StaticEnvironment {
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct OptionSetting {
+    pub name: Atom,
+    pub callee: TextRange,
+    pub statement: TextRange,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct ActiveBindingDef {
     pub name: Atom,
     pub target: StaticEnvironment,
@@ -324,9 +331,38 @@ pub struct ParsedExpression {
     pub resource_refs: Vec<ResourceRef>,
     pub calls: Calls,
     pub active_bindings: Vec<ActiveBindingDef>,
+    pub option_settings: Vec<OptionSetting>,
     pub effects: Vec<SyntaxEffect>,
     pub namespace_info_reads: Vec<NamespaceInfoRead>,
     pub namespace_uses: Vec<NamespaceUse>,
+}
+
+impl ParsedExpression {
+    pub(crate) fn split_off(&mut self, range: TextRange) -> Self {
+        fn split<T>(facts: &mut Vec<T>, inside: impl Fn(&T) -> bool) -> Vec<T> {
+            let (taken, left) = std::mem::take(facts).into_iter().partition(inside);
+            *facts = left;
+            taken
+        }
+        let within = |span: TextRange| range.contains_range(span);
+        Self {
+            references: split(&mut self.references, |fact| within(fact.span)),
+            quoted_names: split(&mut self.quoted_names, |fact| within(fact.span)),
+            package_refs: split(&mut self.package_refs, |fact| within(fact.span)),
+            resource_refs: split(&mut self.resource_refs, |fact| within(fact.span)),
+            calls: Calls(split(&mut self.calls.0, |fact| within(fact.span))),
+            active_bindings: split(&mut self.active_bindings, |fact| within(fact.span)),
+            option_settings: split(&mut self.option_settings, |fact| within(fact.statement)),
+            effects: split(&mut self.effects, |fact| within(fact.span)),
+            namespace_info_reads: split(&mut self.namespace_info_reads, |fact| within(fact.span)),
+            namespace_uses: split(&mut self.namespace_uses, |fact| within(fact.span)),
+            pinned_defaults: self.pinned_defaults.clone(),
+            parameters: self.parameters.clone(),
+            used_parameters: self.used_parameters.clone(),
+            fixed_names: self.fixed_names.clone(),
+            ..*self
+        }
+    }
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq)]

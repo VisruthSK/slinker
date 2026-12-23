@@ -161,6 +161,7 @@ pub struct LinkedFixture {
     directory: tempfile::TempDir,
     r_home: PathBuf,
     linked: PathBuf,
+    external: Option<PathBuf>,
     root: PathBuf,
 }
 
@@ -170,6 +171,7 @@ impl LinkedFixture {
         let fixture = Self {
             r_home: discover_r_home(),
             linked: directory.path().join("linkdep"),
+            external: None,
             root: directory.path().join("linkroot"),
             directory,
         };
@@ -178,10 +180,27 @@ impl LinkedFixture {
         fixture
     }
 
+    pub fn with_external(linked: (&str, &str), external: (&str, &str), root: (&str, &str)) -> Self {
+        let mut fixture = Self::new(linked, root);
+        let package = fixture.directory.path().join("extdep");
+        write_package(&package, "extdep", "tools", external);
+        write_package(&fixture.root, "linkroot", "linkdep, extdep", root);
+        fixture.external = Some(package);
+        fixture
+    }
+
     fn library(&self, name: &str, packages: &[&Path]) -> PathBuf {
         let library = self.directory.path().join(name);
-        fs::create_dir(&library).expect("library");
-        install_packages(&self.r_home, packages, &library);
+        if !library.exists() {
+            fs::create_dir(&library).expect("library");
+            let packages = self
+                .external
+                .iter()
+                .map(PathBuf::as_path)
+                .chain(packages.iter().copied())
+                .collect::<Vec<_>>();
+            install_packages(&self.r_home, &packages, &library);
+        }
         library
     }
 
@@ -190,24 +209,42 @@ impl LinkedFixture {
     }
 
     pub fn build(&self) -> Output {
+        self.build_with(&[])
+    }
+
+    pub fn build_with(&self, options: &[&str]) -> Output {
         let library = self.library("build", &[&self.linked]);
-        slinker(&[
+        let output = self.output();
+        let mut arguments = vec![
             "build".as_ref(),
             "--lib".as_ref(),
             library.as_os_str(),
             "--output".as_ref(),
-            self.output().as_os_str(),
-            self.root.as_os_str(),
-        ])
+            output.as_os_str(),
+        ];
+        arguments.extend(options.iter().map(OsStr::new));
+        arguments.push(self.root.as_os_str());
+        slinker(&arguments)
+    }
+
+    pub fn generated_code(&self) -> String {
+        tree(&self.output().join("R"))
+            .into_iter()
+            .map(|(_, contents)| String::from_utf8(contents).expect("generated code"))
+            .collect()
+    }
+
+    pub fn assert_generated_behavior(&self, behavior: &str) {
+        let absent = self.library("absent", &[&self.output()]);
+        run_r(&self.r_home, &absent, behavior);
     }
 
     pub fn assert_behavior(&self, behavior: &str) {
         let output = self.output();
         let original = self.library("original", &[&self.linked, &self.root]);
-        let absent = self.library("absent", &[&output]);
         let installed = self.library("installed", &[&self.linked, &output]);
         run_r(&self.r_home, &original, behavior);
-        run_r(&self.r_home, &absent, behavior);
+        self.assert_generated_behavior(behavior);
         run_r(&self.r_home, &installed, behavior);
         run_r(
             &self.r_home,

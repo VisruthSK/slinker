@@ -351,6 +351,11 @@ pub enum RelocationTarget {
         target: ResourceId,
     },
     AbsentResource,
+    DroppedOption,
+    RenamedOption,
+    OptionLookup {
+        names: BTreeSet<BindingName>,
+    },
     LoadedQuery,
     NamespaceArgument {
         package: PackageId,
