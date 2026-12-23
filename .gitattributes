@@ -1,3 +1,4 @@
 * text=auto
 *.R text eol=lf
 vendor/** text eol=lf
+.githooks/* text eol=lf

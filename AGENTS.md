@@ -223,6 +223,25 @@ Prefer symbol and reference navigation for code relationships. Use text search f
 
 Capture noisy logs and profiler output and inspect the relevant portions rather than injecting the entire output into context.
 
+## Development loop
+
+`cargo dev` holds the project's development commands. Run `cargo dev setup` once, and use
+these before writing a one-off script:
+
+| Command | Use |
+| --- | --- |
+| `cargo dev probe --dep 'f <- function(x) x' --run 'f(1)'` | Compare original and generated behavior with the dependency absent, and with a broken decoy of it installed or loaded. |
+| `cargo dev blockers cli::rule` | Count what blocks a package that uses a function, and what changed since the last run. |
+| `cargo dev cold cli::rule` | Run from an empty cache. Stops hangs and runaway memory. |
+| `cargo dev test NAME` | Run matching tests and print only failures. Add `--test FILE` to compile one test file. |
+| `cargo dev check` | Check formatting and lints. |
+| `cargo dev ci` | Summarize the pull request's checks and print the errors of failed jobs. |
+
+Find what causes a package's blockers before building a fix, and count again after it. One
+fix may clear nothing until another is in place.
+
+When you need the same script twice, add it here instead.
+
 ## Verification
 
 During iteration, run the narrowest check that exercises the changed behavior.
