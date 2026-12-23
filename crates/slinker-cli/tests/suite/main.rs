@@ -15,6 +15,7 @@ mod harp_runtime;
 mod load_hooks;
 mod load_members;
 mod native_soundness;
+mod non_function_callees;
 mod private_options;
 mod publication;
 mod quoted_code;
