@@ -27,3 +27,5 @@ serde = { version = "1.0.228", features = ["derive"], optional = true }
 smallvec = { version = "1.15.1" }
 stdext = { git = "https://github.com/posit-dev/ark", rev = "f9c03a51e6eee989b4d28a29fc8a6172ed2b9cac" }
 url = { version = "2.5.8" }
+
+[workspace]
