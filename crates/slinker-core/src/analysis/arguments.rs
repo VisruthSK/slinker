@@ -171,22 +171,30 @@ pub(super) fn takes_a_function(callee: &str) -> bool {
         )
 }
 
-pub(super) fn builds_code(call: &CallSite) -> bool {
-    matches!(
-        call.callee.as_str(),
-        "alist"
-            | "as.call"
-            | "as.name"
-            | "as.symbol"
-            | "bquote"
-            | "call"
-            | "expression"
-            | "parse"
-            | "quote"
-            | "str2expression"
-            | "str2lang"
-            | "substitute"
-    )
+pub(super) fn builds_code_from_unread_names(calls: &Calls, call: &CallSite) -> bool {
+    match call.callee.as_str() {
+        "parse" | "str2expression" | "str2lang" => true,
+        "call" => !matches!(
+            matched_static_arg(call, &["name"], "name"),
+            Some(StaticArg::String(_))
+        ),
+        "as.name" | "as.symbol" => !matches!(
+            matched_static_arg(call, &["x"], "x"),
+            Some(StaticArg::String(_))
+        ),
+        "as.call" => call
+            .arg_span(0)
+            .and_then(|span| calls.spanning(*span))
+            .is_none_or(|list| {
+                list.callee != "list"
+                    || list
+                        .arguments
+                        .iter()
+                        .filter_map(|argument| calls.spanning(argument.span?))
+                        .any(|element| builds_code_from_unread_names(calls, element))
+            }),
+        _ => false,
+    }
 }
 
 pub(super) fn affects_or_reads_the_session(package: &str, name: &str) -> bool {

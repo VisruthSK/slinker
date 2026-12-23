@@ -1,10 +1,10 @@
 use super::arguments::{
-    affects_or_reads_the_session, assigns_into_the_global_environment, builds_code,
-    call_affects_or_reads_the_session, declared_callables, declared_strings, default_function,
-    evaluates_its_arguments, matched_arg_index, matched_static_arg, namespace_formal,
-    only_package_argument, queries_the_library_or_session, reflective_name_formals,
-    returns_a_namespace, static_package_arg, static_string_arg, takes_a_function,
-    takes_a_package_name,
+    affects_or_reads_the_session, assigns_into_the_global_environment,
+    builds_code_from_unread_names, call_affects_or_reads_the_session, declared_callables,
+    declared_strings, default_function, evaluates_its_arguments, matched_arg_index,
+    matched_static_arg, namespace_formal, only_package_argument, queries_the_library_or_session,
+    reflective_name_formals, returns_a_namespace, static_package_arg, static_string_arg,
+    takes_a_function, takes_a_package_name,
 };
 use super::discovery::Discovered;
 use super::dynamic_names::{CreatedName, CreatorOperation, NameCreator};
@@ -1256,7 +1256,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
             ),
             "do.call" if passes_code(expression, call) => (
                 RejectCode::SemanticAmbiguity,
-                "do.call() evaluates code in its argument list",
+                "do.call() evaluates code in its argument list whose names slinker cannot read",
             ),
             _ => return,
         };
@@ -1761,11 +1761,10 @@ fn passes_code(expression: &ParsedExpression, call: &CallSite) -> bool {
         return false;
     };
     !keeps_code_quoted
-        && (builds_code(list)
-            || matches!(list.callee.as_str(), "c" | "list")
-                && list
-                    .arguments
-                    .iter()
-                    .filter_map(|argument| expression.calls.spanning(argument.span?))
-                    .any(builds_code))
+        && matches!(list.callee.as_str(), "c" | "list")
+        && list
+            .arguments
+            .iter()
+            .filter_map(|argument| expression.calls.spanning(argument.span?))
+            .any(|element| builds_code_from_unread_names(&expression.calls, element))
 }
