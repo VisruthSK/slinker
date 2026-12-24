@@ -152,6 +152,7 @@ const FRAME_REBINDING_CALLEES: &[&str] = &[
     "as.environment",
     "pos.to.env",
     "environment<-",
+    "~",
 ];
 
 fn fetches_functions_by_name(callee: &str) -> bool {
