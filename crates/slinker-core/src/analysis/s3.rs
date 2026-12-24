@@ -303,6 +303,10 @@ impl<P: PackageProvider> AnalyzerState<P> {
         Ok(self.work.pending() != 0)
     }
 
+    pub(super) fn open_dispatch(&self) {
+        self.s3.lock().universe.open();
+    }
+
     fn expand_unclassified_dispatch(&self) -> Result<()> {
         loop {
             let mut expanded = false;

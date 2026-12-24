@@ -141,6 +141,18 @@ pub enum NativeSafety {
     Unsupported(Vec<String>),
 }
 
+impl NativeFacts {
+    pub fn may_run_r(&self) -> bool {
+        !self.callbacks.is_empty() || self.returned_classes.is_none()
+    }
+}
+
+impl NativeRoutineSummary {
+    pub fn may_run_r(&self) -> bool {
+        !self.callback_arguments.is_empty() || self.returned_classes.is_none()
+    }
+}
+
 #[derive(Clone, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
 pub struct NativeRegistration {
     pub prefix: String,

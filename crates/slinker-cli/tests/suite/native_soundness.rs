@@ -515,6 +515,30 @@ fn compiled_code_calls_the_function_it_names() {
 }
 
 #[test]
+fn compiled_code_that_replaces_a_local_helper_still_finds_every_method() {
+    let fixture = Fixture::with_source(
+        "format.thing <- function(x, ...) 'thing'\nrun <- function() { helper <- function(y) 'closure'; .Call(C_run, function() 1); y <- 1; class(y) <- 'thing'; helper(y) }\n",
+        &routine(
+            "",
+            "Rf_defineVar(Rf_install(\"helper\"), Rf_findFun(Rf_install(\"format\"), R_BaseEnv), R_ClosureEnv(x));\n    return R_NilValue;",
+        ),
+    );
+    fixture.compare_calling_r("stopifnot(identical(nativeroot::run(), 'thing'))");
+}
+
+#[test]
+fn compiled_code_that_calls_a_base_generic_finds_every_method() {
+    let fixture = Fixture::with_source(
+        "format.thing <- function(x, ...) 'thing'\nrun <- function() { y <- 1; class(y) <- 'thing'; .Call(C_run, function() y) }\n",
+        &routine(
+            "",
+            "SEXP call = PROTECT(Rf_lang2(Rf_install(\"format\"), Rf_install(\"y\")));\n    SEXP result = PROTECT(Rf_eval(call, R_ClosureEnv(x)));\n    UNPROTECT(2);\n    return result;",
+        ),
+    );
+    fixture.compare_calling_r("stopifnot(identical(nativeroot::run(), 'thing'))");
+}
+
+#[test]
 fn compiled_code_calls_the_function_named_by_the_end_of_a_longer_string() {
     let fixture = Fixture::with_source(
         "addone <- function(x) x + 1L\nrun <- function() .Call(C_run, environment())\n",
