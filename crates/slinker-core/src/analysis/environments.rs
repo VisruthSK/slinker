@@ -1,11 +1,14 @@
 use super::arguments::{MatchScope, match_arguments};
 use super::reflection::ProcessObservation;
-use super::s3::CallableId;
+use super::s3::{CallableId, callable_target};
 use super::state::{AnalyzerState, ParsedSite};
 use crate::Result;
 use crate::analysis::{Need, NodeId, RejectCode};
 use crate::package::{Atom, PackageId, PackageProvider};
-use crate::syntax::{CallArgument, EnvironmentOrigins, ParsedExpression, Span, StaticArg};
+use crate::syntax::{
+    CallArgument, CallSite, CalledFunction, CalleeKind, EnvironmentOrigins, FunctionOrigin,
+    ParsedExpression, Span, StaticArg,
+};
 use std::collections::HashMap;
 
 #[derive(Default)]
@@ -24,9 +27,16 @@ struct FunctionEnvironments {
 }
 
 struct Write {
+    kind: WriteKind,
     operation: Atom,
     span: Span,
     sources: Sources,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WriteKind {
+    Performed,
+    LeftToAnUnidentifiedFunction,
 }
 
 struct Pass {
@@ -168,6 +178,15 @@ impl EnvironmentModel {
     }
 }
 
+fn hides_its_function(call: &CallSite) -> bool {
+    call.callee_kind != CalleeKind::DefinitelyExternal
+        && !call.callee_functions.as_deref().is_some_and(|functions| {
+            functions.iter().all(|function| {
+                matches!(function, CalledFunction::Written(FunctionOrigin::Literal))
+            })
+        })
+}
+
 fn is_dots(argument: &CallArgument) -> bool {
     argument.name.is_none()
         && matches!(&argument.value, Some(StaticArg::Symbol(symbol)) if symbol == "...")
@@ -188,6 +207,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 continue;
             }
             written.push(Write {
+                kind: WriteKind::Performed,
                 operation: write.operation.clone(),
                 span: write.span.in_source(site.source),
                 sources: self.environment_sources(site, expression, &write.origins)?,
@@ -201,18 +221,26 @@ impl<P: PackageProvider> AnalyzerState<P> {
             if !self.guards_active(site, &call.guards, &call.span.in_source(site.source))? {
                 continue;
             }
-            let Some(callee) = self.call_target(
+            let mut sources = self.environment_sources(site, expression, &pass.origins)?;
+            sources.known.is_frame |= pass.origins.is_own;
+            let fact = self.resolved_call(
                 site.source,
                 site.package,
                 site.image,
                 site.lexical_environment,
                 call,
-            )?
-            else {
+            )?;
+            let Some(callee) = fact.target().and_then(callable_target) else {
+                if fact.base() || hides_its_function(call) {
+                    written.push(Write {
+                        kind: WriteKind::LeftToAnUnidentifiedFunction,
+                        operation: call.callee.clone(),
+                        span: call.span.in_source(site.source),
+                        sources,
+                    });
+                }
                 continue;
             };
-            let mut sources = self.environment_sources(site, expression, &pass.origins)?;
-            sources.known.is_frame |= pass.origins.is_own;
             passed.push(Pass {
                 callee,
                 names: call
@@ -293,13 +321,24 @@ impl<P: PackageProvider> AnalyzerState<P> {
             let callable = function.callable();
             for write in &function.written {
                 let reach = reached.of(&callable, &write.sources);
-                if reach.is_frame && !write.sources.known.is_frame {
+                let is_reported =
+                    write.kind == WriteKind::Performed && write.sources.known.is_frame;
+                if reach.is_frame && !is_reported {
+                    let message = match write.kind {
+                        WriteKind::Performed => {
+                            format!("`{}` changes its caller's variables", write.operation)
+                        }
+                        WriteKind::LeftToAnUnidentifiedFunction => format!(
+                            "`{}` hands a function's variables to a function slinker cannot identify, which can change them",
+                            write.operation
+                        ),
+                    };
                     self.diagnostic(
                         function.node,
                         function.package,
                         Some(&function.binding),
                         RejectCode::SemanticAmbiguity,
-                        format!("`{}` changes its caller's variables", write.operation),
+                        message,
                         Some(write.span.clone()),
                     );
                 }

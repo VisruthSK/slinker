@@ -180,3 +180,41 @@ fn root_namespace_metadata_lists_imports_and_methods_as_installed() {
         "imports <- linkroot::imports(); stopifnot(identical(names(imports), c('base', 'linkdep', 'stats')), setequal(imports$linkdep, c('gen', 'unused')), identical(unname(imports$stats), 'median')); methods <- linkroot::methods(); stopifnot(identical(methods[, 2L], c('first', 'second', 'third', 'fourth', 'fifth')), identical(methods[, 4L], c(NA, NA, 'tinylate', NA, 'linkdep')))",
     );
 }
+
+#[test]
+fn an_import_named_like_a_base_function_replaces_it_in_root_code() {
+    let fixture = LinkedFixture::with_external(
+        (
+            "export(all, make)\n",
+            "all <- function(...) 'linked all'\nmake <- function() { result <- 'made any'; function(...) result }\n",
+        ),
+        (
+            "export(length)\n",
+            "length <- function(x) 'external length'\n",
+        ),
+        (
+            "importFrom(linkdep, all, make)\nimportFrom(extdep, length)\nexport(use)\n",
+            "any <- make()\nuse <- function() list(all(TRUE), length(1:3), any(FALSE))\n",
+        ),
+    );
+    assert_success(
+        &fixture.build_with(&["--external", "extdep"]),
+        "build imports named like base functions",
+    );
+    fixture.assert_behavior(
+        "stopifnot(identical(linkroot::use(), list('linked all', 'external length', 'made any')))",
+    );
+}
+
+#[test]
+fn the_root_hook_sees_the_call_that_r_makes() {
+    let fixture = LinkedFixture::new(
+        ("export(run)\n", "run <- function() 1\n"),
+        (
+            "importFrom(linkdep, run)\nexport(use)\n",
+            "state <- new.env()\n.onLoad <- function(libname, pkgname) state$call <- deparse(sys.call())\nuse <- function() { run(); state$call }\n",
+        ),
+    );
+    assert_success(&fixture.build(), "build a Root hook that reads its call");
+    fixture.assert_behavior("stopifnot(identical(linkroot::use(), 'fun(libname, pkgname)'))");
+}

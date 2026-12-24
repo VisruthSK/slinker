@@ -79,6 +79,13 @@ fn a_load_hook_may_not_change_the_session() {
         ("attach(list(hook = 1))", "attach"),
         ("state$option <- .libPaths()", ".libPaths"),
         ("state$option <- file.mtime('hook')", "file.mtime"),
+        ("state$option <- file.info('hook')$mtime", "file.info"),
+        (
+            "state$option <- utils::fileSnapshot(tempdir())$info",
+            "fileSnapshot",
+        ),
+        ("state$option <- runif(1)", "runif"),
+        ("str(1)", "str"),
         ("Sys.umask('077')", "Sys.umask"),
         ("file.create(tempfile())", "file.create"),
         ("Sys.setFileTime('hook', 0)", "Sys.setFileTime"),
@@ -88,6 +95,66 @@ fn a_load_hook_may_not_change_the_session() {
     ] {
         assert_blocks(effect, operation);
     }
+}
+
+#[test]
+fn a_load_hook_may_not_change_the_global_environment_it_holds() {
+    for (effect, operation) in [
+        (
+            "global <- globalenv(); assign('hook', 1, envir = global)",
+            "assign",
+        ),
+        ("global <- globalenv(); global$hook <- 1", "<-"),
+        ("global <- .GlobalEnv; global[['hook']] <- 1", "<-"),
+        ("global <- as.environment(1); global$hook <- 1", "<-"),
+        ("held <- list(e = globalenv()); held$e$hook <- 1", "<-"),
+        ("rm(list = 'hook', envir = globalenv())", "rm"),
+        ("local(hook <- 1, envir = globalenv())", "local"),
+        ("(function(e) e$hook <- 1)(globalenv())", "<-"),
+        ("put <- function(e) e$hook <- 1; put(globalenv())", "<-"),
+    ] {
+        assert_blocks(effect, operation);
+    }
+}
+
+#[test]
+fn a_load_hook_may_not_change_the_global_environment_through_a_helper() {
+    for helper in [
+        "put <- function(e) e$hook <- 1\n.onLoad <- function(libname, pkgname) put(globalenv())\n",
+        "put <- function(e = globalenv()) e$hook <- 1\n.onLoad <- function(libname, pkgname) put()\n",
+        "global <- function() globalenv()\n.onLoad <- function(libname, pkgname) { e <- global(); e$hook <- 1 }\n",
+    ] {
+        let fixture = LinkedFixture::new(
+            (
+                "export(run)\n",
+                &format!("{helper}run <- function() NULL\n"),
+            ),
+            (
+                "importFrom(linkdep, run)\nexport(use)\n",
+                "use <- function() run()\n",
+            ),
+        );
+        let result = fixture.build();
+        assert!(!result.status.success(), "{helper} was accepted");
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert!(stderr.contains("Linked load hook runs `<-`"), "{stderr}");
+    }
+}
+
+#[test]
+fn a_function_that_only_runs_later_may_change_the_global_environment() {
+    let fixture = LinkedFixture::new(
+        (
+            "export(run)\n",
+            "state <- new.env()\n.onLoad <- function(libname, pkgname) state$loaded <- TRUE\nrun <- function() { global <- globalenv(); global$later <- state$loaded; get('later', envir = globalenv()) }\n",
+        ),
+        (
+            "importFrom(linkdep, run)\nexport(use)\n",
+            "use <- function() run()\n",
+        ),
+    );
+    assert_success(&fixture.build(), "build a run-time global assignment");
+    fixture.assert_behavior("stopifnot(linkroot::use())");
 }
 
 #[test]

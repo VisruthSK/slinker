@@ -24,6 +24,18 @@ functions <- list()
     )
   }
 }
+.slinker_declare <- function(root, names) {
+  for (name in names) {
+    assign(name, function(...) NULL, envir = parent.env(root))
+  }
+  not_from_base <- rep("", length(names))
+  names(not_from_base) <- names
+  setNamespaceInfo(
+    root,
+    "imports",
+    c(getNamespaceInfo(root, "imports"), list(base = not_from_base))
+  )
+}
 .slinker_new_namespace <- function(key, name, version) {
   imports <- new.env(parent = .BaseNamespaceEnv, hash = TRUE)
   attr(imports, "name") <- paste0("imports:", name)

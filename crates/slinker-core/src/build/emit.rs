@@ -6,7 +6,7 @@ use crate::ir::{
     PayloadDependency, ProgramIr, RegisteredNamespace, RemovedImportIr, S3RegistrationId,
 };
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) const RUNTIME_FILE: &str = "00-slinker-runtime.R";
 const GENERATED_RUNTIME: &str = include_str!("runtime.R");
@@ -125,6 +125,14 @@ fn root_closures_source(
 ) -> Result<String, BuildContextError> {
     let root_on_load = program.root_artifact().on_load;
     let mut source = String::new();
+    let bound_at_load = names_bound_at_load(program);
+    if !bound_at_load.is_empty() {
+        emit!(
+            source,
+            "{ROOT_RUNTIME_BINDING}[[\".slinker_declare\"]](base::environment(), {})\n",
+            r_vector(bound_at_load.into_iter().map(BindingName::as_str))
+        );
+    }
     for (name, binding, code_id) in namespace_functions(program, program.root_namespace()) {
         let name = if Some(binding) == root_on_load {
             ROOT_ON_LOAD_BINDING
@@ -144,6 +152,28 @@ fn root_closures_source(
         }
     }
     Ok(source)
+}
+
+fn names_bound_at_load(program: &ProgramIr) -> BTreeSet<&BindingName> {
+    let imports = program
+        .root_artifact()
+        .load
+        .after_activation()
+        .imports()
+        .iter()
+        .map(|import| &import.local);
+    let restored = program
+        .root_namespace()
+        .bindings
+        .iter()
+        .filter(|(_, binding)| {
+            !matches!(
+                program.binding(**binding).state,
+                LinkBindingState::Source { .. }
+            )
+        })
+        .map(|(name, _)| name);
+    imports.chain(restored).collect()
 }
 
 fn function_definition<'a>(
@@ -223,10 +253,10 @@ fn emit_bootstrap(out: &mut String, program: &ProgramIr) {
     if program.root_artifact().on_load.is_some() {
         emit!(
             out,
-            "  assign(\".onLoad\", get({}, envir = root, inherits = FALSE), envir = root)",
+            "  fun <- get({}, envir = root, inherits = FALSE)",
             r_string(ROOT_ON_LOAD_BINDING)
         );
-        out.push_str("  get(\".onLoad\", envir = root, inherits = FALSE)(libname, pkgname)\n");
+        out.push_str("  assign(\".onLoad\", fun, envir = root)\n  fun(libname, pkgname)\n");
     }
     out.push_str("}\n");
 }

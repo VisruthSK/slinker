@@ -350,6 +350,15 @@ pub(super) fn affects_or_reads_the_session(package: &str, name: &str) -> bool {
     }
 }
 
+pub(super) fn attached_provider(name: &str) -> Option<&'static str> {
+    ["methods", "stats", "utils"].into_iter().find(|package| {
+        affects_or_reads_the_session(package, name)
+            || has_call_rules(package, name)
+            || takes_a_package_name(package, name)
+            || queries_the_library_or_session(package, name)
+    })
+}
+
 fn writes_to_a_file(call: &CallSite) -> bool {
     let (formals, writes_a_file_by_default): (&[&str], _) = match call.callee.as_str() {
         "write" => (&["x", "file", "ncolumns", "append", "sep"], true),

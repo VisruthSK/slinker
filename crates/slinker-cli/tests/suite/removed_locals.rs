@@ -111,12 +111,61 @@ fn removing_a_computed_name_from_another_environment_builds() {
 }
 
 #[test]
+fn a_helper_that_removes_from_the_frame_it_is_given_blocks() {
+    let fixture = fixture(
+        "fn <- function() 'namespace'\ndrop <- function(frame) rm('fn', envir = frame)\nrun <- function() { fn <- function() 'local'; drop(environment()); fn() }\n",
+    );
+    let result = fixture.build();
+    assert!(
+        !result.status.success(),
+        "removal through a helper was accepted"
+    );
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(
+        stderr.contains("changes its caller's variables"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn a_helper_may_change_an_environment_that_is_not_a_frame() {
+    let fixture = fixture(
+        r#"
+put <- function(store, value) store$value <- value
+label <- function(frame, parts) { parts$label <- class(frame); parts$label }
+make <- function() { self <- environment(); self$count <- 1; self }
+run <- function() {
+  store <- new.env()
+  put(store, 2)
+  counter <- make()
+  counter$count <- 3
+  list(store$value, counter$count, label(parent.frame(), list()))
+}
+"#,
+    );
+    assert_success(&fixture.build(), "build helpers that change no frame");
+    fixture.assert_behavior("stopifnot(identical(linkroot::use(), list(2, 3, 'environment')))");
+}
+
+#[test]
 fn changing_a_callers_variables_blocks() {
     for change in [
         "drop <- function() rm('fn', envir = parent.frame())",
         "drop <- function(frame = parent.frame()) rm('fn', envir = frame)",
         "drop <- function() assign('fn', 'hidden', envir = parent.frame())",
         "drop <- function() { frame <- parent.frame(); frame$fn <- 'hidden' }",
+        "drop <- function() { frame <- sys.frame(-1); frame$fn <- 'hidden' }",
+        "drop <- function() { frame <- identity(parent.frame()); frame$fn <- 'hidden' }",
+        "drop <- function() { held <- list(frame = parent.frame()); held$frame$fn <- 'hidden' }",
+        "drop <- function() { put <- function(frame) frame$fn <- 'hidden'; put(parent.frame()) }",
+        "put <- function(frame) rm('fn', envir = frame)\ndrop <- function() put(parent.frame())",
+        "put <- function(frame) frame$fn <- 'hidden'\ndrop <- function() put(parent.frame())",
+        "put <- function(frame) frame[['fn']] <- 'hidden'\npass <- function(to) put(to)\ndrop <- function() pass(parent.frame())",
+        "put <- function(frame) frame$fn <- 'hidden'\npass <- function(...) put(...)\ndrop <- function() pass(parent.frame())",
+        "put <- function(frame) frame$fn <- 'hidden'\ndrop <- function(frame = parent.frame()) put(frame)",
+        "put <- function(name, frame) rm(list = name, envir = frame)\ndrop <- function() put(frame = parent.frame(), 'fn')",
+        "above <- function() parent.frame(2)\ndrop <- function() { frame <- above(); frame$fn <- 'hidden' }",
+        "same <- function(frame) frame\ndrop <- function() { frame <- same(parent.frame()); frame$fn <- 'hidden' }",
     ] {
         let fixture = fixture(&format!(
             "fn <- function(x) 'namespace'\nhidden <- function(x) 'hidden'\n{change}\nrun <- function() {{ fn <- function(x) 'local'; drop(); lapply(1, fn)[[1]] }}\n"
@@ -127,6 +176,26 @@ fn changing_a_callers_variables_blocks() {
         let stderr = String::from_utf8_lossy(&result.stderr);
         assert!(
             stderr.contains("changes its caller's variables"),
+            "{stderr}"
+        );
+    }
+}
+
+#[test]
+fn handing_a_callers_frame_to_an_unidentified_function_blocks() {
+    for change in [
+        "drop <- function(change = put) change(parent.frame())",
+        "drop <- function() do.call(put, list(parent.frame()))",
+        "drop <- function() lapply('fn', put, frame = parent.frame())",
+    ] {
+        let fixture = fixture(&format!(
+            "fn <- function(x) 'namespace'\nput <- function(frame, name) frame$fn <- 'hidden'\n{change}\nrun <- function() {{ fn <- function(x) 'local'; drop(); fn(1) }}\n"
+        ));
+        let result = fixture.build();
+        assert!(!result.status.success(), "{change} was accepted");
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert!(
+            stderr.contains("to a function slinker cannot identify"),
             "{stderr}"
         );
     }

@@ -147,6 +147,9 @@ impl<'a> Environments<'a> {
                     self.trace_name(name, part, visited, origins);
                 }
             }
+            AnyRExpression::RDots(_) | AnyRExpression::RDotDotI(_) => {
+                self.trace_name("...".to_owned(), part, visited, origins);
+            }
             AnyRExpression::RParenthesizedExpression(inner) => {
                 if let Ok(inner) = inner.body() {
                     self.trace(&inner, part, visited, origins);
@@ -248,6 +251,9 @@ impl<'a> Environments<'a> {
             ("environment", Part::Value) if values.is_empty() => origins.is_own = true,
             ("globalenv", Part::Value) => origins.is_global = true,
             ("sys.frame", Part::Value) => match values.first() {
+                Some(value) if value.syntax().text_trimmed() == "sys.nframe()" => {
+                    origins.is_own = true;
+                }
                 Some(value) if value.syntax().text_trimmed() != "0" => {
                     origins.is_caller = true;
                 }
@@ -328,7 +334,8 @@ impl<'a> Environments<'a> {
         let Some(site) = self.calls.spanning(ast_span(expression)) else {
             return Vec::new();
         };
-        if is_base_call(self.context, site) {
+        let is_base = is_base_call(self.context, site);
+        if is_base && !applies_a_function(&site.callee) {
             return Vec::new();
         }
         site.arguments
@@ -337,7 +344,15 @@ impl<'a> Environments<'a> {
             .filter_map(|(argument, syntax)| {
                 let value =
                     argument_values(call).find(|value| syntax.span == Some(ast_span(value)))?;
-                let origins = self.of(&value);
+                let mut origins = self.of(&value);
+                if is_base {
+                    if site.callee == "do.call"
+                        && (argument == 3 || syntax.name.as_deref() == Some("envir"))
+                    {
+                        return None;
+                    }
+                    self.trace(&value, Part::Element, &mut Visited::new(), &mut origins);
+                }
                 (!origins.is_empty()).then(|| PassedEnvironment {
                     call: site.id(),
                     argument,
@@ -346,6 +361,13 @@ impl<'a> Environments<'a> {
             })
             .collect()
     }
+}
+
+fn applies_a_function(callee: &str) -> bool {
+    matches!(
+        callee,
+        "Filter" | "Map" | "Reduce" | "do.call" | "lapply" | "mapply" | "sapply" | "vapply"
+    )
 }
 
 fn argument_values(call: &RCall) -> impl Iterator<Item = AnyRExpression> {
