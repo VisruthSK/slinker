@@ -67,6 +67,16 @@ fn islandcodes_links_countrycode() {
 }
 
 #[test]
+fn fauxpas_links_whisker() {
+    LinkedSuite {
+        package: "fauxpas",
+        linked: &["whisker"],
+        checks: &[Check::Testthat],
+    }
+    .assert_links();
+}
+
+#[test]
 fn rslurm_blocks_on_escaping_namespaces() {
     LinkedSuite {
         package: "rslurm",
