@@ -146,7 +146,7 @@ fn a_function_that_only_runs_later_may_change_the_global_environment() {
     let fixture = LinkedFixture::new(
         (
             "export(run)\n",
-            "state <- new.env()\n.onLoad <- function(libname, pkgname) state$loaded <- TRUE\nrun <- function() { global <- globalenv(); global$later <- state$loaded; get('later', envir = globalenv()) }\n",
+            "state <- new.env()\n.onLoad <- function(libname, pkgname) state$loaded <- TRUE\nrun <- function() { global <- globalenv(); global$later <- state$loaded; global$later }\n",
         ),
         (
             "importFrom(linkdep, run)\nexport(use)\n",

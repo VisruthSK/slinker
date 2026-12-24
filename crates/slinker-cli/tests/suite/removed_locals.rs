@@ -186,6 +186,7 @@ fn handing_a_callers_frame_to_an_unidentified_function_blocks() {
     for change in [
         "drop <- function(change = put) change(parent.frame())",
         "drop <- function() do.call(put, list(parent.frame()))",
+        "drop <- function() do.call(rm, list('fn', envir = parent.frame()))",
         "drop <- function() lapply('fn', put, frame = parent.frame())",
     ] {
         let fixture = fixture(&format!(

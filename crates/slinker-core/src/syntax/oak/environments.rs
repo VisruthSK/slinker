@@ -1,4 +1,4 @@
-use super::census::{node_name, parameter_name, statement_expressions};
+use super::census::{argument_name, node_name, parameter_name, statement_expressions};
 use super::enclosures::{replaced_object, replacement_target};
 use super::{OakParseContext, ast_span, is_base_call, outer_function};
 use crate::package::Atom;
@@ -6,7 +6,7 @@ use crate::syntax::facts::{
     CallArgument, CallSite, CalleeKind, Calls, EnvironmentFlows, EnvironmentOrigins,
     PassedEnvironment, SemanticIssue, SemanticIssueKind, WrittenEnvironment,
 };
-use air_r_syntax::{AnyRExpression, RCall, RFunctionDefinition};
+use air_r_syntax::{AnyRExpression, RArgument, RCall, RFunctionDefinition};
 use biome_rowan::{AstNode, AstSeparatedList};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -327,6 +327,46 @@ impl<'a> Environments<'a> {
         written
     }
 
+    fn applied_base_function(&self, call: &RCall, applier: &str) -> Option<String> {
+        let (formal, position) = match applier {
+            "do.call" => ("what", 0),
+            "lapply" | "sapply" | "vapply" => ("FUN", 1),
+            "mapply" => ("FUN", 0),
+            _ => ("f", 0),
+        };
+        let arguments = call
+            .arguments()
+            .ok()?
+            .items()
+            .iter()
+            .filter_map(std::result::Result::ok)
+            .collect::<Vec<_>>();
+        let name_of = |argument: &RArgument| {
+            argument
+                .name_clause()
+                .and_then(|clause| argument_name(&clause.name().ok()?))
+        };
+        let function = arguments
+            .iter()
+            .find(|argument| name_of(argument).as_deref() == Some(formal))
+            .or_else(|| {
+                arguments
+                    .iter()
+                    .filter(|argument| name_of(argument).is_none())
+                    .nth(position)
+            })?
+            .value()?;
+        if let AnyRExpression::RNamespaceExpression(access) = &function {
+            let package = node_name(&access.left().ok()?)?;
+            return (package == "base").then(|| node_name(&access.right().ok()?))?;
+        }
+        let name = node_name(&function)?;
+        let is_local = self.assigned.contains_key(&name)
+            || self.parameters.contains(&name)
+            || self.nested_parameters.contains(&name);
+        (!is_local && self.context.resolves_to_base(&name)).then_some(name)
+    }
+
     fn passed_by(&self, expression: &AnyRExpression) -> Vec<PassedEnvironment> {
         let AnyRExpression::RCall(call) = expression else {
             return Vec::new();
@@ -336,6 +376,15 @@ impl<'a> Environments<'a> {
         };
         let is_base = is_base_call(self.context, site);
         if is_base && !applies_a_function(&site.callee) {
+            return Vec::new();
+        }
+        let applied = is_base
+            .then(|| self.applied_base_function(call, &site.callee))
+            .flatten();
+        if applied
+            .as_deref()
+            .is_some_and(|name| !writes_an_environment(name))
+        {
             return Vec::new();
         }
         site.arguments
@@ -352,6 +401,9 @@ impl<'a> Environments<'a> {
                         return None;
                     }
                     self.trace(&value, Part::Element, &mut Visited::new(), &mut origins);
+                    if applied.is_some() {
+                        origins.is_own = false;
+                    }
                 }
                 (!origins.is_empty()).then(|| PassedEnvironment {
                     call: site.id(),
@@ -361,6 +413,26 @@ impl<'a> Environments<'a> {
             })
             .collect()
     }
+}
+
+fn writes_an_environment(name: &str) -> bool {
+    applies_a_function(name)
+        || matches!(
+            name,
+            "[[<-"
+                | "$<-"
+                | "assign"
+                | "delayedAssign"
+                | "eval"
+                | "evalq"
+                | "list2env"
+                | "load"
+                | "local"
+                | "makeActiveBinding"
+                | "remove"
+                | "rm"
+                | "sys.source"
+        )
 }
 
 fn applies_a_function(callee: &str) -> bool {
