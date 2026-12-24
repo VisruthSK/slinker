@@ -103,7 +103,7 @@ slinker never installs, rebuilds, or downloads packages outside staging the sour
 
 The `analyze` document is the versioned, deterministic explanation DAG. It coalesces parallel evidence, condenses strongly connected components into a DAG, and includes root attribution, package boundaries and entry points, presentation metadata, and transparent closure paths. It is observational: it does not request additional bindings, discover packages, change retention, or alter blocker generation. Blocked analyses still produce it, because blockers are a primary use case.
 
-The document is one line of JSON. Names appear once, in `members` and `packages`, and everything else refers to `packages`, `members`, `roots`, `components`, and `edges` by zero-based position in those arrays. Positions are stable for the same analysis, not between different ones. `slinker analyze voucher --json --output voucher.json` writes the document to a file, replacing any existing one, and prints `{"status": "analyzed", "package", "output"}` on stdout instead.
+The document is one line of JSON. Names appear once, in `members` and `packages`, and everything else refers to `packages`, `members`, `roots`, `components`, and `edges` by zero-based position in those arrays. Positions are stable for the same analysis, not between different ones. `packages` includes every External package in the program, even if no analyzed code uses it directly. A root kept because of a call slinker could not identify has the reason `unidentified_call`, and names that call. `slinker analyze voucher --json --output voucher.json` writes the document to a file, replacing any existing one, and prints `{"status": "analyzed", "package", "output"}` on stdout instead.
 
 ## Provenance
 
@@ -113,7 +113,7 @@ slinker why loo posterior::ess_mean
 slinker path touchstone otelsdk
 ```
 
-`why` prints a shortest typed provenance chain. `path` prints distinct cross-package entry/use sites. Missing dependencies remain graph nodes, so one analysis can collate the first-order missing packages and show which retained binding requested each one.
+`why` prints a shortest typed provenance chain. When slinker cannot tell which S3 methods a call needs, it keeps every possible one; `why` and `path` then name such a call. If there are several, they name the first in a fixed order. `path` prints distinct cross-package entry/use sites. Missing dependencies remain graph nodes, so one analysis can collate the first-order missing packages and show which retained binding requested each one.
 
 Provenance explains a result and never decides one: finalization reads typed requirements and External binding uses, not the explanation graph, and `build` does not record provenance edges.
 

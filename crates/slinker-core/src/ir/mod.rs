@@ -1,5 +1,5 @@
 use crate::Version;
-use crate::analysis::{Edge, Graph, Node, NodeId};
+use crate::analysis::{Edge, Graph, Node, NodeId, UnidentifiedCall};
 pub use crate::package::{
     BindingName, ClassName, CodeForm, ComponentName, DatasetName, GenericName, PackageId,
     PackageIdentity, PackageName, PackageRole, ResourcePath,
@@ -9,7 +9,7 @@ use crate::package::{DataSetId, Digest, SymbolName};
 use crate::package::{NativeInterface, NativeRegistration, NativeSymbolBinding};
 use crate::syntax::TextRange;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 
 pub(crate) const ROOT_RUNTIME_BINDING: &str = ".slinker_runtime";
@@ -1239,11 +1239,47 @@ impl ProgramBuilder {
 pub struct ProvenanceIr {
     graph: Graph,
     roots: Vec<NodeId>,
+    unidentified_call: Option<UnidentifiedCall>,
+    kept_by_unidentified: HashSet<NodeId>,
 }
 
 impl ProvenanceIr {
-    pub(crate) fn new(graph: Graph, roots: Vec<NodeId>) -> Self {
-        Self { graph, roots }
+    pub(crate) fn new(
+        graph: Graph,
+        roots: Vec<NodeId>,
+        (unidentified, mut kept_by_unidentified): (HashSet<UnidentifiedCall>, HashSet<NodeId>),
+    ) -> Self {
+        let (fallback, entries): (Vec<_>, Vec<_>) = roots
+            .into_iter()
+            .partition(|root| kept_by_unidentified.contains(root));
+        let reached = graph.reachable(entries.iter().copied());
+        kept_by_unidentified.retain(|root| !reached.contains(root));
+        let mut roots = entries;
+        roots.extend(fallback.into_iter().filter(|root| !reached.contains(root)));
+        let unidentified_call = unidentified.into_iter().min_by_key(|unidentified| {
+            let node = &graph.nodes[unidentified.node.0];
+            (
+                !reached.contains(&unidentified.node),
+                node.package.clone(),
+                format!("{:?}", node.kind),
+                unidentified
+                    .call
+                    .as_ref()
+                    .map(|(callee, span)| (span.start, span.end, callee.clone())),
+            )
+        });
+        Self {
+            graph,
+            roots,
+            unidentified_call,
+            kept_by_unidentified,
+        }
+    }
+
+    pub fn unidentified_call_keeping(&self, root: NodeId) -> Option<&UnidentifiedCall> {
+        self.unidentified_call
+            .as_ref()
+            .filter(|_| self.kept_by_unidentified.contains(&root))
     }
 
     pub(crate) fn graph(&self) -> &Graph {

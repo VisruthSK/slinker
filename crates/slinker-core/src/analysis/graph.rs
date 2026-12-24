@@ -9,6 +9,12 @@ use std::collections::{HashMap, HashSet, VecDeque};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct NodeId(pub usize);
 
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct UnidentifiedCall {
+    pub node: NodeId,
+    pub call: Option<(BindingName, Span)>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum NodeKind {
@@ -178,6 +184,21 @@ impl Graph {
         self.incoming[node.0]
             .iter()
             .map(|&index| &self.edges[index])
+    }
+
+    pub(crate) fn reachable(&self, roots: impl IntoIterator<Item = NodeId>) -> HashSet<NodeId> {
+        let mut pending = roots.into_iter().collect::<Vec<_>>();
+        let mut reached = HashSet::new();
+        while let Some(node) = pending.pop() {
+            if reached.insert(node) {
+                pending.extend(
+                    self.outgoing[node.0]
+                        .iter()
+                        .map(|&index| self.edges[index].to),
+                );
+            }
+        }
+        reached
     }
 
     pub fn shortest_path(&self, roots: &[NodeId], target: NodeId) -> Option<Vec<&Edge>> {

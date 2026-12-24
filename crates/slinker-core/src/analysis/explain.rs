@@ -8,7 +8,7 @@ use crate::analysis::export::{
     root_reason, semantic_node_ids, stable_source, target_identity,
 };
 use crate::ir::PackageRole;
-use crate::package::PackageName;
+use crate::package::{BindingName, PackageName};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
@@ -118,6 +118,15 @@ pub struct ExplanationRoot {
     pub member: MemberPosition,
     pub component: ComponentPosition,
     pub reasons: Vec<GraphEdgeReasonExport>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub unidentified_call: Option<ExplanationCall>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExplanationCall {
+    pub member: MemberPosition,
+    pub callee: Option<BindingName>,
+    pub source: Option<GraphSourceExport>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -200,7 +209,7 @@ impl ExplanationDag {
         let paths = ComponentPaths::new(components.len(), &edges);
         mark_redundant_edges(&mut edges, &paths);
         let projected_edges = project_transparent_paths(&components, &paths);
-        let roots = explanation_roots(graph, plan.provenance().roots(), &nodes, &component_of)?;
+        let roots = explanation_roots(plan, &nodes, &component_of)?;
         attribute_roots(&mut components, &paths, &roots);
         summarize_packages(&mut packages, &members, &components, &edges);
 
@@ -492,24 +501,34 @@ fn component_packages(
 }
 
 fn explanation_roots(
-    graph: &Graph,
-    root_nodes: &[NodeId],
+    plan: &LinkIr,
     nodes: &NodesById,
     component_of: &[ComponentPosition],
 ) -> Result<Vec<ExplanationRoot>, ExplanationError> {
     let mut roots = Vec::new();
-    for &root in root_nodes {
-        let node = graph
-            .nodes
+    let provenance = plan.provenance();
+    for &root in provenance.roots() {
+        let node = provenance
+            .nodes()
             .get(root.0)
             .ok_or_else(|| ExplanationError(format!("missing root node {}", root.0)))?;
         let reason = root_reason(&node.kind)
             .ok_or_else(|| ExplanationError(format!("unsupported root {:?}", node.kind)))?;
+        let unidentified = provenance.unidentified_call_keeping(root);
+        let reason = unidentified.map_or(reason, |_| GraphEdgeReasonExport::UnidentifiedCall);
         let member = nodes.position(root);
         roots.push(ExplanationRoot {
             member,
             component: component_of[member.0],
             reasons: vec![reason],
+            unidentified_call: unidentified.map(|unidentified| {
+                let (callee, span) = unidentified.call.clone().unzip();
+                ExplanationCall {
+                    member: nodes.position(unidentified.node),
+                    callee,
+                    source: stable_source(plan.sources(), span.as_ref()),
+                }
+            }),
         });
     }
     roots.sort_by_key(|root| root.member);
@@ -650,6 +669,7 @@ fn explanation_packages(
         .nodes
         .iter()
         .map(|node| &node.package)
+        .chain(external.iter().copied())
         .collect::<BTreeSet<_>>();
     let mut packages = names
         .into_iter()

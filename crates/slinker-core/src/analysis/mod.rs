@@ -49,7 +49,7 @@ pub use export::{
     PackageIdentityExport, TargetIdentityExport,
 };
 pub use finalize::LinkIr;
-pub use graph::{Edge, EdgeKind, Graph, Node, NodeId, NodeKind};
+pub use graph::{Edge, EdgeKind, Graph, Node, NodeId, NodeKind, UnidentifiedCall};
 pub use need::{GenericId, LifecycleHook, Need, S3Id, Schedule};
 pub use options::PrivateOption;
 

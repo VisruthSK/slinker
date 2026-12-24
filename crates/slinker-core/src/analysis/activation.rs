@@ -3,7 +3,9 @@ use super::namespace::OptionalRegistration;
 use super::resolution::{BindingTarget, Resolution};
 use super::state::AnalyzerState;
 use crate::Result;
-use crate::analysis::{EdgeKind, GenericId, LifecycleHook, Need, NodeId, RejectCode, S3Id};
+use crate::analysis::{
+    EdgeKind, GenericId, LifecycleHook, Need, NodeId, RejectCode, S3Id, UnidentifiedCall,
+};
 use crate::ir::ExternalBindingAccess;
 use crate::package::{
     BindingName, ComponentName, DatasetName, ImportSpec, NativeLibrary, NativeRoutineSummary,
@@ -405,7 +407,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 }
                 NativeSafety::Safe(facts) => {
                     if facts.may_run_r() {
-                        self.open_dispatch();
+                        self.open_dispatch(UnidentifiedCall { node, call: None });
                     }
                     for callback in &facts.callbacks {
                         self.retain_native_callback(node, id, component, callback)?;
@@ -413,7 +415,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 }
                 NativeSafety::Summarized(routines) => {
                     if routines.iter().any(NativeRoutineSummary::may_run_r) {
-                        self.open_dispatch();
+                        self.open_dispatch(UnidentifiedCall { node, call: None });
                     }
                 }
                 NativeSafety::Unsupported(issues) => self.diagnostic(
