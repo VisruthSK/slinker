@@ -882,51 +882,120 @@ impl<P: PackageProvider> AnalyzerState<P> {
         Ok(())
     }
 
+    fn observe_base_effects(
+        &self,
+        site: ParsedSite<'_>,
+        expression: &ParsedExpression,
+        call: &CallSite,
+    ) -> Result<()> {
+        self.block_unreproduced_call(site, expression, call)?;
+        let ParsedSite {
+            node: from,
+            package: current,
+            binding,
+            ..
+        } = site;
+        if let Some((operation, name)) = created_name(call) {
+            self.dynamic_names.lock().observe_creator(NameCreator {
+                node: site.node,
+                package: current,
+                binding: BindingName::from(binding),
+                operation,
+                name,
+            });
+        }
+        if matches!(
+            call.callee.as_str(),
+            "assign" | "delayedAssign" | "makeActiveBinding" | "unlockBinding"
+        ) {
+            self.reflection.lock().observe_namespace_mutation(
+                super::reflection::NamespaceMutation {
+                    source: site.source,
+                    node: from,
+                    package: current,
+                    binding: binding.into(),
+                    call: call.clone(),
+                },
+            );
+        }
+        if call_affects_or_reads_the_session("base", &call.callee, call)
+            || assigns_into_the_global_environment(&expression.calls, call)
+        {
+            self.reflection
+                .lock()
+                .process_observations
+                .push(ProcessObservation {
+                    node: from,
+                    package: current,
+                    binding: binding.into(),
+                    operation: call.callee.as_str().into(),
+                    span: call.span.in_source(site.source),
+                });
+        }
+        Ok(())
+    }
+
     fn is_slinker_semantic_callee(name: &str) -> bool {
-        matches!(
-            name,
-            "library"
-                | "::"
-                | ":::"
-                | "eval"
-                | "evalq"
-                | "eval.parent"
-                | "Recall"
-                | "require"
-                | "requireNamespace"
-                | "loadNamespace"
-                | "getNamespace"
-                | "asNamespace"
-                | "packageVersion"
-                | "find.package"
-                | "system.file"
-                | "getNamespaceImports"
-                | "getNamespaceInfo"
-                | ".Call"
-                | ".External"
-                | ".External2"
-                | ".C"
-                | ".Fortran"
-                | "deparse"
-                | "substitute"
-                | "match.call"
-                | "isNamespaceLoaded"
-                | "getNamespaceExports"
-                | "getNamespaceName"
-                | "getNamespaceVersion"
-                | "getExportedValue"
-                | "attachNamespace"
-                | "unloadNamespace"
-                | "path.package"
-                | ".packages"
-                | "library.dynam"
-                | "setHook"
-                | "packageEvent"
-                | "makeActiveBinding"
-                | "environment"
-                | "UseMethod"
-                | "NextMethod"
-        )
+        reflective_name_formals(name).is_some()
+            || matches!(
+                name,
+                ".S3method"
+                    | "as.function"
+                    | "as.name"
+                    | "as.symbol"
+                    | "body<-"
+                    | "call"
+                    | "environment<-"
+                    | "formals<-"
+                    | "getNativeSymbolInfo"
+                    | "list2env"
+                    | "loadedNamespaces"
+                    | "parent.env<-"
+                    | "reg.finalizer"
+                    | "registerNamespace"
+                    | "unregisterNamespace"
+                    | "library"
+                    | "::"
+                    | ":::"
+                    | "eval"
+                    | "evalq"
+                    | "eval.parent"
+                    | "Recall"
+                    | "require"
+                    | "requireNamespace"
+                    | "loadNamespace"
+                    | "getNamespace"
+                    | "asNamespace"
+                    | "packageVersion"
+                    | "find.package"
+                    | "system.file"
+                    | "getNamespaceImports"
+                    | "getNamespaceInfo"
+                    | ".Call"
+                    | ".External"
+                    | ".External2"
+                    | ".C"
+                    | ".Fortran"
+                    | "deparse"
+                    | "substitute"
+                    | "match.call"
+                    | "isNamespaceLoaded"
+                    | "getNamespaceExports"
+                    | "getNamespaceName"
+                    | "getNamespaceVersion"
+                    | "getExportedValue"
+                    | "attachNamespace"
+                    | "unloadNamespace"
+                    | "path.package"
+                    | ".packages"
+                    | "library.dynam"
+                    | "setHook"
+                    | "packageEvent"
+                    | "makeActiveBinding"
+                    | "environment"
+                    | "UseMethod"
+                    | "NextMethod"
+            )
     }
 
     pub(super) fn semantic_call(
@@ -964,6 +1033,9 @@ impl<P: PackageProvider> AnalyzerState<P> {
         {
             self.diagnostic(from, current, Some(binding), RejectCode::SemanticAmbiguity,
                 format!("conditionally local callee `{}` can fall through to base; linker-specific effects are path-dependent", call.callee), Some(call.span.in_source(site.source)));
+        }
+        if matches!(fact.target(), Some(Resolution::Static(BindingTarget::Base))) {
+            self.observe_base_effects(site, expression, call)?;
         }
         if !fact.base() {
             if let super::call::ResolvedCallee::Established {
@@ -1036,45 +1108,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
             }
             return Ok(());
         }
-        if let Some((operation, name)) = created_name(call) {
-            self.dynamic_names.lock().observe_creator(NameCreator {
-                node: site.node,
-                package: current,
-                binding: BindingName::from(binding),
-                operation,
-                name,
-            });
-        }
         self.option_call(site, expression, call)?;
-        if matches!(
-            call.callee.as_str(),
-            "assign" | "delayedAssign" | "makeActiveBinding" | "unlockBinding"
-        ) {
-            self.reflection.lock().observe_namespace_mutation(
-                super::reflection::NamespaceMutation {
-                    source: site.source,
-                    node: from,
-                    package: current,
-                    binding: binding.into(),
-                    call: call.clone(),
-                },
-            );
-        }
-        if call_affects_or_reads_the_session("base", &call.callee, call)
-            || assigns_into_the_global_environment(&expression.calls, call)
-        {
-            self.reflection
-                .lock()
-                .process_observations
-                .push(ProcessObservation {
-                    node: from,
-                    package: current,
-                    binding: binding.into(),
-                    operation: call.callee.as_str().into(),
-                    span: call.span.in_source(site.source),
-                });
-        }
-        self.block_unreproduced_call(site, expression, call)?;
         if call.callee == ".S3method" && call.arg_count() == 2 {
             let formals = ["generic", "class", "method"];
             if let (Some(StaticArg::String(generic)), Some(StaticArg::String(class))) = (

@@ -1,8 +1,9 @@
+use super::dynamic_names::SkippedValue;
 use super::resolution::{BindingTarget, OpenReason, Resolution};
 use super::state::AnalyzerState;
 use crate::Result;
 use crate::package::{BindingName, EnvironmentLabel, PackageId, PackageImage, PackageProvider};
-use crate::syntax::{CallSite, CalleeKind};
+use crate::syntax::{CallSite, CalledFunction, CalleeKind, FunctionOrigin};
 use std::sync::Arc;
 
 #[derive(Clone, Debug)]
@@ -67,7 +68,14 @@ impl<P: PackageProvider> AnalyzerState<P> {
         if let Some(known) = self.calls.lock().get(&(source, call.id())).cloned() {
             return Ok(known);
         }
-        let resolved = if call.callee_kind == CalleeKind::DefinitelyLexical
+        let is_local = call.callee_kind == CalleeKind::DefinitelyLexical;
+        let is_known_function = call.callee_functions.as_deref().is_some_and(|functions| {
+            functions.iter().all(|function| {
+                matches!(function, CalledFunction::Written(FunctionOrigin::Literal))
+            })
+        });
+        let resolved = if is_local
+            && (is_known_function || !self.packages.is_base_function(&call.callee))
             || environment.is_unsupported() && call.qualification.is_none()
         {
             ResolvedCallee::Local
@@ -100,9 +108,34 @@ impl<P: PackageProvider> AnalyzerState<P> {
                         binding: Some(call.callee.clone().into()),
                     }),
                 },
-                None => self.resolve_lexical_name(current, image, environment, &call.callee)?,
+                None => {
+                    let resolved =
+                        self.resolve_function_name(current, image, environment, &call.callee)?;
+                    let named =
+                        self.resolve_lexical_name(current, image, environment, &call.callee)?;
+                    let is_imported = match &named {
+                        Resolution::Static(
+                            BindingTarget::Imported { package, binding }
+                            | BindingTarget::External { package, binding },
+                        ) => {
+                            self.packages.is_base_binding(&call.callee)
+                                && self.holds_value(*package, binding)?
+                        }
+                        _ => false,
+                    };
+                    if resolved != named || is_imported {
+                        self.dynamic_names
+                            .lock()
+                            .observe_skipped_value(SkippedValue {
+                                package: current,
+                                name: call.callee.clone().into(),
+                                is_imported,
+                            });
+                    }
+                    resolved
+                }
             };
-            if call.callee_kind == CalleeKind::ConditionalFallthrough {
+            if is_local || call.callee_kind == CalleeKind::ConditionalFallthrough {
                 ResolvedCallee::Conditional(target)
             } else {
                 let name = match &target {
