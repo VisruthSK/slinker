@@ -25,6 +25,8 @@ The first release can support a narrow subset of R. It has no CRAN coverage quot
 - [Property tests](briefs/differential-testing.md#generate-cases-beyond-upstream-coverage)
   reproduce failures from a seed and automatically shrink them into regression fixtures.
   No known divergence within the [supported profile](docs/semantics.md) remains open.
+- A Linked load hook does not repeat R's own warnings, or the errors that `try()` prints, when the
+  real dependency is already loaded.
 - An author can [reproduce the example](briefs/release-example.md) from a release
   binary, explain a retained dependency, resolve a blocker and verify the result in CI.
 

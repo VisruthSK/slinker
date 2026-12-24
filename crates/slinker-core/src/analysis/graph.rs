@@ -186,6 +186,21 @@ impl Graph {
             .map(|&index| &self.edges[index])
     }
 
+    pub(crate) fn reachable(&self, roots: impl IntoIterator<Item = NodeId>) -> HashSet<NodeId> {
+        let mut pending = roots.into_iter().collect::<Vec<_>>();
+        let mut reached = HashSet::new();
+        while let Some(node) = pending.pop() {
+            if reached.insert(node) {
+                pending.extend(
+                    self.outgoing[node.0]
+                        .iter()
+                        .map(|&index| self.edges[index].to),
+                );
+            }
+        }
+        reached
+    }
+
     pub fn shortest_path(&self, roots: &[NodeId], target: NodeId) -> Option<Vec<&Edge>> {
         let mut previous = vec![None::<(NodeId, usize)>; self.nodes.len()];
         let mut seen = vec![false; self.nodes.len()];

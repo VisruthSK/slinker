@@ -9,7 +9,7 @@ fn unidentified_calls() -> LinkedFixture {
     LinkedFixture::new(
         (
             "export(run)\n",
-            "shape.thing <- function(x) 'shape'\nsecond <- function(x) { found <- x$second; found(x) }\nrun <- function(x) { chosen <- x$first; chosen(second(x)) }\n",
+            "a.method <- function(x) { found <- x$a; found(x) }\nshape.thing <- function(x) 'shape'\nsecond <- function(x) { found <- x$second; found(x) }\nrun <- function(x) { chosen <- x$first; chosen(second(x)) }\n",
         ),
         ROOT,
     )
@@ -36,6 +36,21 @@ fn why_names_the_unidentified_call_that_keeps_a_method() {
     let report = String::from_utf8_lossy(&output.stdout);
     assert!(!report.contains("explicit root"), "{report}");
     assert!(report.contains("`chosen()` in linkdep::run"), "{report}");
+}
+
+#[test]
+fn why_shows_the_path_to_a_method_that_the_program_also_calls() {
+    let fixture = LinkedFixture::new(
+        (
+            "export(run)\n",
+            "used.helper <- function(x) x\nrun <- function(x) { chosen <- x$first; chosen(used.helper(x)) }\n",
+        ),
+        ROOT,
+    );
+    let output = query(&fixture, "why", &["linkdep::used.helper"]);
+    let report = String::from_utf8_lossy(&output.stdout);
+    assert!(!report.contains("S3 method"), "{report}");
+    assert!(report.contains("-> linkdep::used.helper"), "{report}");
 }
 
 #[test]

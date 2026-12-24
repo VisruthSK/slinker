@@ -189,3 +189,11 @@ The private copies still share session-wide registries that are not keyed by pac
 - S4 class registries (S4 is blocked today).
 - Serializing an object that references a Linked namespace writes the original name, as the original does; reading it back (`readRDS`, callr or future workers) resolves the real package, and without it R silently substitutes `.GlobalEnv` for that namespace.
 - A package name handed to other External code (anything but the rlang queries above) is resolved by that code against the real installation.
+
+A generated package also differs from the original in these ways, which slinker does not detect either:
+
+- Unloading and reloading the Root starts its Linked packages again: their state is reset and their load hooks run again. In the original, a dependency stays loaded and keeps its state. The same happens when loading the Root fails and is tried again.
+- A hook a user sets for a Linked package, as in `setHook(packageEvent("dep", "onLoad"), f)`, never runs for the Linked copy.
+- R's warning that one import replaces another ("replacing previous import") does not appear for a Linked package. The import that wins is the same.
+- A warning that R raises itself in a Linked load hook, as `as.integer("a")` does, appears again if the real dependency was already loaded. So does the error message that `try()` prints there. Only hooks that call a function such as `warning()` block.
+- Code that reaches `do.call()` through a variable is not checked, so code that inspects its own call can behave differently.
