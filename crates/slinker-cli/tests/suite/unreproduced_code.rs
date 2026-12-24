@@ -87,6 +87,66 @@ fn code_whose_effect_depends_on_what_was_removed_blocks() {
 }
 
 #[test]
+fn code_in_do_call_arguments_that_looks_up_names_blocks() {
+    let arguments = [
+        "list(quote(get('hidden')))",
+        "list(quote(lapply(1, 'hidden')))",
+        "list(quote(inner(eval(x))))",
+        "list(call('get', 'hidden'))",
+        "list(as.call(list(as.name('get'), 'hidden')))",
+        "list(bquote(get(.(x))))",
+        "list(substitute(x))",
+        "c(list(quote(get('hidden'))), 1)",
+        "list(quote(base::get('hidden')))",
+        "list(quote(stats::as.formula('y ~ x')))",
+        "list(quote(x('hidden')))",
+        "list(quote(inner(x('hidden'))))",
+        "list(quote(x$run('hidden')))",
+        "list(bquote(x(.(1))))",
+        "list(call('x', 'hidden'))",
+        "list(as.call(list(quote(x), 'hidden')))",
+        "list(quote(held('hidden')))",
+        "list(quote(1 %x% 2))",
+    ];
+    let code = arguments
+        .iter()
+        .enumerate()
+        .map(|(case, argument)| format!("export_{case} <- function(x) {{ held <- function(n) n; `%x%` <- x; do.call(same, {argument}) }}\n"))
+        .collect::<String>();
+    let calls = (0..arguments.len())
+        .map(|case| format!("linkdep::export_{case}(x)"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let exports = (0..arguments.len())
+        .map(|case| format!("export(export_{case})\n"))
+        .collect::<String>();
+    let fixture = LinkedFixture::new(
+        (
+            &exports,
+            &format!(
+                "same <- function(x) x\ninner <- function(x) x\nhidden <- function(...) 1\n{code}"
+            ),
+        ),
+        (
+            "export(use)\n",
+            &format!("use <- function(x) list({calls})\n"),
+        ),
+    );
+    let result = fixture.build();
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(!result.status.success());
+    for (case, argument) in arguments.iter().enumerate() {
+        assert!(
+            stderr
+                .lines()
+                .any(|line| line.contains(&format!("linkdep::export_{case}:"))
+                    && line.contains("do.call() evaluates code")),
+            "{argument} was accepted:\n{stderr}"
+        );
+    }
+}
+
+#[test]
 fn functions_named_by_a_literal_string_are_kept() {
     let fixture = LinkedFixture::new(
         (
