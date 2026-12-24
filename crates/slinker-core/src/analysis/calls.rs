@@ -22,7 +22,9 @@ use crate::package::BindingName;
 use crate::package::EnvironmentLabel;
 use crate::package::PackageRole;
 use crate::package::{NativeSafety, PackageId, PackageImage, PackageProvider};
-use crate::syntax::{CallSite, FunctionOrigin, ParsedExpression, ParsedRFile, Span, StaticArg};
+use crate::syntax::{
+    CallSite, CalledFunction, FunctionOrigin, ParsedExpression, ParsedRFile, Span, StaticArg,
+};
 
 impl<P: PackageProvider> AnalyzerState<P> {
     fn namespace_info_query(
@@ -882,6 +884,43 @@ impl<P: PackageProvider> AnalyzerState<P> {
         Ok(())
     }
 
+    fn observe_syntax(&self, site: ParsedSite<'_>, call: &CallSite, reader: &str) {
+        self.relocations.lock().observe(SyntaxObservation {
+            node: site.node,
+            package: site.package,
+            span: call.span.in_source(site.source),
+            callee: BindingName::from(reader),
+        });
+    }
+
+    fn observe_held_syntax_readers(&self, site: ParsedSite<'_>, call: &CallSite) -> Result<()> {
+        for function in call.callee_functions.iter().flatten() {
+            let CalledFunction::Written(FunctionOrigin::Named(callable)) = function else {
+                continue;
+            };
+            if !reads_syntax(&callable.name) {
+                continue;
+            }
+            let resolution = self.declared_callable_resolution(
+                site.package,
+                site.image,
+                site.lexical_environment,
+                callable,
+            )?;
+            let is_base = match &resolution {
+                Resolution::Static(BindingTarget::Base) => true,
+                Resolution::Static(BindingTarget::External { package, .. }) => {
+                    self.packages.name(*package) == "base"
+                }
+                _ => false,
+            };
+            if is_base {
+                self.observe_syntax(site, call, &callable.name);
+            }
+        }
+        Ok(())
+    }
+
     fn observe_base_effects(
         &self,
         site: ParsedSite<'_>,
@@ -1036,6 +1075,9 @@ impl<P: PackageProvider> AnalyzerState<P> {
         }
         if matches!(fact.target(), Some(Resolution::Static(BindingTarget::Base))) {
             self.observe_base_effects(site, expression, call)?;
+        }
+        if matches!(fact.callee(), super::call::ResolvedCallee::Local) {
+            self.observe_held_syntax_readers(site, call)?;
         }
         if !fact.base() {
             if let super::call::ResolvedCallee::Established {
@@ -1260,14 +1302,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
             "getNativeSymbolInfo" if !self.is_root(current) => {
                 self.linked_native_symbol_query(site.source, from, current, image, binding, call);
             }
-            "deparse" | "substitute" | "match.call" => {
-                self.relocations.lock().observe(SyntaxObservation {
-                    node: from,
-                    package: current,
-                    span: call.span.in_source(site.source),
-                    callee: BindingName::from(call.callee.as_str()),
-                });
-            }
+            name if reads_syntax(name) => self.observe_syntax(site, call, name),
             _ => {}
         }
         Ok(())
@@ -1894,4 +1929,8 @@ fn code_arguments<'a>(expression: &'a ParsedExpression, call: &CallSite) -> Vec<
         }
     }
     code
+}
+
+fn reads_syntax(name: &str) -> bool {
+    matches!(name, "deparse" | "substitute" | "match.call")
 }

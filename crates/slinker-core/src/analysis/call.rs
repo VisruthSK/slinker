@@ -57,6 +57,33 @@ impl ResolvedCall {
 }
 
 impl<P: PackageProvider> AnalyzerState<P> {
+    fn always_holds_a_function(
+        &self,
+        current: PackageId,
+        image: &PackageImage,
+        environment: &EnvironmentLabel,
+        call: &CallSite,
+    ) -> Result<bool> {
+        let Some(functions) = &call.callee_functions else {
+            return Ok(false);
+        };
+        for function in functions {
+            let is_function = match function {
+                CalledFunction::Written(FunctionOrigin::Literal) => true,
+                CalledFunction::Written(FunctionOrigin::Named(callable)) => {
+                    let resolution =
+                        self.declared_callable_resolution(current, image, environment, callable)?;
+                    self.resolves_to_function(&resolution, &callable.name)?
+                }
+                CalledFunction::Returned(_) => false,
+            };
+            if !is_function {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     pub(super) fn resolved_call(
         &self,
         source: crate::syntax::SourceId,
@@ -69,13 +96,9 @@ impl<P: PackageProvider> AnalyzerState<P> {
             return Ok(known);
         }
         let is_local = call.callee_kind == CalleeKind::DefinitelyLexical;
-        let is_known_function = call.callee_functions.as_deref().is_some_and(|functions| {
-            functions.iter().all(|function| {
-                matches!(function, CalledFunction::Written(FunctionOrigin::Literal))
-            })
-        });
         let resolved = if is_local
-            && (is_known_function || !self.packages.is_base_function(&call.callee))
+            && (!self.packages.is_base_function(&call.callee)
+                || self.always_holds_a_function(current, image, environment, call)?)
             || environment.is_unsupported() && call.qualification.is_none()
         {
             ResolvedCallee::Local

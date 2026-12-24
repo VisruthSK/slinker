@@ -97,3 +97,31 @@ fn a_function_that_belongs_to_base_can_call_its_own_functions() {
     let stderr = String::from_utf8_lossy(&fixture.build().stderr).into_owned();
     assert!(!stderr.contains("worker package index failed"), "{stderr}");
 }
+
+#[test]
+fn a_local_that_always_holds_a_function_may_share_a_base_name() {
+    let fixture = fixture(
+        "run <- function(own = TRUE) {\n  deparse <- if (own) function(x) 'own' else base::deparse\n  deparse(1)\n}\n",
+    );
+    assert_success(&fixture.build(), "build");
+    fixture.assert_behavior("stopifnot(identical(linkroot::use(), 'own'))");
+}
+
+#[test]
+fn a_load_hook_that_holds_a_base_function_under_its_own_name_still_runs_it() {
+    for held in [
+        "base::cat",
+        "if (nzchar(libname)) function(...) NULL else base::cat",
+    ] {
+        let fixture = fixture(&format!(
+            ".onLoad <- function(libname, pkgname) {{ cat <- {held}; cat('loaded\\n') }}\nrun <- function() 1\n"
+        ));
+        let result = fixture.build();
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert!(!result.status.success(), "{held} was accepted");
+        assert!(
+            stderr.contains("Linked load hook runs `cat`"),
+            "{held}: {stderr}"
+        );
+    }
+}
