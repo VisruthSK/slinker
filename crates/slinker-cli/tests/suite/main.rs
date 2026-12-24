@@ -9,6 +9,7 @@ mod cran_packages;
 mod declared_classes;
 mod delayed_bindings;
 mod dependency_images;
+mod existing_generics;
 mod frontend;
 mod function_bodies;
 mod function_environments;

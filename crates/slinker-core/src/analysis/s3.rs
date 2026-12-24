@@ -1,8 +1,10 @@
 use super::arguments::{declared_strings, matched_arg_index, matched_static_arg};
+use super::data_scripts::R_PACKAGES;
 use super::invocation::{CalledValue, ClassDomain, Invocation, InvocationModel, OwnFormal};
 use super::resolution::{BindingTarget, Resolution};
 use super::state::{AnalyzerState, ParsedSite};
 use crate::analysis::{EdgeKind, Need, NodeId, RejectCode, UnidentifiedCall};
+use crate::metadata::required_runtime_relations;
 use crate::package::EnvironmentLabel;
 use crate::package::PackageAvailability;
 use crate::package::PackageImage;
@@ -55,7 +57,7 @@ enum DispatchUniverse {
     #[default]
     Classified,
     Unbounded {
-        expanded: HashSet<PackageId>,
+        expanded: HashSet<(PackageId, usize)>,
     },
 }
 
@@ -68,12 +70,18 @@ impl DispatchUniverse {
         }
     }
 
-    fn expand(&mut self, package: PackageId) -> bool {
+    fn expand(&mut self, package: PackageId, generics: usize) -> bool {
         match self {
             Self::Classified => false,
-            Self::Unbounded { expanded } => expanded.insert(package),
+            Self::Unbounded { expanded } => expanded.insert((package, generics)),
         }
     }
+}
+
+fn is_method_of(binding: &str, generics: &HashSet<BindingName>) -> bool {
+    binding
+        .match_indices('.')
+        .any(|(dot, _)| generics.contains(&binding[..dot]))
 }
 
 #[derive(Clone)]
@@ -319,21 +327,29 @@ impl<P: PackageProvider> AnalyzerState<P> {
     }
 
     fn expand_unclassified_dispatch(&self) -> Result<()> {
+        if matches!(self.s3.lock().universe, DispatchUniverse::Classified) {
+            return Ok(());
+        }
         loop {
             let mut expanded = false;
+            let generics = self.possible_generics()?;
             for package in self.retained_namespaces() {
-                if !self.s3.lock().universe.expand(package) {
+                if !self.s3.lock().universe.expand(package, generics.len()) {
                     continue;
                 }
                 expanded = true;
                 for (package, binding) in
                     self.selected_method_bindings(package, |name| name.contains('.'))?
                 {
+                    let is_root = self.is_root(package);
+                    if !is_root && !is_method_of(&binding, &generics) {
+                        continue;
+                    }
                     self.s3
                         .lock()
                         .closed_methods
                         .insert((package, binding.clone()));
-                    if !self.is_root(package) {
+                    if !is_root {
                         let need = Need::Binding { package, binding };
                         let node = self.need_node(&need);
                         self.s3.lock().kept_by_unidentified.insert(node);
@@ -345,6 +361,46 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 return Ok(());
             }
         }
+    }
+
+    fn possible_generics(&self) -> Result<HashSet<BindingName>> {
+        let mut pending = self.retained_namespaces();
+        pending.extend(self.external.lock().iter().copied());
+        for name in R_PACKAGES {
+            pending.extend(self.packages.resolve(name)?);
+        }
+        let mut packages = HashSet::new();
+        let mut generics = self
+            .packages
+            .target_environment()
+            .base_bindings
+            .iter()
+            .filter(|name| self.packages.is_base_function(name))
+            .cloned()
+            .collect::<HashSet<_>>();
+        while let Some(package) = pending.pop() {
+            if self.packages.name(package) == "base" || !packages.insert(package) {
+                continue;
+            }
+            let index = self.packages.index(package)?;
+            generics.extend(index.binding_names.iter().cloned());
+            if self.packages.is_external(package) && !self.packages.is_platform(package) {
+                for relation in
+                    required_runtime_relations(&index.description).map_err(Error::Analysis)?
+                {
+                    pending.extend(self.packages.resolve(relation.package())?);
+                }
+            }
+        }
+        generics.extend(self.dynamic_names.lock().created_names().cloned());
+        generics.extend(
+            self.s3
+                .lock()
+                .generics
+                .keys()
+                .map(|key| BindingName::from(key.name.as_str())),
+        );
+        Ok(generics)
     }
 
     fn selected_method_bindings(
