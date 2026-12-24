@@ -4,9 +4,9 @@ pub mod source;
 
 pub use facts::{
     ActiveBindingDef, BindingDeclaration, CallArgument, CallId, CallSite, CallableName,
-    CalledFunction, CalleeKind, DeclaredDomain, EvalPhase, FixedNames, FunctionFrame,
-    FunctionOrigin, FunctionSource, LexicalBindingId, LexicalScopeId, MemberCall, NameRef,
-    NameRefKind, NamespaceInfoRead, NamespaceInfoReceiver, NamespaceUse, NamespaceUseKind,
+    CalledFunction, CalleeKind, DeclaredDomain, EnvironmentOrigins, EvalPhase, FixedNames,
+    FunctionFrame, FunctionOrigin, FunctionSource, LexicalBindingId, LexicalScopeId, MemberCall,
+    NameRef, NameRefKind, NamespaceInfoRead, NamespaceInfoReceiver, NamespaceUse, NamespaceUseKind,
     OptionRead, OptionSetting, OptionUses, PackageGuard, PackageRef, ParsedExpression, ParsedRFile,
     PinnedDefault, QualifiedCall, ReplacementValue, ResourceArguments, ResourcePackage,
     ResourceRef, ReturnedFrame, SemanticIssue, SemanticIssueKind, StaticArg, StaticEnvironment,

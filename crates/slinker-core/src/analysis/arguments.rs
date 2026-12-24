@@ -275,6 +275,7 @@ pub(super) fn affects_or_reads_the_session(package: &str, name: &str) -> bool {
                         | "attach"
                         | "detach"
                         | "file.create"
+                        | "file.info"
                         | "file.mtime"
                         | "removeTaskCallback"
                         | "sample"
@@ -337,7 +338,13 @@ pub(super) fn affects_or_reads_the_session(package: &str, name: &str) -> bool {
         ),
         "utils" => matches!(
             name,
-            "str" | "timestamp" | "txtProgressBar" | "write.csv" | "write.csv2" | "write.table"
+            "fileSnapshot"
+                | "str"
+                | "timestamp"
+                | "txtProgressBar"
+                | "write.csv"
+                | "write.csv2"
+                | "write.table"
         ),
         _ => false,
     }

@@ -96,6 +96,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
             }
         }
         self.settle_member_calls()?;
+        self.settle_environment_writes();
         self.finalize_process_observations()?;
         let root = self.root;
         let retained = self

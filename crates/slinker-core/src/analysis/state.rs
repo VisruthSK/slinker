@@ -1,6 +1,7 @@
 use super::dependencies::Dependencies;
 use super::diagnostic::{Cause, DiagnosticSink, Evidence};
 use super::dynamic_names::DynamicNames;
+use super::environments::EnvironmentModel;
 use super::guarded::Guarded;
 use super::guards::DeclaredDependencies;
 use super::invocation::InvocationModel;
@@ -108,6 +109,7 @@ pub(crate) struct AnalyzerState<P: PackageProvider> {
     pub(super) diagnostics: Guarded<DiagnosticSink>,
     pub(super) relocations: Guarded<RelocationPlan>,
     pub(super) s3: Guarded<S3Model>,
+    pub(super) environments: Guarded<EnvironmentModel>,
     pub(super) invocations: Guarded<InvocationModel>,
     pub(super) value_closures: Guarded<HashSet<NodeId>>,
     pub(super) reflection: Guarded<ReflectionFacts>,
@@ -165,6 +167,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
             diagnostics: Guarded::default(),
             relocations: Guarded::default(),
             s3: Guarded::default(),
+            environments: Guarded::default(),
             invocations: Guarded::default(),
             value_closures: Guarded::default(),
             reflection: Guarded::default(),

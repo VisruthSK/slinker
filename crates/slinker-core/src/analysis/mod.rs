@@ -8,6 +8,7 @@ mod dependencies;
 pub mod diagnostic;
 mod discovery;
 mod dynamic_names;
+mod environments;
 pub mod explain;
 pub mod export;
 mod finalize;

@@ -1217,6 +1217,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
         expression: &ParsedExpression,
     ) -> Result<()> {
         let _span = profile::span(Probe::ProcessCalls);
+        self.observe_environments(site, expression)?;
         for call in &expression.calls {
             if !self.guards_active(site, &call.guards, &call.span.in_source(site.source))? {
                 continue;

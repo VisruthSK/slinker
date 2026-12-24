@@ -306,7 +306,7 @@ fn function_scope(index: &SemanticIndex, function: &RFunctionDefinition) -> Opti
         .find(|scope| index.scope(*scope).range() == range)
 }
 
-fn replaced_object(target: &AnyRExpression) -> Option<AnyRExpression> {
+pub(super) fn replaced_object(target: &AnyRExpression) -> Option<AnyRExpression> {
     match target {
         AnyRExpression::RSubset(subset) => subset.function().ok(),
         AnyRExpression::RSubset2(subset) => subset.function().ok(),

@@ -25,11 +25,11 @@ use census::{
     FunctionCall, IfRegion, IndexedNodes, expressions, function_calls, if_regions, node_name,
     node_range, parameter_name, statement_expressions, static_arg_of,
 };
-mod caller_frames;
 mod context;
 mod contradictions;
 mod declarations;
 mod enclosures;
+mod environments;
 mod guards;
 mod namespace;
 mod options;
@@ -45,11 +45,11 @@ pub use context::OakParseContext;
 pub(crate) use context::SharedNames;
 pub(crate) use context::{NamespaceImportResolution, NamespaceImports};
 
-use caller_frames::caller_frame_writes;
 use context::SlinkerImportsResolver;
 use contradictions::contradicted_declarations;
 use declarations::{Declarations, callable_name, collect_declarations, sole_positional_argument};
 use enclosures::{FunctionSources, modified_name};
+use environments::Environments;
 use guards::{apply_guard_regions, hook_guard_regions, if_guard_regions};
 use namespace::{
     collect_active_bindings, collect_member_calls, collect_namespace_info_reads,
@@ -430,7 +430,8 @@ fn translate_index(
     issues.extend(shadowed_namespace_operators(context, index, &declarations));
     issues.extend(declarations.issues);
     issues.extend(removals.issues);
-    issues.extend(caller_frame_writes(&expressions, &calls, context));
+    let (environments, caller_writes) = Environments::collect(&expressions, &calls, context);
+    issues.extend(caller_writes);
     issues.extend(contradicted_declarations(
         index,
         &expressions,
@@ -480,6 +481,7 @@ fn translate_index(
                 namespace_info_reads,
                 namespace_uses,
                 returned_frame,
+                environments,
                 member_calls,
             }],
             issues,

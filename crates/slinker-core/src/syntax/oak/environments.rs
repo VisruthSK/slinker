@@ -1,0 +1,453 @@
+use super::census::{node_name, parameter_name, statement_expressions};
+use super::enclosures::{replaced_object, replacement_target};
+use super::{OakParseContext, ast_span, is_base_call, outer_function};
+use crate::package::Atom;
+use crate::syntax::facts::{
+    CallArgument, CallSite, CalleeKind, Calls, EnvironmentFlows, EnvironmentOrigins,
+    PassedEnvironment, SemanticIssue, SemanticIssueKind, WrittenEnvironment,
+};
+use air_r_syntax::{AnyRExpression, RCall, RFunctionDefinition};
+use biome_rowan::{AstNode, AstSeparatedList};
+use std::collections::{BTreeMap, BTreeSet};
+
+pub(super) struct Environments<'a> {
+    calls: &'a Calls,
+    context: &'a OakParseContext,
+    assigned: BTreeMap<String, Vec<AnyRExpression>>,
+    parameters: BTreeSet<String>,
+    nested_parameters: BTreeSet<String>,
+    passed_to_nested: EnvironmentOrigins,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Part {
+    Value,
+    Element,
+}
+
+type Visited = BTreeSet<(String, Part)>;
+
+impl<'a> Environments<'a> {
+    pub(super) fn collect(
+        expressions: &[AnyRExpression],
+        calls: &'a Calls,
+        context: &'a OakParseContext,
+    ) -> (EnvironmentFlows, Vec<SemanticIssue>) {
+        let outer = expressions.iter().find_map(outer_function);
+        let mut environments = Self {
+            calls,
+            context,
+            assigned: BTreeMap::new(),
+            parameters: BTreeSet::new(),
+            nested_parameters: BTreeSet::new(),
+            passed_to_nested: EnvironmentOrigins::default(),
+        };
+        for (name, value) in expressions.iter().flat_map(names_with_values) {
+            environments.assigned.entry(name).or_default().push(value);
+        }
+        for expression in expressions {
+            if let AnyRExpression::RFunctionDefinition(function) = expression {
+                let names = parameter_names(function);
+                if outer.as_ref() == Some(function) {
+                    environments.parameters.extend(names);
+                } else {
+                    environments.nested_parameters.extend(names);
+                }
+            }
+        }
+        environments.passed_to_nested = environments.arguments_of_nested_functions(expressions);
+
+        let mut issues = Vec::new();
+        let mut flows = EnvironmentFlows::default();
+        for expression in expressions {
+            for written in environments.written_by(expression) {
+                if written.origins.is_caller {
+                    issues.push(SemanticIssue {
+                        kind: SemanticIssueKind::UnsupportedControl,
+                        message: format!("`{}` changes its caller's variables", written.operation),
+                        span: Some(written.span),
+                    });
+                }
+                flows.written.push(written);
+            }
+            flows.passed.extend(environments.passed_by(expression));
+        }
+        if let Some(body) = outer.and_then(|function| function.body().ok()) {
+            flows.returned = environments.of_result(&body);
+        }
+        flows
+            .written
+            .retain(|written| !written.origins.is_unchecked());
+        (flows, issues)
+    }
+
+    fn arguments_of_nested_functions(&self, expressions: &[AnyRExpression]) -> EnvironmentOrigins {
+        let mut passed = EnvironmentOrigins::default();
+        if self.nested_parameters.is_empty() {
+            return passed;
+        }
+        for expression in expressions {
+            let AnyRExpression::RCall(call) = expression else {
+                continue;
+            };
+            let calls_nested = self
+                .calls
+                .spanning(ast_span(expression))
+                .is_some_and(|call| call.callee_kind != CalleeKind::DefinitelyExternal)
+                || matches!(
+                    call.function(),
+                    Ok(AnyRExpression::RParenthesizedExpression(_))
+                );
+            if calls_nested {
+                for value in argument_values(call) {
+                    passed.extend(self.of(&value));
+                }
+            }
+        }
+        if passed.is_own {
+            passed.is_caller = true;
+            passed.is_own = false;
+        }
+        passed
+    }
+
+    fn of(&self, expression: &AnyRExpression) -> EnvironmentOrigins {
+        let mut origins = EnvironmentOrigins::default();
+        self.trace(expression, Part::Value, &mut Visited::new(), &mut origins);
+        origins
+    }
+
+    fn of_result(&self, body: &AnyRExpression) -> EnvironmentOrigins {
+        let mut origins = self.of(body);
+        for call in body.syntax().descendants().filter_map(RCall::cast) {
+            let returns = call
+                .function()
+                .ok()
+                .and_then(|function| node_name(&function))
+                .is_some_and(|name| name == "return");
+            if returns {
+                for value in argument_values(&call) {
+                    origins.extend(self.of(&value));
+                }
+            }
+        }
+        origins
+    }
+
+    fn trace(
+        &self,
+        expression: &AnyRExpression,
+        part: Part,
+        visited: &mut Visited,
+        origins: &mut EnvironmentOrigins,
+    ) {
+        match expression {
+            AnyRExpression::RIdentifier(_) => {
+                if let Some(name) = node_name(expression) {
+                    self.trace_name(name, part, visited, origins);
+                }
+            }
+            AnyRExpression::RParenthesizedExpression(inner) => {
+                if let Ok(inner) = inner.body() {
+                    self.trace(&inner, part, visited, origins);
+                }
+            }
+            AnyRExpression::RBracedStatements(block) => {
+                if let Some(last) = statement_expressions(&block.statements()).last() {
+                    self.trace(&last, part, visited, origins);
+                }
+            }
+            AnyRExpression::RIfStatement(statement) => {
+                let branches = [
+                    statement.consequence().ok(),
+                    statement
+                        .else_clause()
+                        .and_then(|clause| clause.alternative().ok()),
+                ];
+                for branch in branches.into_iter().flatten() {
+                    self.trace(&branch, part, visited, origins);
+                }
+            }
+            AnyRExpression::RBinaryExpression(binary) => {
+                if let Some((_, value)) = names_with_values(expression).pop() {
+                    self.trace(&value, part, visited, origins);
+                } else if binary
+                    .operator()
+                    .is_ok_and(|operator| operator.text_trimmed() == "%||%")
+                {
+                    for operand in [binary.left(), binary.right()].into_iter().flatten() {
+                        self.trace(&operand, part, visited, origins);
+                    }
+                }
+            }
+            AnyRExpression::RExtractExpression(_)
+            | AnyRExpression::RSubset(_)
+            | AnyRExpression::RSubset2(_) => {
+                if part == Part::Value
+                    && let Some(object) = replaced_object(expression)
+                {
+                    self.trace(&object, Part::Element, visited, origins);
+                }
+            }
+            AnyRExpression::RCall(call) => self.trace_call(call, part, visited, origins),
+            _ => {}
+        }
+    }
+
+    fn trace_name(
+        &self,
+        name: String,
+        part: Part,
+        visited: &mut Visited,
+        origins: &mut EnvironmentOrigins,
+    ) {
+        if !visited.insert((name.clone(), part)) {
+            return;
+        }
+        for value in self.assigned.get(&name).into_iter().flatten() {
+            self.trace(value, part, visited, origins);
+        }
+        if part == Part::Element {
+            return;
+        }
+        if name == ".GlobalEnv" {
+            origins.is_global = true;
+        }
+        if self.nested_parameters.contains(&name) {
+            origins.extend(self.passed_to_nested.clone());
+        }
+        if self.parameters.contains(&name) {
+            origins.add_parameter(Atom::from(name));
+        }
+    }
+
+    fn trace_call(
+        &self,
+        call: &RCall,
+        part: Part,
+        visited: &mut Visited,
+        origins: &mut EnvironmentOrigins,
+    ) {
+        let Some(site) = self.calls.spanning(ast_span(call)) else {
+            return;
+        };
+        if !is_base_call(self.context, site) {
+            if part == Part::Value {
+                origins.calls.push(site.id());
+            }
+            return;
+        }
+        let values = argument_values(call).collect::<Vec<_>>();
+        match (site.callee.as_str(), part) {
+            ("c" | "list", Part::Element) => {
+                for value in &values {
+                    self.trace(value, Part::Value, visited, origins);
+                }
+            }
+            ("parent.frame", Part::Value) => origins.is_caller = true,
+            ("environment", Part::Value) if values.is_empty() => origins.is_own = true,
+            ("globalenv", Part::Value) => origins.is_global = true,
+            ("sys.frame", Part::Value) => match values.first() {
+                Some(value) if value.syntax().text_trimmed() != "0" => {
+                    origins.is_caller = true;
+                }
+                _ => origins.is_global = true,
+            },
+            ("as.environment" | "pos.to.env", Part::Value) => {
+                if let Some(value) = values.first() {
+                    if matches!(value, AnyRExpression::AnyRValue(_)) {
+                        origins.is_global = true;
+                    } else {
+                        self.trace(value, part, visited, origins);
+                    }
+                }
+            }
+            ("force" | "identity" | "invisible", _) => {
+                for value in &values {
+                    self.trace(value, part, visited, origins);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn written_by(&self, expression: &AnyRExpression) -> Vec<WrittenEnvironment> {
+        let mut written = Vec::new();
+        if let Some(target) = replacement_target(expression) {
+            let mut origins = EnvironmentOrigins::default();
+            let mut target = target;
+            while let Some(object) = replaced_object(&target) {
+                let mut found = self.of(&object);
+                if matches!(target, AnyRExpression::RCall(_)) {
+                    found = EnvironmentOrigins {
+                        is_caller: found.is_caller,
+                        ..EnvironmentOrigins::default()
+                    };
+                }
+                origins.extend(found);
+                target = object;
+            }
+            written.push(WrittenEnvironment {
+                operation: "<-".into(),
+                span: ast_span(expression),
+                origins,
+            });
+        }
+        if let AnyRExpression::RCall(call) = expression
+            && let Some(site) = self.calls.spanning(ast_span(expression))
+            && is_base_call(self.context, site)
+        {
+            let mut origins = EnvironmentOrigins::default();
+            for argument in environment_arguments(site) {
+                let value =
+                    argument_values(call).find(|value| argument.span == Some(ast_span(value)));
+                if let Some(value) = value {
+                    origins.extend(self.of(&value));
+                }
+            }
+            if site.callee == "with" {
+                origins = EnvironmentOrigins {
+                    is_global: origins.is_global,
+                    ..EnvironmentOrigins::default()
+                };
+            }
+            written.push(WrittenEnvironment {
+                operation: site.callee.clone(),
+                span: site.span,
+                origins,
+            });
+        }
+        written.retain(|written| !written.origins.is_empty());
+        written
+    }
+
+    fn passed_by(&self, expression: &AnyRExpression) -> Vec<PassedEnvironment> {
+        let AnyRExpression::RCall(call) = expression else {
+            return Vec::new();
+        };
+        let Some(site) = self.calls.spanning(ast_span(expression)) else {
+            return Vec::new();
+        };
+        if is_base_call(self.context, site) {
+            return Vec::new();
+        }
+        site.arguments
+            .iter()
+            .enumerate()
+            .filter_map(|(argument, syntax)| {
+                let value =
+                    argument_values(call).find(|value| syntax.span == Some(ast_span(value)))?;
+                let origins = self.of(&value);
+                (!origins.is_empty()).then(|| PassedEnvironment {
+                    call: site.id(),
+                    argument,
+                    origins,
+                })
+            })
+            .collect()
+    }
+}
+
+fn argument_values(call: &RCall) -> impl Iterator<Item = AnyRExpression> {
+    call.arguments().into_iter().flat_map(|arguments| {
+        arguments
+            .items()
+            .iter()
+            .filter_map(|argument| argument.ok()?.value())
+            .collect::<Vec<_>>()
+    })
+}
+
+fn parameter_names(function: &RFunctionDefinition) -> Vec<String> {
+    function
+        .parameters()
+        .into_iter()
+        .flat_map(|parameters| {
+            parameters
+                .items()
+                .iter()
+                .filter_map(|parameter| parameter_name(&parameter.ok()?.name().ok()?))
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+fn environment_arguments(call: &CallSite) -> impl Iterator<Item = &CallArgument> {
+    let (formals, environments): (&[&str], &[&str]) = match call.callee.as_str() {
+        "assign" => (
+            &["x", "value", "pos", "envir", "inherits", "immediate"],
+            &["pos", "envir"],
+        ),
+        "delayedAssign" => (&["x", "value", "eval.env", "assign.env"], &["assign.env"]),
+        "makeActiveBinding" => (&["sym", "fun", "env"], &["env"]),
+        "list2env" => (&["x", "envir", "parent"], &["envir"]),
+        "load" => (&["file", "envir", "verbose"], &["envir"]),
+        "local" => (&["expr", "envir"], &["envir"]),
+        "sys.source" => (
+            &[
+                "file",
+                "envir",
+                "chdir",
+                "keep.source",
+                "keep.parse.data",
+                "toplevel.env",
+            ],
+            &["envir"],
+        ),
+        "with" => (&["data", "expr", "..."], &["data"]),
+        "rm" | "remove" => (
+            &["...", "list", "pos", "envir", "inherits"],
+            &["pos", "envir"],
+        ),
+        _ => (&[], &[]),
+    };
+    let matched = oak_semantic::arguments::match_arguments(
+        call.arguments
+            .iter()
+            .map(|argument| argument.name.as_deref()),
+        formals,
+        oak_semantic::arguments::MatchScope::Signature,
+    )
+    .ok();
+    environments.iter().filter_map(move |environment| {
+        let formal = formals.iter().position(|formal| formal == environment)?;
+        call.arguments.get(matched.as_ref()?.argument(formal)?)
+    })
+}
+
+fn names_with_values(expression: &AnyRExpression) -> Vec<(String, AnyRExpression)> {
+    match expression {
+        AnyRExpression::RBinaryExpression(assignment) => {
+            let Ok(operator) = assignment.operator() else {
+                return Vec::new();
+            };
+            let (target, value) = match operator.text_trimmed() {
+                "<-" | "=" | "<<-" => (assignment.left(), assignment.right()),
+                "->" | "->>" => (assignment.right(), assignment.left()),
+                _ => return Vec::new(),
+            };
+            target
+                .ok()
+                .and_then(|target| node_name(&target))
+                .zip(value.ok())
+                .into_iter()
+                .collect()
+        }
+        AnyRExpression::RFunctionDefinition(function) => function
+            .parameters()
+            .into_iter()
+            .flat_map(|parameters| {
+                parameters
+                    .items()
+                    .iter()
+                    .filter_map(std::result::Result::ok)
+                    .collect::<Vec<_>>()
+            })
+            .filter_map(|parameter| {
+                let name = parameter_name(&parameter.name().ok()?)?;
+                Some((name, parameter.default()?.value().ok()?))
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
