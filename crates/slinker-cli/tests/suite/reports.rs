@@ -9,7 +9,7 @@ fn unidentified_calls() -> LinkedFixture {
     LinkedFixture::new(
         (
             "export(run)\n",
-            "a.method <- function(x) { found <- x$a; found(x) }\nshape.thing <- function(x) 'shape'\nsecond <- function(x) { found <- x$second; found(x) }\nrun <- function(x) { chosen <- x$first; chosen(second(x)) }\n",
+            "all.method <- function(x) { found <- x$a; found(x) }\nformat.thing <- function(x) 'format'\nsecond <- function(x) { found <- x$second; found(x) }\nrun <- function(x) { chosen <- x$first; chosen(second(x)) }\n",
         ),
         ROOT,
     )
@@ -32,7 +32,7 @@ fn analysis(fixture: &LinkedFixture, options: &[&str]) -> Value {
 
 #[test]
 fn why_names_the_unidentified_call_that_keeps_a_method() {
-    let output = query(&unidentified_calls(), "why", &["linkdep::shape.thing"]);
+    let output = query(&unidentified_calls(), "why", &["linkdep::format.thing"]);
     let report = String::from_utf8_lossy(&output.stdout);
     assert!(!report.contains("explicit root"), "{report}");
     assert!(report.contains("`chosen()` in linkdep::run"), "{report}");
@@ -43,14 +43,14 @@ fn why_shows_the_path_to_a_method_that_the_program_also_calls() {
     let fixture = LinkedFixture::new(
         (
             "export(run)\n",
-            "used.helper <- function(x) x\nrun <- function(x) { chosen <- x$first; chosen(used.helper(x)) }\n",
+            "format.helper <- function(x) x\nrun <- function(x) { chosen <- x$first; chosen(format.helper(x)) }\n",
         ),
         ROOT,
     );
-    let output = query(&fixture, "why", &["linkdep::used.helper"]);
+    let output = query(&fixture, "why", &["linkdep::format.helper"]);
     let report = String::from_utf8_lossy(&output.stdout);
     assert!(!report.contains("S3 method"), "{report}");
-    assert!(report.contains("-> linkdep::used.helper"), "{report}");
+    assert!(report.contains("-> linkdep::format.helper"), "{report}");
 }
 
 #[test]
@@ -64,7 +64,7 @@ fn analysis_names_the_same_unidentified_call_for_any_thread_count() {
             .unwrap()
             .iter()
             .find(|root| {
-                members[root["member"].as_u64().unwrap() as usize]["id"] == "linkdep::shape.thing"
+                members[root["member"].as_u64().unwrap() as usize]["id"] == "linkdep::format.thing"
             })
             .unwrap();
         assert_eq!(root["reasons"][0], "unidentified_call", "{root}");

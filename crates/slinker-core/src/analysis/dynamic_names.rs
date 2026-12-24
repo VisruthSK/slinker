@@ -86,6 +86,10 @@ impl DynamicNames {
         self.creators.push(creator);
     }
 
+    pub(super) fn created_names(&self) -> impl Iterator<Item = &BindingName> {
+        self.creators.iter().filter_map(NameCreator::created_name)
+    }
+
     pub(super) fn can_create(&self, name: &BindingName) -> bool {
         self.creators.iter().any(|creator| creator.can_bind(name))
     }
