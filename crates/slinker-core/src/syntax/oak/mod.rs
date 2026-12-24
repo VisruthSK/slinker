@@ -1,11 +1,11 @@
 use crate::package::{Atom, BindingName, PackageName};
 use crate::profile::{self, Probe};
 use crate::syntax::facts::{
-    CallArgument, CallSite, CallableName, CalleeKind, Calls, EvalPhase, FixedNames, FunctionFrame,
-    FunctionOrigin, LexicalBindingId, LexicalScopeId, NameRef, NameRefKind, PackageRef,
-    ParsedExpression, ParsedRFile, PinnedDefault, QuotedName, ReplacementValue, ResourceArguments,
-    ResourcePackage, ResourceRef, SemanticIssue, SemanticIssueKind, StaticArg, SyntaxEffect,
-    SyntaxEffectKind,
+    CallArgument, CallSite, CallableName, CalledFunction, CalleeKind, Calls, EvalPhase, FixedNames,
+    FunctionFrame, FunctionOrigin, LexicalBindingId, LexicalScopeId, NameRef, NameRefKind,
+    PackageRef, ParsedExpression, ParsedRFile, PinnedDefault, QuotedName, ReplacementValue,
+    ResourceArguments, ResourcePackage, ResourceRef, SemanticIssue, SemanticIssueKind, StaticArg,
+    SyntaxEffect, SyntaxEffectKind,
 };
 use crate::syntax::source::{SourceId, TextRange};
 use air_r_parser::{RParserOptions, parse};
@@ -667,7 +667,7 @@ fn lexical_calls(
         live_calls.push(CallSite {
             callee: Atom::from(live_use.name),
             callee_kind: live_use.callee_kind,
-            callee_functions: function_origins(&values.of_use(live_use.scope, live_use.use_id)),
+            callee_functions: called_functions(&values.of_use(live_use.scope, live_use.use_id)),
             qualification: None,
             arguments,
             scope: lexical_scope(live_use.scope),
@@ -765,7 +765,7 @@ fn syntax_call_facts(
         live_calls.push(CallSite {
             callee: Atom::from(callee),
             callee_kind,
-            callee_functions: function_origins(&values.of_use(call.scope, use_id)),
+            callee_functions: called_functions(&values.of_use(call.scope, use_id)),
             qualification: None,
             arguments,
             scope: lexical_scope(call.scope),
@@ -1098,20 +1098,43 @@ fn call_arguments(
     Some(arguments.into())
 }
 
+fn called_functions(origins: &Origins) -> Option<Box<[CalledFunction]>> {
+    origins_as(
+        origins,
+        |value| match value {
+            AnyRExpression::RCall(_) => Some(CalledFunction::Returned(ast_span(value))),
+            _ => written_function(value).map(CalledFunction::Written),
+        },
+        CalledFunction::Written,
+    )
+}
+
 fn function_origins(origins: &Origins) -> Option<Box<[FunctionOrigin]>> {
-    if !origins.is_complete {
-        return None;
-    }
-    let written = origins.expressions.iter().map(|value| match value {
+    origins_as(origins, written_function, |origin| origin)
+}
+
+fn written_function(value: &AnyRExpression) -> Option<FunctionOrigin> {
+    match value {
         AnyRExpression::RFunctionDefinition(_) => Some(FunctionOrigin::Literal),
         AnyRExpression::RNamespaceExpression(_) => callable_name(value).map(FunctionOrigin::Named),
         _ => None,
-    });
-    let free = origins.free_names.iter().map(|name| {
-        Some(FunctionOrigin::Named(CallableName {
+    }
+}
+
+fn origins_as<T>(
+    origins: &Origins,
+    expression: impl Fn(&AnyRExpression) -> Option<T>,
+    name: impl Fn(FunctionOrigin) -> T,
+) -> Option<Box<[T]>> {
+    if !origins.is_complete {
+        return None;
+    }
+    let written = origins.expressions.iter().map(expression);
+    let free = origins.free_names.iter().map(|free| {
+        Some(name(FunctionOrigin::Named(CallableName {
             package: None,
-            name: name.as_str().into(),
-        }))
+            name: free.as_str().into(),
+        })))
     });
     let functions = written.chain(free).collect::<Option<Vec<_>>>()?;
     (!functions.is_empty()).then(|| functions.into())

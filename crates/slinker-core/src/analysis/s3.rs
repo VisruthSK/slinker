@@ -1,5 +1,5 @@
 use super::arguments::{declared_strings, matched_arg_index, matched_static_arg};
-use super::invocation::{ClassDomain, Invocation, InvocationModel, OwnFormal, PassedValue};
+use super::invocation::{CalledValue, ClassDomain, Invocation, InvocationModel, OwnFormal};
 use super::resolution::{BindingTarget, Resolution};
 use super::state::{AnalyzerState, ParsedSite};
 use crate::analysis::{EdgeKind, Need, NodeId, RejectCode};
@@ -10,7 +10,7 @@ use crate::package::{
     BindingName, ClassName, DispatchCallee, DispatchObservation, GenericName, ImportSpec,
     ObjectImage, PackageId, PackageProvider,
 };
-use crate::syntax::{CallSite, ParsedExpression, ParsedRFile, Span, StaticArg};
+use crate::syntax::{CallId, CallSite, ParsedExpression, ParsedRFile, Span, StaticArg};
 use crate::{Error, Result};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -99,6 +99,7 @@ pub(super) struct S3Model {
     universe: DispatchUniverse,
     lexical_uses: Vec<LexicalDispatchUse>,
     parameter_calls: Vec<(CalleeSite, OwnFormal)>,
+    returned_calls: Vec<(crate::syntax::SourceId, CallId)>,
 }
 
 impl S3Model {
@@ -781,14 +782,19 @@ impl<P: PackageProvider> AnalyzerState<P> {
             };
         }
         match self.called_value(site, expression, call)? {
-            PassedValue::Functions(functions) => {
-                self.retain_called_functions(&callee_site, &functions)
+            CalledValue::Functions { named, producers } => {
+                self.s3.lock().returned_calls.extend(
+                    producers
+                        .into_iter()
+                        .map(|producer| (site.source, producer)),
+                );
+                self.retain_called_functions(&callee_site, &named)
             }
-            PassedValue::Forwarded(formal) => {
+            CalledValue::Parameter(formal) => {
                 self.s3.lock().parameter_calls.push((callee_site, formal));
                 Ok(())
             }
-            PassedValue::Text(_) | PassedValue::Unknown => {
+            CalledValue::Unknown => {
                 self.s3.lock().universe.open();
                 Ok(())
             }
@@ -826,6 +832,16 @@ impl<P: PackageProvider> AnalyzerState<P> {
         Ok(())
     }
 
+    fn check_returned_calls(&self) {
+        let producers = self.s3.lock().returned_calls.clone();
+        if producers
+            .iter()
+            .any(|(source, producer)| !self.returns_own_closure(*source, producer))
+        {
+            self.s3.lock().universe.open();
+        }
+    }
+
     fn retain_callee_methods(&self, site: &CalleeSite, owner: &DispatchOwner) -> Result<()> {
         if matches!(self.s3.lock().universe, DispatchUniverse::Unbounded { .. }) {
             return Ok(());
@@ -847,6 +863,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
 
     fn settle_lexical_dispatch(&self) -> Result<()> {
         self.retain_parameter_calls()?;
+        self.check_returned_calls();
         let uses = {
             let mut model = self.s3.lock();
             let uses = std::mem::take(&mut model.lexical_uses);

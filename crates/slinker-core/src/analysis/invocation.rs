@@ -7,7 +7,8 @@ use crate::analysis::{Need, NodeId, RejectCode};
 use crate::package::PackageProvider;
 use crate::package::{Atom, BindingName, PackageId};
 use crate::syntax::{
-    CallArgument, CallSite, FunctionOrigin, ParsedExpression, ParsedRFile, Span, StaticArg,
+    CallArgument, CallId, CallSite, CalledFunction, FunctionOrigin, ParsedExpression, ParsedRFile,
+    Span, StaticArg,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -26,6 +27,15 @@ pub(super) enum PassedValue {
     Functions(Vec<(Resolution, BindingName)>),
     Text(Atom),
     Forwarded(OwnFormal),
+    Unknown,
+}
+
+pub(super) enum CalledValue {
+    Functions {
+        named: Vec<(Resolution, BindingName)>,
+        producers: Vec<CallId>,
+    },
+    Parameter(OwnFormal),
     Unknown,
 }
 
@@ -413,6 +423,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
             return Ok(PassedValue::Unknown);
         }
         self.functions_at(site, functions)
+            .map(PassedValue::Functions)
     }
 
     pub(super) fn called_value(
@@ -420,24 +431,40 @@ impl<P: PackageProvider> AnalyzerState<P> {
         site: ParsedSite<'_>,
         expression: &ParsedExpression,
         call: &CallSite,
-    ) -> Result<PassedValue> {
+    ) -> Result<CalledValue> {
         if !expression.fixed_names.contains(&call.callee) {
-            return Ok(PassedValue::Unknown);
+            return Ok(CalledValue::Unknown);
         }
         if let Some(formal) = self.own_formal(site, expression, &call.callee) {
-            return Ok(PassedValue::Forwarded(formal));
+            return Ok(CalledValue::Parameter(formal));
         }
-        match &call.callee_functions {
-            Some(functions) => self.functions_at(site, functions),
-            None => Ok(PassedValue::Unknown),
+        let Some(functions) = &call.callee_functions else {
+            return Ok(CalledValue::Unknown);
+        };
+        let mut written = Vec::new();
+        let mut producers = Vec::new();
+        for function in functions.iter() {
+            match function {
+                CalledFunction::Written(origin) => written.push(origin.clone()),
+                CalledFunction::Returned(span) => {
+                    let Some(producer) = expression.calls.spanning(*span) else {
+                        return Ok(CalledValue::Unknown);
+                    };
+                    producers.push(producer.id());
+                }
+            }
         }
+        Ok(CalledValue::Functions {
+            named: self.functions_at(site, &written)?,
+            producers,
+        })
     }
 
     fn functions_at(
         &self,
         site: ParsedSite<'_>,
         functions: &[FunctionOrigin],
-    ) -> Result<PassedValue> {
+    ) -> Result<Vec<(Resolution, BindingName)>> {
         let mut named = Vec::new();
         for function in functions {
             if let FunctionOrigin::Named(callable) = function {
@@ -450,7 +477,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 named.push((resolution, callable.name.clone()));
             }
         }
-        Ok(PassedValue::Functions(named))
+        Ok(named)
     }
 
     pub(super) fn own_formal(
