@@ -29,6 +29,7 @@ mod rebound_dispatch;
 mod recalled_functions;
 mod reexports;
 mod removed_locals;
+mod reports;
 mod resolved_calls;
 mod soundness;
 mod source_ownership;

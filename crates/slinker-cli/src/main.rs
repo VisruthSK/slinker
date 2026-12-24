@@ -11,7 +11,7 @@ use clap::{Args, Parser, Subcommand};
 use serde_json::json;
 use slinker_core::TargetEnvironment;
 use slinker_core::analysis::{
-    ANALYSIS_STACK_BYTES, Edge, ExplanationDag, LinkIr, Node, NodeId, NodeKind,
+    ANALYSIS_STACK_BYTES, Edge, ExplanationDag, LinkIr, Node, NodeId, NodeKind, UnidentifiedCall,
 };
 use slinker_core::build::BuildReport;
 use slinker_core::package::{BindingName, PackageName};
@@ -462,7 +462,7 @@ fn explain_why(args: &QueryArgs) -> Result<(), Box<dyn Error>> {
     };
 
     println!("{} retained because:", node_label(&plan, target));
-    print_edge_path(&plan, &path);
+    print_edge_path(&plan, target, &path);
 
     let uses = package_entry_edges(&plan, &args.target);
     if !uses.is_empty() {
@@ -505,7 +505,7 @@ fn explain_paths(args: &QueryArgs) -> Result<(), Box<dyn Error>> {
             .shortest_path(plan.provenance().roots(), entry.from)
         {
             prefix.push(entry);
-            print_edge_path(&plan, &prefix);
+            print_edge_path(&plan, entry.to, &prefix);
         } else {
             print_direct_use(&plan, entry);
         }
@@ -547,9 +547,28 @@ fn print_direct_use(plan: &LinkIr, edge: &Edge) {
     );
 }
 
-fn print_edge_path(plan: &LinkIr, path: &[&Edge]) {
+fn print_unidentified_call(plan: &LinkIr, root: NodeId, unidentified: &UnidentifiedCall) {
+    let caller = match &unidentified.call {
+        Some((callee, _)) => format!("`{callee}()`"),
+        None => "compiled code".to_owned(),
+    };
+    println!(
+        "  {} may be an S3 method that {caller} in {} needs; slinker cannot tell which methods it can call",
+        node_label(plan, root),
+        node_label(plan, unidentified.node)
+    );
+}
+
+fn print_edge_path(plan: &LinkIr, target: NodeId, path: &[&Edge]) {
+    let root = path.first().map_or(target, |edge| edge.from);
+    let unidentified = plan.provenance().unidentified_call_keeping(root);
+    if let Some(unidentified) = unidentified {
+        print_unidentified_call(plan, root, unidentified);
+    }
     if path.is_empty() {
-        println!("  explicit root");
+        if unidentified.is_none() {
+            println!("  explicit root");
+        }
         return;
     }
     println!("  {}", node_label(plan, path[0].from));

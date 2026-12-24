@@ -9,6 +9,12 @@ use std::collections::{HashMap, HashSet, VecDeque};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct NodeId(pub usize);
 
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct UnidentifiedCall {
+    pub node: NodeId,
+    pub call: Option<(BindingName, Span)>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum NodeKind {

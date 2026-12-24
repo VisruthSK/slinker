@@ -170,7 +170,11 @@ impl<P: PackageProvider> AnalyzerState<P> {
         let sources = std::mem::take(&mut *self.parses.lock()).into_sources();
         Ok(LinkIr {
             program,
-            provenance: ProvenanceIr::new(self.graph.into_inner(), self.roots.into_inner()),
+            provenance: ProvenanceIr::new(
+                self.graph.into_inner(),
+                self.roots.into_inner(),
+                self.s3.into_inner().into_unidentified(),
+            ),
             blockers,
             sources,
             packages: self.packages.sources(retained),

@@ -2,7 +2,7 @@ use super::arguments::{declared_strings, matched_arg_index, matched_static_arg};
 use super::invocation::{CalledValue, ClassDomain, Invocation, InvocationModel, OwnFormal};
 use super::resolution::{BindingTarget, Resolution};
 use super::state::{AnalyzerState, ParsedSite};
-use crate::analysis::{EdgeKind, Need, NodeId, RejectCode};
+use crate::analysis::{EdgeKind, Need, NodeId, RejectCode, UnidentifiedCall};
 use crate::package::EnvironmentLabel;
 use crate::package::PackageAvailability;
 use crate::package::PackageImage;
@@ -78,7 +78,7 @@ impl DispatchUniverse {
 
 #[derive(Clone)]
 struct CalleeSite {
-    node: NodeId,
+    call: UnidentifiedCall,
     owner: PackageId,
     environment: EnvironmentLabel,
 }
@@ -99,10 +99,21 @@ pub(super) struct S3Model {
     universe: DispatchUniverse,
     lexical_uses: Vec<LexicalDispatchUse>,
     parameter_calls: Vec<(CalleeSite, OwnFormal)>,
-    returned_calls: Vec<(crate::syntax::SourceId, CallId)>,
+    returned_calls: Vec<(UnidentifiedCall, crate::syntax::SourceId, CallId)>,
+    unidentified: HashSet<UnidentifiedCall>,
+    kept_by_unidentified: HashSet<NodeId>,
 }
 
 impl S3Model {
+    pub(super) fn into_unidentified(self) -> (HashSet<UnidentifiedCall>, HashSet<NodeId>) {
+        (self.unidentified, self.kept_by_unidentified)
+    }
+
+    fn open(&mut self, call: UnidentifiedCall) {
+        self.universe.open();
+        self.unidentified.insert(call);
+    }
+
     pub(super) fn requires_stability(&self, callable: &CallableId) -> bool {
         self.callable_generics.contains_key(callable)
     }
@@ -303,8 +314,8 @@ impl<P: PackageProvider> AnalyzerState<P> {
         Ok(self.work.pending() != 0)
     }
 
-    pub(super) fn open_dispatch(&self) {
-        self.s3.lock().universe.open();
+    pub(super) fn open_dispatch(&self, call: UnidentifiedCall) {
+        self.s3.lock().open(call);
     }
 
     fn expand_unclassified_dispatch(&self) -> Result<()> {
@@ -323,7 +334,10 @@ impl<P: PackageProvider> AnalyzerState<P> {
                         .closed_methods
                         .insert((package, binding.clone()));
                     if !self.is_root(package) {
-                        self.require_root(Need::Binding { package, binding });
+                        let need = Need::Binding { package, binding };
+                        let node = self.need_node(&need);
+                        self.s3.lock().kept_by_unidentified.insert(node);
+                        self.require_root(need);
                     }
                 }
             }
@@ -769,14 +783,20 @@ impl<P: PackageProvider> AnalyzerState<P> {
             call,
         )?;
         let callee_site = CalleeSite {
-            node: site.node,
+            call: UnidentifiedCall {
+                node: site.node,
+                call: Some((
+                    call.callee.as_str().into(),
+                    call.span.in_source(site.source),
+                )),
+            },
             owner: site.package,
             environment: site.lexical_environment.clone(),
         };
         if let super::call::ResolvedCallee::Established { target, name } = fact.callee() {
             return match self.dispatch_owner(target, name)? {
                 CalleeDispatch::Unknown => {
-                    self.s3.lock().universe.open();
+                    self.s3.lock().open(callee_site.call);
                     Ok(())
                 }
                 CalleeDispatch::None => Ok(()),
@@ -790,7 +810,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 self.s3.lock().returned_calls.extend(
                     producers
                         .into_iter()
-                        .map(|producer| (site.source, producer)),
+                        .map(|producer| (callee_site.call.clone(), site.source, producer)),
                 );
                 self.retain_called_functions(&callee_site, &named)
             }
@@ -799,7 +819,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 Ok(())
             }
             CalledValue::Unknown => {
-                self.s3.lock().universe.open();
+                self.s3.lock().open(callee_site.call);
                 Ok(())
             }
         }
@@ -817,7 +837,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     self.retain_callee_methods(site, &owner)?;
                 }
                 CalleeDispatch::Owner(_) | CalleeDispatch::Unknown => {
-                    self.s3.lock().universe.open();
+                    self.s3.lock().open(site.call.clone());
                 }
             }
         }
@@ -830,7 +850,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
             let functions = self.invocations.lock().functions_passed(&formal);
             match functions {
                 Some(functions) => self.retain_called_functions(&site, &functions)?,
-                None => self.s3.lock().universe.open(),
+                None => self.s3.lock().open(site.call),
             }
         }
         Ok(())
@@ -838,22 +858,18 @@ impl<P: PackageProvider> AnalyzerState<P> {
 
     fn check_returned_calls(&self) {
         let producers = self.s3.lock().returned_calls.clone();
-        if producers
-            .iter()
-            .any(|(source, producer)| !self.returns_own_closure(*source, producer))
-        {
-            self.s3.lock().universe.open();
+        for (call, source, producer) in producers {
+            if !self.returns_own_closure(source, &producer) {
+                self.s3.lock().open(call);
+            }
         }
     }
 
     fn retain_callee_methods(&self, site: &CalleeSite, owner: &DispatchOwner) -> Result<()> {
-        if matches!(self.s3.lock().universe, DispatchUniverse::Unbounded { .. }) {
-            return Ok(());
-        }
         let observation = self.packages.dispatch_generics(owner.as_callee())?;
         match observation {
             DispatchObservation::NoDispatch => {}
-            DispatchObservation::UnknownDispatch => self.s3.lock().universe.open(),
+            DispatchObservation::UnknownDispatch => self.s3.lock().open(site.call.clone()),
             DispatchObservation::Generics { first, rest } => {
                 self.s3.lock().lexical_uses.push(LexicalDispatchUse {
                     site: site.clone(),
@@ -898,7 +914,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                             .closed_methods
                             .insert((owner, method.clone()));
                     } else {
-                        self.demand_s3_method(usage.site.node, owner, &generic, method, kind);
+                        self.demand_s3_method(usage.site.call.node, owner, &generic, method, kind);
                     }
                 }
             }

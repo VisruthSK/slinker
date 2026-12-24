@@ -41,6 +41,7 @@ pub enum GraphNodeKindExport {
 #[serde(rename_all = "snake_case")]
 pub enum GraphEdgeReasonExport {
     ExportRoot,
+    UnidentifiedCall,
     PackageRoot,
     OnLoadRoot,
     LexicalReference,
