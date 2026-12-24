@@ -171,6 +171,67 @@ pub(super) fn takes_a_function(callee: &str) -> bool {
         )
 }
 
+pub(super) fn has_call_rules(package: &str, name: &str) -> bool {
+    affects_or_reads_the_session(package, name)
+        || queries_the_library_or_session(package, name)
+        || takes_a_package_name(package, name)
+        || returns_a_namespace(package, name)
+        || match package {
+            "base" => {
+                evaluates_its_arguments(name)
+                    || reflective_name_formals(name).is_some()
+                    || matches!(
+                        name,
+                        ".C" | ".Call"
+                            | ".External"
+                            | ".External2"
+                            | ".Fortran"
+                            | "NextMethod"
+                            | "UseMethod"
+                            | "as.call"
+                            | "as.name"
+                            | "as.symbol"
+                            | "assign"
+                            | "bquote"
+                            | "call"
+                            | "deparse"
+                            | "environment<-"
+                            | "expression"
+                            | "getOption"
+                            | "library.dynam"
+                            | "list2env"
+                            | "makeActiveBinding"
+                            | "match.arg"
+                            | "match.call"
+                            | "packageEvent"
+                            | "parent.env<-"
+                            | "parent.frame"
+                            | "parse"
+                            | "quote"
+                            | "reg.finalizer"
+                            | "registerNamespace"
+                            | "remove"
+                            | "rm"
+                            | "setHook"
+                            | "str2expression"
+                            | "str2lang"
+                            | "substitute"
+                            | "sys.call"
+                            | "sys.frame"
+                            | "sys.frames"
+                            | "unlockBinding"
+                            | "unregisterNamespace"
+                            | "with"
+                            | "within"
+                    )
+            }
+            "methods" => matches!(name, "existsFunction" | "getFunction"),
+            "stats" => matches!(name, "as.formula" | "reformulate"),
+            "utils" => matches!(name, "data" | "help" | "vignette"),
+            _ => false,
+        }
+}
+
 pub(super) fn builds_code_from_unread_names(calls: &Calls, call: &CallSite) -> bool {
     match call.callee.as_str() {
         "parse" | "str2expression" | "str2lang" => true,

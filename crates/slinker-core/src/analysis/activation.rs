@@ -6,8 +6,8 @@ use crate::Result;
 use crate::analysis::{EdgeKind, GenericId, LifecycleHook, Need, NodeId, RejectCode, S3Id};
 use crate::ir::ExternalBindingAccess;
 use crate::package::{
-    BindingName, ComponentName, DatasetName, ImportSpec, NativeLibrary, NativeSafety, PackageId,
-    PackageProvider, ResourcePath, S3Registration,
+    BindingName, ComponentName, DatasetName, ImportSpec, NativeLibrary, NativeRoutineSummary,
+    NativeSafety, PackageId, PackageProvider, ResourcePath, S3Registration,
 };
 use std::sync::Arc;
 
@@ -404,11 +404,18 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     );
                 }
                 NativeSafety::Safe(facts) => {
+                    if facts.may_run_r() {
+                        self.open_dispatch();
+                    }
                     for callback in &facts.callbacks {
                         self.retain_native_callback(node, id, component, callback)?;
                     }
                 }
-                NativeSafety::Summarized(_) => {}
+                NativeSafety::Summarized(routines) => {
+                    if routines.iter().any(NativeRoutineSummary::may_run_r) {
+                        self.open_dispatch();
+                    }
+                }
                 NativeSafety::Unsupported(issues) => self.diagnostic(
                     node,
                     id,
