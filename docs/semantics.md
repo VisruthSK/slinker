@@ -134,7 +134,7 @@ Native effect summaries can be supplied with `SLINKER_NATIVE_SUMMARIES` or a lib
 }
 ```
 
-A `safe` component or a `summarized` routine may declare `returned_classes`: every class attribute value that an object it creates or changes can have, including objects nested in its result or passed to a callback. An empty list means none. Leaving the field out means the classes are unknown, so a load hook that calls the routine counts every registered S3 method.
+A library that calls R, or whose classes are not known, may dispatch on any generic, so every unregistered S3 method in the Linked packages is kept. A `safe` component or a `summarized` routine may declare `returned_classes`: every class attribute value that an object it creates or changes can have, including objects nested in its result or passed to a callback. An empty list means none. Leaving the field out means the classes are unknown, so a load hook that calls the routine counts every registered S3 method.
 
 A `safe` component may also declare `session_effects`: names for what its routines can do to the session, such as `["printing"]`. A Linked load hook that calls the component then blocks and names them. Calls from anywhere else are accepted. Leaving the field out declares that there are none.
 

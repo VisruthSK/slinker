@@ -79,3 +79,54 @@ fn a_helper_that_may_be_replaced_while_running_still_finds_every_method() {
         }
     }
 }
+
+fn finds_every_method_or_blocks(replace: &str, call: &str) {
+    let run = format!(
+        "{replace}\nrun <- function(x) {{ helper <- function(y) 'closure'; {call}; helper(x) }}"
+    );
+    let fixture = fixture(&run);
+    if fixture.build().status.success() {
+        fixture.assert_behavior(
+            "stopifnot(identical(linkroot::use(structure(1, class = 'thing')), 'thing'))",
+        );
+    } else {
+        assert!(!fixture.output().exists(), "{run}");
+    }
+}
+
+macro_rules! replaced_helpers {
+    ($($name:ident: $replace:expr, $call:expr;)*) => {
+        mod replaced_helper_finds_every_method {
+            $(#[test]
+            fn $name() {
+                super::finds_every_method_or_blocks($replace, $call);
+            })*
+        }
+    };
+}
+
+replaced_helpers! {
+    caller_frame_assigned: "set <- function(env = parent.frame()) assign('helper', base::format, envir = env)", "set()";
+    caller_frame_member: "set <- function() { env <- parent.frame(); env$helper <- base::format }", "set()";
+    caller_frame_passed_on: "put <- function(env) env[['helper']] <- base::format\nset <- function() put(parent.frame())", "set()";
+    caller_frame_by_number: "set <- function() { env <- sys.frame(-1L); env$helper <- base::format }", "set()";
+    caller_frame_in_all_frames: "set <- function() { frames <- sys.frames(); env <- frames[[length(frames) - 1L]]; env$helper <- base::format }", "set()";
+    caller_frame_evaluated: "set <- function() eval(quote(helper <- base::format), parent.frame())", "set()";
+    caller_frame_from_list: "set <- function() list2env(list(helper = base::format), parent.frame())", "set()";
+    caller_frame_delayed: "set <- function() delayedAssign('helper', base::format, assign.env = parent.frame())", "set()";
+    caller_frame_active: "set <- function() { env <- parent.frame(); rm('helper', envir = env); makeActiveBinding('helper', function() base::format, env) }", "set()";
+    own_frame_passed: "put <- function(env) env$helper <- base::format", "put(environment())";
+    own_frame_from_stack: "put <- function(env) env$helper <- base::format", "put(sys.frame(sys.nframe()))";
+    own_frame_in_list: "put <- function(held) { env <- held$env; env$helper <- base::format }", "put(list(env = environment()))";
+    own_frame_as_parent: "put <- function(child) { env <- parent.env(child); env$helper <- base::format }", "put(new.env())";
+    closure_environment: "put <- function(f) { env <- environment(f); env$helper <- base::format }", "put(function() 1)";
+    closure_environment_by_list: "put <- function(f) { env <- as.list(environment(f$f)); env2 <- environment(f$f); env2$helper <- base::format }", "put(list(f = function() 1))";
+    returned_closure_environment: "put <- function(f) { env <- environment(f); env$helper <- base::format }\nmake <- function(f) f", "kept <- make(function() 1); put(kept)";
+    formula_attribute: "put <- function(f) { env <- attr(f, '.Environment'); env$helper <- base::format }", "put(~1)";
+    formula_attributes: "put <- function(f) { env <- attributes(f)$.Environment; env$helper <- base::format }", "put(~1)";
+    formula_in_list: "put <- function(held) { env <- attr(held[[1L]], '.Environment'); env$helper <- base::format }", "put(list(y ~ x))";
+    formula_function: "put <- function(f) { env <- attr(f, '.Environment'); env$helper <- base::format }", "put(stats::as.formula('y ~ x'))";
+    captured_object: "capture <- function(expr) structure(list(substitute(expr)), .Environment = parent.frame())\nput <- function(q) { env <- attr(q, '.Environment'); env$helper <- base::format }", "put(capture(x))";
+    promise_argument: "set <- function(value) value", "set(helper <- base::format)";
+    local_block: "set <- function(value) value", "(function() helper <<- base::format)()";
+}
