@@ -88,7 +88,7 @@ impl QualifiedCall {
 pub struct CallSite {
     pub callee: Atom,
     pub callee_kind: CalleeKind,
-    pub callee_functions: Option<Box<[FunctionOrigin]>>,
+    pub callee_functions: Option<Box<[CalledFunction]>>,
     pub qualification: Option<QualifiedCall>,
     pub arguments: Box<[CallArgument]>,
     pub scope: LexicalScopeId,
@@ -116,6 +116,12 @@ impl FixedNames {
 pub enum FunctionOrigin {
     Literal,
     Named(CallableName),
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
+pub enum CalledFunction {
+    Written(FunctionOrigin),
+    Returned(TextRange),
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]

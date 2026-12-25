@@ -10,8 +10,8 @@ use crate::package::{
     Atom, BindingName, EnvironmentLabel, PackageId, PackageProvider, PackageRole,
 };
 use crate::syntax::{
-    CallId, CallSite, CallableName, FunctionSource, NamespaceUseKind, SourceKey, StaticArg,
-    StaticEnvironment,
+    CallId, CallSite, CallableName, FunctionSource, NamespaceUseKind, ReturnedFrame, SourceKey,
+    StaticArg, StaticEnvironment,
 };
 
 enum NamespaceTarget {
@@ -544,6 +544,29 @@ impl<P: PackageProvider> AnalyzerState<P> {
         {
             return self.named_function_target(observation, &callable);
         }
+        Ok(self
+            .returned_frame_of(target)
+            .map_or(NamespaceTarget::Unproved, |frame| {
+                NamespaceTarget::Frame(frame.writable)
+            }))
+    }
+
+    pub(super) fn returns_own_closure(
+        &self,
+        source: crate::syntax::SourceId,
+        call: &CallId,
+    ) -> bool {
+        let fact = self.calls.lock().get(&(source, call.clone())).cloned();
+        match fact.as_ref().map(|fact| fact.callee()) {
+            Some(ResolvedCallee::Established {
+                target: Resolution::Static(target),
+                ..
+            }) => self.returned_frame_of(target).is_some(),
+            _ => false,
+        }
+    }
+
+    fn returned_frame_of(&self, target: &BindingTarget) -> Option<ReturnedFrame> {
         let key = match target {
             BindingTarget::Namespace { package, binding }
             | BindingTarget::Imported { package, binding } => {
@@ -557,18 +580,15 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 *package,
                 SourceKey::private(environment.clone(), binding.clone()),
             ),
-            _ => return Ok(NamespaceTarget::Unproved),
+            _ => return None,
         };
-        Ok(match self.parses.lock().state(&key) {
+        match self.parses.lock().state(&key) {
             Some(ParseState::Parsed(parsed)) => parsed
                 .expressions
                 .first()
-                .and_then(|expression| expression.returned_frame.as_ref())
-                .map_or(NamespaceTarget::Unproved, |frame| {
-                    NamespaceTarget::Frame(frame.writable.clone())
-                }),
-            Some(ParseState::Blocked) | None => NamespaceTarget::Unproved,
-        })
+                .and_then(|expression| expression.returned_frame.clone()),
+            Some(ParseState::Blocked) | None => None,
+        }
     }
 
     fn use_active_binding(

@@ -90,6 +90,42 @@ fn a_generic_that_is_a_default_argument_keeps_its_methods() {
 }
 
 #[test]
+fn calling_a_closure_another_function_made_keeps_no_unrelated_methods() {
+    for run in [
+        "make <- function(by) function(y) y + by\nrun <- function(x) { add <- make(1L); add(x) }",
+        "make <- function(by) { made <- function(y) y + by; class(made) <- 'maker'; made }\nrun <- function(x) { add <- make(1L); add(x) }",
+    ] {
+        let fixture = fixture(run);
+        assert_success(&fixture.build(), run);
+        assert!(
+            !fixture.generated_code().contains("unused body"),
+            "kept an unrelated method: {run}"
+        );
+        fixture.assert_behavior("stopifnot(identical(linkroot::use(1L), 2L))");
+    }
+}
+
+#[test]
+fn a_generic_returned_by_another_function_keeps_its_methods() {
+    keeps_the_methods(
+        "make <- function() format\nrun <- function(x) { made <- make(); made(x) }",
+        "thing",
+    );
+    keeps_the_methods(
+        "make <- function(plain) if (plain) function(y) 'plain' else format\nrun <- function(x) { made <- make(FALSE); made(x) }",
+        "thing",
+    );
+}
+
+#[test]
+fn a_closure_that_dispatches_keeps_its_methods_when_another_function_made_it() {
+    keeps_the_methods(
+        "make <- function() function(y) format(y)\nrun <- function(x) { made <- make(); made(x) }",
+        "thing",
+    );
+}
+
+#[test]
 fn a_function_passed_by_the_user_may_reach_every_method() {
     let fixture = LinkedFixture::new(
         (

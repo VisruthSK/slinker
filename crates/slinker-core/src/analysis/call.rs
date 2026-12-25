@@ -3,7 +3,7 @@ use super::resolution::{BindingTarget, OpenReason, Resolution};
 use super::state::AnalyzerState;
 use crate::Result;
 use crate::package::{BindingName, EnvironmentLabel, PackageId, PackageImage, PackageProvider};
-use crate::syntax::{CallSite, CalleeKind, FunctionOrigin};
+use crate::syntax::{CallSite, CalledFunction, CalleeKind, FunctionOrigin};
 use std::sync::Arc;
 
 #[derive(Clone, Debug)]
@@ -68,12 +68,17 @@ impl<P: PackageProvider> AnalyzerState<P> {
             return Ok(false);
         };
         for function in functions {
-            if let FunctionOrigin::Named(callable) = function {
-                let resolution =
-                    self.declared_callable_resolution(current, image, environment, callable)?;
-                if !self.resolves_to_function(&resolution, &callable.name)? {
-                    return Ok(false);
+            let is_function = match function {
+                CalledFunction::Written(FunctionOrigin::Literal) => true,
+                CalledFunction::Written(FunctionOrigin::Named(callable)) => {
+                    let resolution =
+                        self.declared_callable_resolution(current, image, environment, callable)?;
+                    self.resolves_to_function(&resolution, &callable.name)?
                 }
+                CalledFunction::Returned(_) => false,
+            };
+            if !is_function {
+                return Ok(false);
             }
         }
         Ok(true)

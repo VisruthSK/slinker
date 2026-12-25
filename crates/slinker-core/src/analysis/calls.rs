@@ -22,7 +22,9 @@ use crate::package::BindingName;
 use crate::package::EnvironmentLabel;
 use crate::package::PackageRole;
 use crate::package::{NativeSafety, PackageId, PackageImage, PackageProvider};
-use crate::syntax::{CallSite, FunctionOrigin, ParsedExpression, ParsedRFile, Span, StaticArg};
+use crate::syntax::{
+    CallSite, CalledFunction, FunctionOrigin, ParsedExpression, ParsedRFile, Span, StaticArg,
+};
 
 impl<P: PackageProvider> AnalyzerState<P> {
     fn namespace_info_query(
@@ -893,7 +895,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
 
     fn observe_held_syntax_readers(&self, site: ParsedSite<'_>, call: &CallSite) -> Result<()> {
         for function in call.callee_functions.iter().flatten() {
-            let FunctionOrigin::Named(callable) = function else {
+            let CalledFunction::Written(FunctionOrigin::Named(callable)) = function else {
                 continue;
             };
             if !reads_syntax(&callable.name) {
