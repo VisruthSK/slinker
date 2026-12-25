@@ -10,7 +10,7 @@ pub use facts::{
     OptionRead, OptionSetting, OptionUses, PackageGuard, PackageRef, ParsedExpression, ParsedRFile,
     PinnedDefault, QualifiedCall, ReplacementValue, ResourceArguments, ResourcePackage,
     ResourceRef, ReturnedFrame, SemanticIssue, SemanticIssueKind, StaticArg, StaticEnvironment,
-    SyntaxEffect, SyntaxEffectKind,
+    SyntaxEffect, SyntaxEffectKind, ValuePart,
 };
 pub(crate) use oak::SharedNames;
 pub(crate) use oak::{NamespaceImportResolution, NamespaceImports};

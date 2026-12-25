@@ -164,6 +164,8 @@ fn changing_a_callers_variables_blocks() {
         "put <- function(frame) frame$fn <- 'hidden'\npass <- function(...) put(...)\ndrop <- function() pass(parent.frame())",
         "put <- function(frame) frame$fn <- 'hidden'\ndrop <- function(frame = parent.frame()) put(frame)",
         "put <- function(name, frame) rm(list = name, envir = frame)\ndrop <- function() put(frame = parent.frame(), 'fn')",
+        "put <- function(held) held$e$fn <- 'hidden'\ndrop <- function() put(list(e = parent.frame()))",
+        "pack <- function(frame) list(e = frame)\ndrop <- function() { held <- pack(parent.frame()); held$e$fn <- 'hidden' }",
         "above <- function() parent.frame(2)\ndrop <- function() { frame <- above(); frame$fn <- 'hidden' }",
         "same <- function(frame) frame\ndrop <- function() { frame <- same(parent.frame()); frame$fn <- 'hidden' }",
     ] {
@@ -186,6 +188,7 @@ fn handing_a_callers_frame_to_an_unidentified_function_blocks() {
     for change in [
         "drop <- function(change = put) change(parent.frame())",
         "drop <- function() do.call(put, list(parent.frame()))",
+        "drop <- function(change = put) change(list(e = parent.frame()))",
         "drop <- function() do.call(rm, list('fn', envir = parent.frame()))",
         "drop <- function() lapply('fn', put, frame = parent.frame())",
     ] {

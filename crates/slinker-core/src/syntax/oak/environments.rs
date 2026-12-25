@@ -4,7 +4,7 @@ use super::{OakParseContext, ast_span, is_base_call, outer_function};
 use crate::package::Atom;
 use crate::syntax::facts::{
     CallArgument, CallSite, CalleeKind, Calls, EnvironmentFlows, EnvironmentOrigins,
-    PassedEnvironment, SemanticIssue, SemanticIssueKind, WrittenEnvironment,
+    PassedEnvironment, SemanticIssue, SemanticIssueKind, ValuePart, WrittenEnvironment,
 };
 use air_r_syntax::{AnyRExpression, RArgument, RCall, RFunctionDefinition};
 use biome_rowan::{AstNode, AstSeparatedList};
@@ -17,15 +17,10 @@ pub(super) struct Environments<'a> {
     parameters: BTreeSet<String>,
     nested_parameters: BTreeSet<String>,
     passed_to_nested: EnvironmentOrigins,
+    members_passed_to_nested: EnvironmentOrigins,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Part {
-    Value,
-    Element,
-}
-
-type Visited = BTreeSet<(String, Part)>;
+type Visited = BTreeSet<(String, ValuePart)>;
 
 impl<'a> Environments<'a> {
     pub(super) fn collect(
@@ -41,6 +36,7 @@ impl<'a> Environments<'a> {
             parameters: BTreeSet::new(),
             nested_parameters: BTreeSet::new(),
             passed_to_nested: EnvironmentOrigins::default(),
+            members_passed_to_nested: EnvironmentOrigins::default(),
         };
         for (name, value) in expressions.iter().flat_map(names_with_values) {
             environments.assigned.entry(name).or_default().push(value);
@@ -55,7 +51,10 @@ impl<'a> Environments<'a> {
                 }
             }
         }
-        environments.passed_to_nested = environments.arguments_of_nested_functions(expressions);
+        environments.passed_to_nested =
+            environments.arguments_of_nested_functions(expressions, ValuePart::Whole);
+        environments.members_passed_to_nested =
+            environments.arguments_of_nested_functions(expressions, ValuePart::Member);
 
         let mut issues = Vec::new();
         let mut flows = EnvironmentFlows::default();
@@ -73,7 +72,8 @@ impl<'a> Environments<'a> {
             flows.passed.extend(environments.passed_by(expression));
         }
         if let Some(body) = outer.and_then(|function| function.body().ok()) {
-            flows.returned = environments.of_result(&body);
+            flows.returned = environments.of_result(&body, ValuePart::Whole);
+            flows.returned_members = environments.of_result(&body, ValuePart::Member);
         }
         flows
             .written
@@ -81,7 +81,11 @@ impl<'a> Environments<'a> {
         (flows, issues)
     }
 
-    fn arguments_of_nested_functions(&self, expressions: &[AnyRExpression]) -> EnvironmentOrigins {
+    fn arguments_of_nested_functions(
+        &self,
+        expressions: &[AnyRExpression],
+        part: ValuePart,
+    ) -> EnvironmentOrigins {
         let mut passed = EnvironmentOrigins::default();
         if self.nested_parameters.is_empty() {
             return passed;
@@ -100,7 +104,7 @@ impl<'a> Environments<'a> {
                 );
             if calls_nested {
                 for value in argument_values(call) {
-                    passed.extend(self.of(&value));
+                    passed.extend(self.of_part(&value, part));
                 }
             }
         }
@@ -112,13 +116,17 @@ impl<'a> Environments<'a> {
     }
 
     fn of(&self, expression: &AnyRExpression) -> EnvironmentOrigins {
+        self.of_part(expression, ValuePart::Whole)
+    }
+
+    fn of_part(&self, expression: &AnyRExpression, part: ValuePart) -> EnvironmentOrigins {
         let mut origins = EnvironmentOrigins::default();
-        self.trace(expression, Part::Value, &mut Visited::new(), &mut origins);
+        self.trace(expression, part, &mut Visited::new(), &mut origins);
         origins
     }
 
-    fn of_result(&self, body: &AnyRExpression) -> EnvironmentOrigins {
-        let mut origins = self.of(body);
+    fn of_result(&self, body: &AnyRExpression, part: ValuePart) -> EnvironmentOrigins {
+        let mut origins = self.of_part(body, part);
         for call in body.syntax().descendants().filter_map(RCall::cast) {
             let returns = call
                 .function()
@@ -127,7 +135,7 @@ impl<'a> Environments<'a> {
                 .is_some_and(|name| name == "return");
             if returns {
                 for value in argument_values(&call) {
-                    origins.extend(self.of(&value));
+                    origins.extend(self.of_part(&value, part));
                 }
             }
         }
@@ -137,7 +145,7 @@ impl<'a> Environments<'a> {
     fn trace(
         &self,
         expression: &AnyRExpression,
-        part: Part,
+        part: ValuePart,
         visited: &mut Visited,
         origins: &mut EnvironmentOrigins,
     ) {
@@ -186,10 +194,8 @@ impl<'a> Environments<'a> {
             AnyRExpression::RExtractExpression(_)
             | AnyRExpression::RSubset(_)
             | AnyRExpression::RSubset2(_) => {
-                if part == Part::Value
-                    && let Some(object) = replaced_object(expression)
-                {
-                    self.trace(&object, Part::Element, visited, origins);
+                if let Some(object) = replaced_object(expression) {
+                    self.trace(&object, ValuePart::Member, visited, origins);
                 }
             }
             AnyRExpression::RCall(call) => self.trace_call(call, part, visited, origins),
@@ -200,7 +206,7 @@ impl<'a> Environments<'a> {
     fn trace_name(
         &self,
         name: String,
-        part: Part,
+        part: ValuePart,
         visited: &mut Visited,
         origins: &mut EnvironmentOrigins,
     ) {
@@ -210,24 +216,24 @@ impl<'a> Environments<'a> {
         for value in self.assigned.get(&name).into_iter().flatten() {
             self.trace(value, part, visited, origins);
         }
-        if part == Part::Element {
-            return;
-        }
-        if name == ".GlobalEnv" {
+        if part == ValuePart::Whole && name == ".GlobalEnv" {
             origins.is_global = true;
         }
         if self.nested_parameters.contains(&name) {
-            origins.extend(self.passed_to_nested.clone());
+            origins.extend(match part {
+                ValuePart::Whole => self.passed_to_nested.clone(),
+                ValuePart::Member => self.members_passed_to_nested.clone(),
+            });
         }
         if self.parameters.contains(&name) {
-            origins.add_parameter(Atom::from(name));
+            origins.add_parameter(Atom::from(name), part);
         }
     }
 
     fn trace_call(
         &self,
         call: &RCall,
-        part: Part,
+        part: ValuePart,
         visited: &mut Visited,
         origins: &mut EnvironmentOrigins,
     ) {
@@ -235,22 +241,21 @@ impl<'a> Environments<'a> {
             return;
         };
         if !is_base_call(self.context, site) {
-            if part == Part::Value {
-                origins.calls.push(site.id());
-            }
+            origins.calls.push((site.id(), part));
             return;
         }
         let values = argument_values(call).collect::<Vec<_>>();
         match (site.callee.as_str(), part) {
-            ("c" | "list", Part::Element) => {
+            ("c" | "list", ValuePart::Member) => {
                 for value in &values {
-                    self.trace(value, Part::Value, visited, origins);
+                    self.trace(value, ValuePart::Whole, visited, origins);
+                    self.trace(value, ValuePart::Member, visited, origins);
                 }
             }
-            ("parent.frame", Part::Value) => origins.is_caller = true,
-            ("environment", Part::Value) if values.is_empty() => origins.is_own = true,
-            ("globalenv", Part::Value) => origins.is_global = true,
-            ("sys.frame", Part::Value) => match values.first() {
+            ("parent.frame", ValuePart::Whole) => origins.is_caller = true,
+            ("environment", ValuePart::Whole) if values.is_empty() => origins.is_own = true,
+            ("globalenv", ValuePart::Whole) => origins.is_global = true,
+            ("sys.frame", ValuePart::Whole) => match values.first() {
                 Some(value) if value.syntax().text_trimmed() == "sys.nframe()" => {
                     origins.is_own = true;
                 }
@@ -259,7 +264,7 @@ impl<'a> Environments<'a> {
                 }
                 _ => origins.is_global = true,
             },
-            ("as.environment" | "pos.to.env", Part::Value) => {
+            ("as.environment" | "pos.to.env", ValuePart::Whole) => {
                 if let Some(value) = values.first() {
                     if matches!(value, AnyRExpression::AnyRValue(_)) {
                         origins.is_global = true;
@@ -390,27 +395,31 @@ impl<'a> Environments<'a> {
         site.arguments
             .iter()
             .enumerate()
+            .filter(|(argument, syntax)| {
+                !is_base
+                    || site.callee != "do.call"
+                    || (*argument != 3 && syntax.name.as_deref() != Some("envir"))
+            })
             .filter_map(|(argument, syntax)| {
                 let value =
                     argument_values(call).find(|value| syntax.span == Some(ast_span(value)))?;
-                let mut origins = self.of(&value);
-                if is_base {
-                    if site.callee == "do.call"
-                        && (argument == 3 || syntax.name.as_deref() == Some("envir"))
-                    {
-                        return None;
-                    }
-                    self.trace(&value, Part::Element, &mut Visited::new(), &mut origins);
+                Some((argument, value))
+            })
+            .flat_map(|(argument, value)| {
+                [ValuePart::Whole, ValuePart::Member].map(|part| {
+                    let mut origins = self.of_part(&value, part);
                     if applied.is_some() {
                         origins.is_own = false;
                     }
-                }
-                (!origins.is_empty()).then(|| PassedEnvironment {
-                    call: site.id(),
-                    argument,
-                    origins,
+                    PassedEnvironment {
+                        call: site.id(),
+                        argument,
+                        part,
+                        origins,
+                    }
                 })
             })
+            .filter(|passed| !passed.origins.is_empty())
             .collect()
     }
 }

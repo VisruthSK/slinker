@@ -7,7 +7,7 @@ use crate::analysis::{Need, NodeId, RejectCode};
 use crate::package::{Atom, PackageId, PackageProvider};
 use crate::syntax::{
     CallArgument, CallSite, CalledFunction, CalleeKind, EnvironmentOrigins, FunctionOrigin,
-    ParsedExpression, Span, StaticArg,
+    ParsedExpression, Span, StaticArg, ValuePart,
 };
 use std::collections::HashMap;
 
@@ -24,6 +24,7 @@ struct FunctionEnvironments {
     written: Vec<Write>,
     passed: Vec<Pass>,
     returned: Sources,
+    returned_members: Sources,
 }
 
 struct Write {
@@ -43,14 +44,15 @@ struct Pass {
     callee: CallableId,
     names: Vec<Option<Atom>>,
     argument: usize,
+    part: ValuePart,
     has_dots: bool,
     sources: Sources,
 }
 
 struct Sources {
     known: Reach,
-    parameters: Vec<Atom>,
-    results: Vec<CallableId>,
+    parameters: Vec<(Atom, ValuePart)>,
+    results: Vec<(CallableId, ValuePart)>,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -74,20 +76,20 @@ impl Reach {
 
 #[derive(Default)]
 struct Reached {
-    parameters: HashMap<(CallableId, String), Reach>,
-    results: HashMap<CallableId, Reach>,
+    parameters: HashMap<(CallableId, String, ValuePart), Reach>,
+    results: HashMap<(CallableId, ValuePart), Reach>,
 }
 
 impl Reached {
     fn of(&self, callable: &CallableId, sources: &Sources) -> Reach {
-        let parameters = sources.parameters.iter().filter_map(|parameter| {
+        let parameters = sources.parameters.iter().filter_map(|(parameter, part)| {
             self.parameters
-                .get(&(callable.clone(), parameter.as_str().to_owned()))
+                .get(&(callable.clone(), parameter.as_str().to_owned(), *part))
         });
         let results = sources
             .results
             .iter()
-            .filter_map(|callee| self.results.get(callee));
+            .filter_map(|result| self.results.get(result));
         parameters
             .chain(results)
             .fold(sources.known, |reach, other| reach.or(*other))
@@ -153,8 +155,13 @@ impl EnvironmentModel {
             let mut changed = false;
             for function in &self.functions {
                 let callable = function.callable();
-                let returned = reached.of(&callable, &function.returned);
-                changed |= widen(&mut reached.results, callable.clone(), returned);
+                for (part, sources) in [
+                    (ValuePart::Whole, &function.returned),
+                    (ValuePart::Member, &function.returned_members),
+                ] {
+                    let returned = reached.of(&callable, sources);
+                    changed |= widen(&mut reached.results, (callable.clone(), part), returned);
+                }
                 for pass in &function.passed {
                     let reach = reached.of(&callable, &pass.sources);
                     if reach.is_empty() {
@@ -164,7 +171,7 @@ impl EnvironmentModel {
                         for formal in pass.received_by(&callee.formals) {
                             changed |= widen(
                                 &mut reached.parameters,
-                                (pass.callee.clone(), formal.clone()),
+                                (pass.callee.clone(), formal.clone(), pass.part),
                                 reach,
                             );
                         }
@@ -249,6 +256,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     .map(|argument| argument.name.clone())
                     .collect(),
                 argument: pass.argument,
+                part: pass.part,
                 has_dots: call.arguments.iter().any(is_dots),
                 sources,
             });
@@ -257,12 +265,19 @@ impl<P: PackageProvider> AnalyzerState<P> {
             package: site.package,
             binding: site.binding.into(),
         }) == site.node;
-        let returned = if is_binding {
-            self.environment_sources(site, expression, &flows.returned)?
+        let nothing = EnvironmentOrigins::default();
+        let (returned, returned_members) = if is_binding {
+            (&flows.returned, &flows.returned_members)
         } else {
-            self.environment_sources(site, expression, &EnvironmentOrigins::default())?
+            (&nothing, &nothing)
         };
-        if written.is_empty() && passed.is_empty() && returned.is_empty() {
+        let returned = self.environment_sources(site, expression, returned)?;
+        let returned_members = self.environment_sources(site, expression, returned_members)?;
+        if written.is_empty()
+            && passed.is_empty()
+            && returned.is_empty()
+            && returned_members.is_empty()
+        {
             return Ok(());
         }
         self.environments
@@ -280,6 +295,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 written,
                 passed,
                 returned,
+                returned_members,
             });
         Ok(())
     }
@@ -291,7 +307,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
         origins: &EnvironmentOrigins,
     ) -> Result<Sources> {
         let mut results = Vec::new();
-        for producer in &origins.calls {
+        for (producer, part) in &origins.calls {
             if let Some(call) = expression.calls.iter().find(|call| call.id() == *producer)
                 && let Some(callee) = self.call_target(
                     site.source,
@@ -301,7 +317,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     call,
                 )?
             {
-                results.push(callee);
+                results.push((callee, *part));
             }
         }
         Ok(Sources {

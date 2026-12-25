@@ -417,6 +417,7 @@ impl ParsedExpression {
                 written: split(&mut self.environments.written, |fact| within(fact.span)),
                 passed: split(&mut self.environments.passed, |fact| within(fact.call.span)),
                 returned: self.environments.returned.clone(),
+                returned_members: self.environments.returned_members.clone(),
             },
             ..*self
         }
@@ -428,6 +429,7 @@ pub struct EnvironmentFlows {
     pub written: Vec<WrittenEnvironment>,
     pub passed: Vec<PassedEnvironment>,
     pub returned: EnvironmentOrigins,
+    pub returned_members: EnvironmentOrigins,
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone)]
@@ -441,7 +443,16 @@ pub struct WrittenEnvironment {
 pub struct PassedEnvironment {
     pub call: CallId,
     pub argument: usize,
+    pub part: ValuePart,
     pub origins: EnvironmentOrigins,
+}
+
+#[derive(
+    serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash,
+)]
+pub enum ValuePart {
+    Whole,
+    Member,
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Default)]
@@ -449,8 +460,8 @@ pub struct EnvironmentOrigins {
     pub is_caller: bool,
     pub is_own: bool,
     pub is_global: bool,
-    pub parameters: Vec<Atom>,
-    pub calls: Vec<CallId>,
+    pub parameters: Vec<(Atom, ValuePart)>,
+    pub calls: Vec<(CallId, ValuePart)>,
 }
 
 impl EnvironmentOrigins {
@@ -458,13 +469,14 @@ impl EnvironmentOrigins {
         self.is_caller |= other.is_caller;
         self.is_own |= other.is_own;
         self.is_global |= other.is_global;
-        for parameter in other.parameters {
-            self.add_parameter(parameter);
+        for (parameter, part) in other.parameters {
+            self.add_parameter(parameter, part);
         }
         self.calls.extend(other.calls);
     }
 
-    pub fn add_parameter(&mut self, parameter: Atom) {
+    pub fn add_parameter(&mut self, parameter: Atom, part: ValuePart) {
+        let parameter = (parameter, part);
         if !self.parameters.contains(&parameter) {
             self.parameters.push(parameter);
         }
