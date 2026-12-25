@@ -213,6 +213,10 @@ impl LinkedFixture {
         &self.root
     }
 
+    pub fn linked(&self) -> &Path {
+        &self.linked
+    }
+
     fn library(&self, name: &str, packages: &[&Path]) -> PathBuf {
         let library = self.directory.path().join(name);
         if !library.exists() {

@@ -1,10 +1,11 @@
 use crate::{JsonArg, OutputFormat, UniverseArgs, cache_location, discover_r_home};
 use clap::Args;
 use slinker_core::cache::save_report;
-use slinker_core::verify::{Report, Verdict, verify};
+use slinker_core::verify::{DEFAULT_TIME_LIMIT, Report, Verdict, verify};
 use std::error::Error;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::time::Duration;
 
 #[derive(Debug, Args)]
 pub struct VerifyArgs {
@@ -16,6 +17,14 @@ pub struct VerifyArgs {
     json: JsonArg,
     #[arg(long, help = "Do not save the full report in slinker's cache")]
     no_file: bool,
+    #[arg(
+        long,
+        value_name = "SECONDS",
+        default_value_t = DEFAULT_TIME_LIMIT.as_secs(),
+        value_parser = clap::value_parser!(u64).range(1..),
+        help = "Stop with an error when one test script runs longer than this"
+    )]
+    time_limit: u64,
 }
 
 impl VerifyArgs {
@@ -25,7 +34,12 @@ impl VerifyArgs {
 }
 
 pub fn run(args: &VerifyArgs) -> Result<ExitCode, Box<dyn Error>> {
-    let report = verify(&args.path, &args.universe.options(), discover_r_home()?)?;
+    let report = verify(
+        &args.path,
+        &args.universe.options(),
+        discover_r_home()?,
+        Duration::from_secs(args.time_limit),
+    )?;
     let mut document = serde_json::to_value(&report)?;
     let file = if args.no_file {
         None

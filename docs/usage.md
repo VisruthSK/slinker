@@ -74,6 +74,8 @@ With the dependency absent, a test that uses it directly is named in the report 
 
 `verify` fails with an error when there is nothing to compare: the build is blocked or removes no dependency, the package has no tests, every test is skipped or left out, or the original fails its own tests or gives different results each time.
 
+Each test script may run for 30 minutes. `--time-limit SECONDS` changes that. A script that reaches the limit is stopped, and `verify` fails with an error.
+
 The latest full report for each package is saved in slinker's cache, and its path is printed. `--no-file` turns that off. It holds the versions, the digests of the source and the generated package, and every result from both.
 
 ## Analyze

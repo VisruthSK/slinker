@@ -1,5 +1,6 @@
 use super::VerifyError;
 use super::library::RemovedPackage;
+use super::process::{Finished, run_within};
 use crate::filesystem::copy_followed;
 use crate::package::PackageName;
 use regex::{Captures, Regex};
@@ -7,8 +8,9 @@ use serde::Serialize;
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::Command;
 use std::sync::LazyLock;
+use std::time::Duration;
 
 const RUN: &str = include_str!("run.R");
 const USES: &str = include_str!("uses.R");
@@ -141,9 +143,11 @@ pub(super) struct Suite<'a> {
     pub(super) package: &'a str,
     pub(super) tests: PathBuf,
     pub(super) work: &'a Path,
+    pub(super) time_limit: Duration,
 }
 
 pub(super) struct Runtime<'a> {
+    pub(super) package: &'static str,
     pub(super) root_library: &'a Path,
     pub(super) libraries: Vec<PathBuf>,
     pub(super) removed: &'a [RemovedPackage],
@@ -151,7 +155,7 @@ pub(super) struct Runtime<'a> {
 }
 
 struct Execution {
-    output: Output,
+    output: Finished,
     records: Option<Vec<Vec<String>>>,
 }
 
@@ -203,6 +207,14 @@ impl Suite<'_> {
             ],
             &runtime.libraries,
         )?;
+        let Some(execution) = execution else {
+            return Err(VerifyError::TimedOut {
+                package: runtime.package,
+                state: runtime.state,
+                script,
+                limit: self.time_limit,
+            });
+        };
         let clean = |text: &str| normalize(text, runtime.root_library);
         let output = |expressions| Evidence::Output {
             expressions,
@@ -272,7 +284,11 @@ impl Suite<'_> {
 
     pub(super) fn uses(&self, removed: &[RemovedPackage]) -> Result<Vec<Exclusion>, VerifyError> {
         let names = removed.iter().map(|removed| r_string(&removed.package));
-        let execution = self.evaluate(USES, &[r_vector(names)], &[])?;
+        let execution = self
+            .evaluate(USES, &[r_vector(names)], &[])?
+            .ok_or_else(|| {
+                VerifyError::Runner("reading the package's tests took too long".into())
+            })?;
         let records = execution.records.ok_or_else(|| {
             VerifyError::Runner(format!(
                 "could not read the package's tests:\n{}",
@@ -307,7 +323,7 @@ impl Suite<'_> {
         function: &str,
         arguments: &[String],
         libraries: &[PathBuf],
-    ) -> Result<Execution, VerifyError> {
+    ) -> Result<Option<Execution>, VerifyError> {
         let run = tempfile::Builder::new()
             .prefix("run-")
             .tempdir_in(self.work)?;
@@ -330,25 +346,27 @@ impl Suite<'_> {
             .ok_or_else(|| VerifyError::Runner("the selected R has no executable".into()))?;
         let search = std::env::join_paths(libraries)
             .map_err(|error| VerifyError::Runner(error.to_string()))?;
-        let output = Command::new(executable)
+        let mut command = Command::new(executable);
+        command
             .args(["--vanilla", "--no-echo", "-f"])
             .arg(&program)
             .current_dir(&tests)
-            .stdin(Stdio::null())
             .env("R_LIBS", search)
             .env("NOT_CRAN", "true")
             .env_remove("R_HOME")
             .env_remove("R_LIBS_USER")
             .env_remove("R_LIBS_SITE")
             .env_remove("TESTTHAT")
-            .env_remove("TESTTHAT_PKG")
-            .output()?;
+            .env_remove("TESTTHAT_PKG");
+        let Some(output) = run_within(&mut command, run.path(), self.time_limit)? else {
+            return Ok(None);
+        };
         let records = match fs::read_to_string(&record) {
             Ok(text) => decode(&text),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
             Err(error) => return Err(error.into()),
         };
-        Ok(Execution { output, records })
+        Ok(Some(Execution { output, records }))
     }
 }
 
