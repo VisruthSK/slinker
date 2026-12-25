@@ -1,13 +1,13 @@
 use super::invocation::PinnedUse;
 use super::relocation::{DefaultedResource, PendingRelocation};
-use super::resolution::ReferenceUse;
+use super::resolution::{BindingTarget, ReferenceUse, Resolution};
 use super::s3::CallableId;
 use super::state::{AnalyzerState, Caller, ParsedSite};
 use crate::Result;
 use crate::analysis::{EdgeKind, Need, NodeId, RejectCode};
 use crate::ir::{BindingLookup, ExternalBindingAccess};
 use crate::package::PackageRole;
-use crate::package::{PackageId, PackageProvider, ResourcePath};
+use crate::package::{BindingName, PackageId, PackageProvider, ResourcePath};
 use crate::syntax::PackageRef;
 use crate::syntax::ResourceRef;
 use crate::syntax::{CallSite, ParsedExpression, ParsedRFile, ResourceArguments, ResourcePackage};
@@ -132,6 +132,15 @@ impl<P: PackageProvider> AnalyzerState<P> {
             "qualified namespace access requires activation",
             Some(reference.span.in_source(source_id)),
         );
+        let (owner, owned) = if reference.internal {
+            (foreign, binding.clone())
+        } else {
+            self.defining_binding(foreign, binding.clone())?
+        };
+        if owner != foreign {
+            self.reexport_access(source_id, from, reference, owner, owned, use_kind);
+            return Ok(());
+        }
         self.require_binding_at(
             from,
             Need::Binding {
@@ -163,6 +172,46 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 },
             });
         Ok(())
+    }
+
+    fn reexport_access(
+        &self,
+        source_id: crate::syntax::SourceId,
+        from: NodeId,
+        reference: &PackageRef,
+        owner: PackageId,
+        binding: BindingName,
+        use_kind: ReferenceUse,
+    ) {
+        let span = reference.span.in_source(source_id);
+        let target = if self.packages.is_external(owner) {
+            self.external.lock().insert(owner);
+            BindingTarget::External {
+                package: owner,
+                binding: binding.clone(),
+            }
+        } else {
+            BindingTarget::Imported {
+                package: owner,
+                binding: binding.clone(),
+            }
+        };
+        self.require_resolved(
+            from,
+            owner,
+            None,
+            Resolution::Static(target),
+            span.clone(),
+            use_kind,
+        );
+        self.relocations
+            .lock()
+            .push(PendingRelocation::NamespaceAccess {
+                source: span,
+                package: owner,
+                binding,
+                lookup: BindingLookup::Internal,
+            });
     }
 
     pub(super) fn resource_access(

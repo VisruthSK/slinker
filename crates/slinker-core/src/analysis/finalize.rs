@@ -534,10 +534,17 @@ impl<P: PackageProvider> AnalyzerState<P> {
             };
             let imports = names
                 .into_iter()
-                .filter_map(|(local, imported)| {
-                    let bound = namespace_ids
-                        .get(imported.package.as_str())
-                        .and_then(|target| target.bindings.get(imported.binding.as_str()));
+                .map(|(local, imported)| {
+                    let bound = match self.packages.resolve(&imported.package)? {
+                        Some(package) => {
+                            let (package, binding) =
+                                self.defining_binding(package, imported.binding.clone())?;
+                            namespace_ids
+                                .get(&self.packages.name(package))
+                                .and_then(|target| target.bindings.get(binding.as_str()))
+                        }
+                        None => None,
+                    };
                     let slot = match bound {
                         Some(&binding) => {
                             namespace_dependencies
@@ -553,7 +560,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                                         self.packages.role(package) == LinkedPackageRole::Linked
                                     });
                             if !linked {
-                                return None;
+                                return Ok(None);
                             }
                             ImportSlotIr::Removed(RemovedImportIr {
                                 package: imported.package,
@@ -561,9 +568,10 @@ impl<P: PackageProvider> AnalyzerState<P> {
                             })
                         }
                     };
-                    Some((local, slot))
+                    Ok(Some((local, slot)))
                 })
-                .collect();
+                .filter_map(Result::transpose)
+                .collect::<Result<_>>()?;
             let import_records = records
                 .into_iter()
                 .map(|record| ImportRecordIr {
@@ -627,7 +635,8 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 .sources()
                 .origin(&relocation.source().source)
                 .clone();
-            let required = relocation.replaces_observation()
+            let required = matches!(relocation, PendingRelocation::NamespaceAccess { .. })
+                || relocation.replaces_observation()
                 || relocation.named_namespace().is_some_and(|package| {
                     self.packages.role(package) == LinkedPackageRole::Linked
                 });

@@ -26,6 +26,7 @@ mod publication;
 mod quoted_code;
 mod rebound_dispatch;
 mod recalled_functions;
+mod reexports;
 mod removed_locals;
 mod resolved_calls;
 mod soundness;
