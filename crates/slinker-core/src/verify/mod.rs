@@ -1,5 +1,6 @@
 mod compare;
 mod library;
+mod process;
 mod suite;
 
 pub use compare::Difference;
@@ -16,8 +17,12 @@ use library::StagedLibrary;
 use serde::Serialize;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 use suite::{Runtime, Suite};
 use tempfile::TempDir;
+
+/// How long one test script may run unless the caller chooses otherwise.
+pub const DEFAULT_TIME_LIMIT: Duration = Duration::from_mins(30);
 
 #[derive(Debug, thiserror::Error)]
 pub enum VerifyError {
@@ -42,6 +47,16 @@ pub enum VerifyError {
     RunnerNeedsRemoved(String),
     #[error("the tests with dependencies {state} prove nothing: {message}")]
     InvalidRun { state: State, message: String },
+    #[error(
+        "`{script}` was stopped after {} seconds on the {package} package with dependencies {state}",
+        limit.as_secs()
+    )]
+    TimedOut {
+        package: &'static str,
+        state: State,
+        script: String,
+        limit: Duration,
+    },
     #[error("could not read the package library: {0}")]
     Library(String),
     #[error("could not run the tests: {0}")]
@@ -156,7 +171,7 @@ impl Staged {
             target,
             _work: work,
         };
-        staged.suite().scripts()?;
+        staged.suite(DEFAULT_TIME_LIMIT).scripts()?;
         Ok((staged, library))
     }
 
@@ -166,8 +181,9 @@ impl Staged {
         install(&self.target.r_home, "original", &source, library, libraries)
     }
 
-    fn suite(&self) -> Suite<'_> {
+    fn suite(&self, time_limit: Duration) -> Suite<'_> {
         Suite {
+            time_limit,
             r_home: &self.target.r_home,
             package: self.snapshot.package(),
             tests: self.snapshot.root().join("tests"),
@@ -193,13 +209,15 @@ pub fn check_original(
     path: &Path,
     options: &SessionOptions,
     r_home: PathBuf,
+    time_limit: Duration,
 ) -> Result<(), VerifyError> {
     let (staged, dependencies) = Staged::new(path, options, r_home)?;
     let library = staged.root.join("original");
     let dependencies = dependencies.directory().to_path_buf();
     staged.install_original(&library, std::slice::from_ref(&dependencies))?;
     let state = State::Installed;
-    let runs = staged.suite().run(&Runtime {
+    let runs = staged.suite(time_limit).run(&Runtime {
+        package: "original",
         root_library: &library,
         libraries: vec![library.clone(), dependencies],
         removed: &[],
@@ -216,6 +234,7 @@ pub fn verify(
     path: &Path,
     options: &SessionOptions,
     r_home: PathBuf,
+    time_limit: Duration,
 ) -> Result<Report, VerifyError> {
     let (staged, dependencies) = Staged::new(path, options, r_home)?;
     let r_home = &staged.target.r_home;
@@ -246,9 +265,10 @@ pub fn verify(
         std::slice::from_ref(&split.kept),
     )?;
 
-    let suite = staged.suite();
-    let run = |library: &PathBuf, state, dependencies: &[PathBuf]| {
+    let suite = staged.suite(time_limit);
+    let run = |package, library: &PathBuf, state, dependencies: &[PathBuf]| {
         suite.run(&Runtime {
+            package,
             root_library: library,
             libraries: std::iter::once(library)
                 .chain(dependencies)
@@ -259,7 +279,7 @@ pub fn verify(
         })
     };
     let baseline = |state| {
-        let runs = run(&original, state, &present)?;
+        let runs = run("original", &original, state, &present)?;
         require_passing(state, &runs)?;
         Ok::<_, VerifyError>(runs)
     };
@@ -280,10 +300,10 @@ pub fn verify(
             State::Installed | State::Loaded => Vec::new(),
         };
         let counts = require_evidence(state, &original_runs, &excluded)?;
-        let generated_runs = run(&generated, state, dependencies)?;
+        let generated_runs = run("generated", &generated, state, dependencies)?;
         let difference = first_difference(&original_runs, &generated_runs, &excluded);
         if difference.is_some() {
-            let again = run(&original, oracle_state, &present)?;
+            let again = run("original", &original, oracle_state, &present)?;
             if let Some(unstable) = first_difference(&original_runs, &again, &excluded) {
                 return Err(VerifyError::Unstable {
                     state: oracle_state,

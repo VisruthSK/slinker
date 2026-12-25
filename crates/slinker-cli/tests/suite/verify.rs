@@ -1,4 +1,6 @@
-use crate::common::{LinkedFixture, discover_r_home, run_r, tree, user_library_arguments};
+use crate::common::{
+    LinkedFixture, discover_r_home, install_packages, run_r, tree, user_library_arguments,
+};
 use serde_json::Value;
 use std::ffi::OsString;
 use std::fs;
@@ -209,6 +211,20 @@ fn verify_rejects_tests_that_change_between_runs() {
 }
 
 #[test]
+fn verify_stops_a_test_that_hangs() {
+    let started = std::time::Instant::now();
+    let child = "system2(file.path(R.home('bin'), 'Rscript'), c('-e', shQuote('Sys.sleep(600)')))";
+    let fixture = package(
+        ROOT,
+        &[("hangs.R", &format!("library(linkroot)\n{child}\n"))],
+    );
+    verify(&fixture, &["--time-limit", "15"]).assert_fails(
+        "`hangs.R` was stopped after 15 seconds on the original package with dependencies installed",
+    );
+    assert!(started.elapsed().as_secs() < 300);
+}
+
+#[test]
 fn verify_reports_a_blocked_build() {
     let fixture = package(
         (
@@ -223,39 +239,51 @@ fn verify_reports_a_blocked_build() {
     assert!(verified.saved().is_empty());
 }
 
+fn assert_proves_nothing(tests: &[(&str, &str)], message: &str) {
+    verify(&package(ROOT, tests), &[]).assert_fails(message);
+}
+
 #[test]
-fn verify_never_passes_without_evidence() {
-    for (tests, message) in [
-        (vec![], "no R scripts in `tests`"),
-        (vec![("empty.R", "")], "no result is left to compare"),
-        (
-            vec![("other.R", "cat('no package here')\n")],
-            "no result is left to compare",
-        ),
-        (
-            vec![("uses.R", "library(linkroot)\nlinkdep::twice(2)\n")],
-            "uses.R uses `linkdep`",
-        ),
-        (
-            vec![
-                TESTTHAT,
-                (
-                    "testthat/test-skip.R",
-                    "test_that('later', skip('not now'))\n",
-                ),
-            ],
-            "1 skipped",
-        ),
-        (
-            vec![(
-                "quiet.R",
-                "library(testthat)\nlibrary(linkroot)\nexpect_equal(four(), 4)\n",
-            )],
-            "uses testthat but recorded no results",
-        ),
-    ] {
-        verify(&package(ROOT, &tests), &[]).assert_fails(message);
-    }
+fn verify_never_passes_without_scripts_that_test_the_package() {
+    assert_proves_nothing(&[], "no R scripts in `tests`");
+    assert_proves_nothing(&[("empty.R", "")], "no result is left to compare");
+    assert_proves_nothing(
+        &[("other.R", "cat('no package here')\n")],
+        "no result is left to compare",
+    );
+}
+
+#[test]
+fn verify_never_passes_when_every_script_uses_the_removed_package() {
+    assert_proves_nothing(
+        &[("uses.R", "library(linkroot)\nlinkdep::twice(2)\n")],
+        "uses.R uses `linkdep`",
+    );
+}
+
+#[test]
+fn verify_never_passes_when_every_test_is_skipped() {
+    assert_proves_nothing(
+        &[
+            TESTTHAT,
+            (
+                "testthat/test-skip.R",
+                "test_that('later', skip('not now'))\n",
+            ),
+        ],
+        "1 skipped",
+    );
+}
+
+#[test]
+fn verify_never_passes_when_testthat_records_nothing() {
+    assert_proves_nothing(
+        &[(
+            "quiet.R",
+            "library(testthat)\nlibrary(linkroot)\nexpect_equal(four(), 4)\n",
+        )],
+        "uses testthat but recorded no results",
+    );
 }
 
 #[test]
@@ -269,6 +297,26 @@ fn verify_rejects_a_build_that_removes_nothing() {
     let text = fs::read_to_string(&description).expect("DESCRIPTION");
     fs::write(&description, text.replace("Imports: linkdep\n", "")).expect("DESCRIPTION");
     verify(&fixture, &[]).assert_fails("removed no dependencies");
+}
+
+#[test]
+fn verify_rejects_tests_that_load_another_copy_of_the_package() {
+    let fixture = package(ROOT, &[]);
+    let other = tempfile::tempdir().expect("another library");
+    install_packages(
+        &discover_r_home(),
+        &[fixture.linked(), fixture.root()],
+        other.path(),
+    );
+    let library = other.path().to_string_lossy().replace('\\', "/");
+    let tests = fixture.root().join("tests");
+    fs::create_dir(&tests).expect("tests directory");
+    fs::write(
+        tests.join("other.R"),
+        format!("library(linkroot, lib.loc = '{library}')\nfour()\n"),
+    )
+    .expect("test");
+    verify(&fixture, &[]).assert_fails("the tests loaded `linkroot` from");
 }
 
 #[test]
