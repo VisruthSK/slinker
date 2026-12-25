@@ -1,0 +1,311 @@
+use crate::common::{LinkedFixture, discover_r_home, run_r, tree, user_library_arguments};
+use serde_json::Value;
+use std::ffi::OsString;
+use std::fs;
+use std::process::{Command, Output};
+
+const LINKED: (&str, &str) = (
+    "export(twice, bump)\n",
+    "state <- new.env()\nstate$count <- 0\ntwice <- function(x) 2 * x\nbump <- function() {\n  state$count <- state$count + 1\n  state$count\n}\n",
+);
+const ROOT: (&str, &str) = (
+    "export(four, bump)\n",
+    "four <- function() linkdep::twice(2)\nbump <- function() linkdep::bump()\n",
+);
+
+struct Verified {
+    output: Output,
+    cache: tempfile::TempDir,
+}
+
+impl Verified {
+    fn stdout(&self) -> String {
+        String::from_utf8(self.output.stdout.clone()).expect("UTF-8 output")
+    }
+
+    fn stderr(&self) -> String {
+        String::from_utf8_lossy(&self.output.stderr).into_owned()
+    }
+
+    fn json(&self) -> Value {
+        serde_json::from_slice(&self.output.stdout)
+            .unwrap_or_else(|error| panic!("{error}\n{}\n{}", self.stdout(), self.stderr()))
+    }
+
+    fn saved(&self) -> Vec<Value> {
+        let reports = self.cache.path().join("verify");
+        if !reports.exists() {
+            return Vec::new();
+        }
+        tree(&reports)
+            .into_iter()
+            .map(|(_, bytes)| serde_json::from_slice(&bytes).expect("saved report"))
+            .collect()
+    }
+
+    fn assert_succeeds(&self) {
+        assert!(
+            self.output.status.success(),
+            "{}\n{}",
+            self.stdout(),
+            self.stderr()
+        );
+    }
+
+    fn assert_fails(&self, message: &str) {
+        let stderr = self.stderr();
+        assert!(!self.output.status.success(), "{}", self.stdout());
+        assert!(stderr.contains(message), "{stderr}");
+        assert_eq!(self.stdout(), "");
+        assert!(self.saved().is_empty());
+    }
+}
+
+fn package(root: (&str, &str), tests: &[(&str, &str)]) -> LinkedFixture {
+    let fixture = LinkedFixture::new(LINKED, root);
+    fixture.declare_root_dependencies("Imports: linkdep\nSuggests: testthat");
+    for (path, contents) in tests {
+        let path = fixture.root().join("tests").join(path);
+        fs::create_dir_all(path.parent().expect("tests directory")).expect("tests directory");
+        fs::write(path, contents).expect("test");
+    }
+    fixture
+}
+
+fn verify(fixture: &LinkedFixture, options: &[&str]) -> Verified {
+    let cache = tempfile::tempdir().expect("cache");
+    let mut arguments: Vec<OsString> = vec!["verify".into(), "--lib".into()];
+    arguments.push(fixture.build_library().into());
+    arguments.extend(user_library_arguments());
+    arguments.extend(options.iter().map(OsString::from));
+    arguments.push(fixture.root().into());
+    let output = Command::new(env!("CARGO_BIN_EXE_slinker"))
+        .args(arguments)
+        .env("SLINKER_CACHE_DIR", cache.path())
+        .output()
+        .expect("run slinker");
+    Verified { output, cache }
+}
+
+const TESTTHAT: (&str, &str) = (
+    "testthat.R",
+    "library(testthat)\nlibrary(linkroot)\ntest_check('linkroot')\n",
+);
+
+#[test]
+fn verify_accepts_a_package_that_behaves_the_same() {
+    let fixture = package(
+        ROOT,
+        &[
+            TESTTHAT,
+            (
+                "testthat/test-four.R",
+                "test_that('four is four', expect_equal(four(), 4))\n\
+                 test_that('linkdep agrees', expect_equal(four(), linkdep::twice(2)))\n\
+                 test_that('later', skip('not now'))\n",
+            ),
+        ],
+    );
+    let verified = verify(&fixture, &["--json"]);
+    verified.assert_succeeds();
+    let report = verified.json();
+    assert_eq!(report["status"], "same");
+    assert_eq!(report["removed"][0]["package"], "linkdep");
+    let states = report["states"].as_array().expect("states");
+    let counts: Vec<_> = states
+        .iter()
+        .map(|state| {
+            (
+                state["state"].as_str().expect("state"),
+                state["compared"].as_u64().expect("count"),
+                state["skipped"].as_u64().expect("count"),
+                state["excluded"].as_array().expect("exclusions").len(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        counts,
+        [
+            ("absent", 1, 1, 1),
+            ("installed", 2, 1, 0),
+            ("loaded", 2, 1, 0)
+        ]
+    );
+    assert_eq!(states[0]["excluded"][0]["test"], "linkdep agrees");
+    let saved = verified.saved();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0]["states"], report["states"]);
+    let file = report["file"].as_str().expect("report path");
+    assert!(std::path::Path::new(file).is_file());
+
+    let verified = verify(&fixture, &["--no-file"]);
+    verified.assert_succeeds();
+    let summary = verified.stdout();
+    assert!(summary.contains("linkroot 1.0.0 behaves the same without linkdep 1.0.0"));
+    assert!(
+        summary.contains("left out: testthat/test-four.R, test `linkdep agrees` uses `linkdep`")
+    );
+    assert!(verified.saved().is_empty());
+}
+
+#[test]
+fn verify_reports_a_difference_in_each_state() {
+    let name = "name <- paste0('link', 'dep')\n";
+    let fixture = package(
+        ROOT,
+        &[
+            (
+                "a-absent.R",
+                &format!("{name}library(linkroot)\ncat(nzchar(system.file(package = name)))\n"),
+            ),
+            (
+                "b-installed.R",
+                &format!(
+                    "{name}visible <- nzchar(system.file(package = name))\nlibrary(linkroot)\ninvisible(four())\ncat(!visible || isNamespaceLoaded(name))\n"
+                ),
+            ),
+            (
+                "c-loaded.R",
+                &format!(
+                    "{name}loaded <- isNamespaceLoaded(name)\nlibrary(linkroot)\ninvisible(bump())\nif (loaded) cat(get('state', asNamespace(name))$count)\n"
+                ),
+            ),
+        ],
+    );
+    let verified = verify(&fixture, &["--json"]);
+    assert!(!verified.output.status.success());
+    let report = verified.json();
+    assert_eq!(report["status"], "different", "{report:#}");
+    let scripts: Vec<_> = report["states"]
+        .as_array()
+        .expect("states")
+        .iter()
+        .map(|state| state["difference"]["script"].as_str())
+        .collect();
+    assert_eq!(
+        scripts,
+        [
+            Some("a-absent.R"),
+            Some("b-installed.R"),
+            Some("c-loaded.R")
+        ]
+    );
+    assert_eq!(verified.saved().len(), 1);
+}
+
+#[test]
+fn verify_rejects_an_original_that_fails_its_own_tests() {
+    let fixture = package(
+        ROOT,
+        &[("fails.R", "library(linkroot)\nstopifnot(four() == 5)\n")],
+    );
+    verify(&fixture, &[]).assert_fails("the original package fails its own tests");
+}
+
+#[test]
+fn verify_rejects_tests_that_change_between_runs() {
+    let fixture = package(ROOT, &[("random.R", "library(linkroot)\nrunif(1)\n")]);
+    verify(&fixture, &[]).assert_fails("give different results each time");
+}
+
+#[test]
+fn verify_reports_a_blocked_build() {
+    let fixture = package(
+        (
+            "export(run)\n",
+            "run <- function(code) eval(code, linkdep::twice(2))\n",
+        ),
+        &[("run.R", "library(linkroot)\nrun(1)\n")],
+    );
+    let verified = verify(&fixture, &["--json"]);
+    assert!(!verified.output.status.success());
+    assert_eq!(verified.json()["status"], "blocked");
+    assert!(verified.saved().is_empty());
+}
+
+#[test]
+fn verify_never_passes_without_evidence() {
+    for (tests, message) in [
+        (vec![], "no R scripts in `tests`"),
+        (vec![("empty.R", "")], "no result is left to compare"),
+        (
+            vec![("other.R", "cat('no package here')\n")],
+            "no result is left to compare",
+        ),
+        (
+            vec![("uses.R", "library(linkroot)\nlinkdep::twice(2)\n")],
+            "uses.R uses `linkdep`",
+        ),
+        (
+            vec![
+                TESTTHAT,
+                (
+                    "testthat/test-skip.R",
+                    "test_that('later', skip('not now'))\n",
+                ),
+            ],
+            "1 skipped",
+        ),
+        (
+            vec![(
+                "quiet.R",
+                "library(testthat)\nlibrary(linkroot)\nexpect_equal(four(), 4)\n",
+            )],
+            "uses testthat but recorded no results",
+        ),
+    ] {
+        verify(&package(ROOT, &tests), &[]).assert_fails(message);
+    }
+}
+
+#[test]
+fn verify_rejects_a_build_that_removes_nothing() {
+    let fixture = package(
+        ("export(five)\n", "five <- function() 5\n"),
+        &[("five.R", "library(linkroot)\nfive()\n")],
+    );
+    fixture.declare_root_dependencies("Suggests: testthat");
+    let description = fixture.root().join("DESCRIPTION");
+    let text = fs::read_to_string(&description).expect("DESCRIPTION");
+    fs::write(&description, text.replace("Imports: linkdep\n", "")).expect("DESCRIPTION");
+    verify(&fixture, &[]).assert_fails("removed no dependencies");
+}
+
+#[test]
+fn a_test_process_reports_dependencies_in_the_wrong_state() {
+    let fixture = package(ROOT, &[]);
+    let library = fixture.build_library();
+    let runner = include_str!("../../../slinker-core/src/verify/run.R");
+    let work = tempfile::tempdir().expect("work directory");
+    let empty = work.path().join("empty");
+    fs::create_dir(&empty).expect("empty library");
+    let script = work.path().join("script.R");
+    fs::write(&script, "1\n").expect("script");
+    let record = work.path().join("record.txt");
+    let path = |path: &std::path::Path| format!("'{}'", path.to_string_lossy().replace('\\', "/"));
+    for (libraries, before, state, message) in [
+        (&library, "", "absent", "is still installed"),
+        (&empty, "", "installed", "is not installed"),
+        (&empty, "", "loaded", "is not installed"),
+        (
+            &library,
+            "loadNamespace('linkdep')",
+            "installed",
+            "is loaded before the tests start",
+        ),
+    ] {
+        run_r(
+            &discover_r_home(),
+            &library,
+            &format!(
+                "{before}\n({runner})('linkroot', {}, 'linkdep', '{state}', {}, {})",
+                path(libraries),
+                path(&script),
+                path(&record)
+            ),
+        );
+        let recorded = fs::read_to_string(&record).expect("record");
+        assert!(recorded.starts_with("invalid\t"), "{state}: {recorded}");
+        assert!(recorded.contains(message), "{state}: {recorded}");
+    }
+}
