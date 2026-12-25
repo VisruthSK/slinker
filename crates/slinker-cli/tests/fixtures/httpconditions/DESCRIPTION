@@ -1,0 +1,19 @@
+Package: httpconditions
+Title: HTTP Status Codes as Conditions
+Version: 0.0.1
+Authors@R: c(
+    person("Scott", "Chamberlain", role = c("aut", "cph"),
+      comment = "Author of fauxpas, which this package is based on"),
+    person("slinker authors", role = "cre", email = "noreply@example.com"))
+Author: Scott Chamberlain [aut, cph], slinker authors [cre]
+Maintainer: slinker authors <noreply@example.com>
+Description: Turns an HTTP response into an error, warning or message whose
+    text comes from a whisker template. Reduced from the CRAN package
+    'fauxpas' 0.6.0 by Scott Chamberlain, with its R6 classes and evaluated
+    code replaced by functions and S3 classes.
+License: MIT + file LICENSE
+URL: https://github.com/sckott/fauxpas
+Encoding: UTF-8
+Imports: whisker
+Suggests: testthat
+NeedsCompilation: no
