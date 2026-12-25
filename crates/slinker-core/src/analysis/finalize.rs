@@ -388,14 +388,17 @@ impl<P: PackageProvider> AnalyzerState<P> {
                                     && !binding.object.has_attributes
                                     && !binding.object.source_alters_body =>
                             {
-                                MaterializedSlot::Source(CodeIr::new(
-                                    definition.form,
-                                    Arc::clone(&definition.source.source),
-                                    shape.clone(),
-                                    parses.assigned_value_start(&key),
-                                ))
+                                MaterializedSlot::Source(
+                                    CodeIr::new(
+                                        definition.form,
+                                        Arc::clone(&definition.source.source),
+                                        shape.clone(),
+                                        parses.assigned_value_start(&key),
+                                    ),
+                                    binding.origin,
+                                )
                             }
-                            _ => MaterializedSlot::Payload,
+                            _ => MaterializedSlot::Payload(binding.origin),
                         }
                     });
                 (name, slot)
