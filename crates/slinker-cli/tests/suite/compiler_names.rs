@@ -129,17 +129,29 @@ running <- function() cumsum(2)
 }
 
 #[test]
-fn an_imported_assignment_operator_is_the_package_s_own() {
-    let fixture = LinkedFixture::new(
-        ("export('=')\n", "`=` <- function(...) 'linked'\n"),
-        (
-            "importFrom(linkdep, '=')\nexport(assigned)\n",
-            "assigned <- function() y = 1\n",
-        ),
-    );
-    assert_success(&fixture.build(), "build");
-    fixture
-        .assert_behavior("for (time in 1:4) stopifnot(identical(linkroot::assigned(), 'linked'))");
+fn assigning_with_an_operator_that_is_not_r_s_own_blocks() {
+    for (operator, code) in [
+        ("=", "{ y <- 0; y = 1 }"),
+        ("<<-", "{ y <- 0; function() y <<- 1 }"),
+    ] {
+        let fixture = LinkedFixture::new(
+            (
+                &format!("export('{operator}')\n"),
+                &format!("`{operator}` <- function(...) 'linked'\n"),
+            ),
+            (
+                &format!("importFrom(linkdep, '{operator}')\nexport(assigned)\n"),
+                &format!("assigned <- function() {code}\n"),
+            ),
+        );
+        let output = fixture.build();
+        assert!(!output.status.success());
+        let report = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            report.contains(&format!("`{operator}` is not base R's here")),
+            "{report}"
+        );
+    }
 }
 
 #[test]

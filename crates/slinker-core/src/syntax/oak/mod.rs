@@ -440,6 +440,7 @@ fn translate_index(
         &declarations.declarations,
     ));
     issues.extend(rebound_dispatch_state(index, &expressions, &function_calls));
+    issues.extend(shadowed_assignments(context, &expressions));
     issues.extend(shadowed_control_forms(
         context,
         &nodes,
@@ -841,6 +842,33 @@ fn shadowed_control_forms(
         .filter_map(|live_use| calls_by_use.get(&(live_use.scope, live_use.use_id)))
         .map(|call| issue("return", ast_span(*call)));
     forms.chain(returns).collect()
+}
+
+fn shadowed_assignments(
+    context: &OakParseContext,
+    expressions: &[AnyRExpression],
+) -> Vec<SemanticIssue> {
+    expressions
+        .iter()
+        .filter_map(|expression| {
+            let AnyRExpression::RBinaryExpression(assignment) = expression else {
+                return None;
+            };
+            let name = match assignment.operator().ok()?.text_trimmed() {
+                "=" => "=",
+                "<-" | "->" => "<-",
+                "<<-" | "->>" => "<<-",
+                _ => return None,
+            };
+            (!context.resolves_to_base(name)).then(|| SemanticIssue {
+                kind: SemanticIssueKind::UnsupportedControl,
+                message: format!(
+                    "`{name}` is not base R's here, so slinker cannot tell what this assignment does"
+                ),
+                span: Some(ast_span(expression)),
+            })
+        })
+        .collect()
 }
 
 fn suppress_superassignment_references(

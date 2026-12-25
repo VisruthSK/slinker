@@ -93,10 +93,13 @@ pub(super) fn generate_r_source(
     {
         root.push_str(&source);
     }
-    root.push_str(&format!("base::assign(\".onLoad\", function(libname, pkgname) {{\n  {ROOT_RUNTIME_BINDING}[[\"bootstrap\"]](base::asNamespace(pkgname), libname, pkgname)\n}})\n"));
     emit!(
         root,
-        "{ROOT_RUNTIME_BINDING}[[\".slinker_expect\"]](base::environment(), {})",
+        "base::assign(\".onLoad\", base::get(\"bootstrap\", envir = {ROOT_RUNTIME_BINDING}))"
+    );
+    emit!(
+        root,
+        "base::get(\".slinker_expect\", envir = {ROOT_RUNTIME_BINDING})(base::environment(), {})",
         r_string(root_name)
     );
     files.insert(format!("20-{root_name}.R"), root);
@@ -299,7 +302,7 @@ fn function_definition<'a>(
 
 fn emit_bootstrap(out: &mut String, program: &ProgramIr) {
     let root = program.root_namespace();
-    out.push_str("bootstrap <- function(root, libname, pkgname) {\n  .slinker_check_target()\n");
+    out.push_str("bootstrap <- function(libname, pkgname) {\n  root <- asNamespace(pkgname)\n  .slinker_check_target()\n");
     out.push_str("  on.exit(.slinker_unregister(), add = TRUE)\n");
     for activation in program.activations() {
         let package = program.package(program.namespace(activation.namespace).package);
