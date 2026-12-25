@@ -27,6 +27,12 @@ use crate::syntax::{
     CallSite, CalledFunction, FunctionOrigin, ParsedExpression, ParsedRFile, Span, StaticArg,
 };
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CallTarget {
+    Kept,
+    Replaced,
+}
+
 impl<P: PackageProvider> AnalyzerState<P> {
     fn namespace_info_query(
         &self,
@@ -391,13 +397,15 @@ impl<P: PackageProvider> AnalyzerState<P> {
             ..
         }: Caller<'_>,
         call: &CallSite,
-    ) -> Result<()> {
+    ) -> Result<CallTarget> {
         let (rewritable, formals, target) = match call.callee.as_str() {
             "ns_env" | "ns_imports_env" => {
-                return self.namespace_argument(caller, call, &["x"], "x");
+                self.namespace_argument(caller, call, &["x"], "x")?;
+                return Ok(CallTarget::Kept);
             }
             "ns_exports" => {
-                return self.namespace_argument(caller, call, &["ns"], "ns");
+                self.namespace_argument(caller, call, &["ns"], "ns")?;
+                return Ok(CallTarget::Kept);
             }
             "is_installed" => (&[][..], &["pkg", "...", "version", "compare"][..], "pkg"),
             "check_installed" => (
@@ -407,22 +415,22 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 ][..],
                 "pkg",
             ),
-            _ => return Ok(()),
+            _ => return Ok(CallTarget::Kept),
         };
         let Some(index) = matched_arg_index(call, formals, target) else {
-            return Ok(());
+            return Ok(CallTarget::Kept);
         };
         let Some(StaticArg::String(name)) = call.static_arg(index) else {
             self.dynamic_package_name(caller, call);
-            return Ok(());
+            return Ok(CallTarget::Kept);
         };
         let name = name.clone();
         let Some(package) = self.declared_linked_package(current, &name)? else {
-            return Ok(());
+            return Ok(CallTarget::Kept);
         };
         if !only_package_argument(call, formals, target, rewritable) {
             self.unrewritable_package_call(caller.source, from, current, call, &name);
-            return Ok(());
+            return Ok(CallTarget::Kept);
         }
         self.relocations
             .lock()
@@ -431,7 +439,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 package,
                 check: call.callee == "check_installed",
             });
-        Ok(())
+        Ok(CallTarget::Replaced)
     }
 
     fn declared_linked_package(&self, current: PackageId, name: &str) -> Result<Option<PackageId>> {
@@ -1125,7 +1133,6 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 ..
             } = fact.callee()
             {
-                self.reject_external_caller_reflection(site, *package, external_binding, call)?;
                 let provider = self.packages.name(*package);
                 if call_affects_or_reads_the_session(&provider, external_binding, call) {
                     self.reflection
@@ -1139,9 +1146,16 @@ impl<P: PackageProvider> AnalyzerState<P> {
                             span: call.span.in_source(site.source),
                         });
                 }
+                let target = if provider == "rlang" {
+                    self.rlang_call(caller, call)?
+                } else {
+                    CallTarget::Kept
+                };
+                if target == CallTarget::Kept {
+                    self.reject_external_caller_reflection(site, *package, external_binding, call)?;
+                }
                 match provider.as_str() {
                     "utils" => self.utils_call(caller, call)?,
-                    "rlang" => self.rlang_call(caller, call)?,
                     "methods"
                         if matches!(
                             external_binding.as_str(),
@@ -1474,57 +1488,6 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 format!("External `{}::{binding}` may observe its caller frame, whose Linked bindings are not preserved by this call contract", self.packages.name(external)), Some(call.span.in_source(site.source)));
         }
         Ok(())
-    }
-
-    fn external_may_observe_caller(&self, external: PackageId, binding: &str) -> Result<bool> {
-        let callable = CallableId {
-            package: external,
-            binding: binding.into(),
-        };
-        if let Some(may_observe) = self.external_caller_observers.lock().get(&callable) {
-            return Ok(*may_observe);
-        }
-        let may_observe = self.external_source_may_observe_caller(external, binding)?;
-        self.external_caller_observers
-            .lock()
-            .insert(callable, may_observe);
-        Ok(may_observe)
-    }
-
-    fn external_source_may_observe_caller(
-        &self,
-        external: PackageId,
-        binding: &str,
-    ) -> Result<bool> {
-        let image = self.packages.binding_image(external, binding)?;
-        let Some(closure) = image
-            .binding(binding)
-            .and_then(|binding| binding.object.closure.as_ref())
-        else {
-            return Ok(false);
-        };
-        let mut sources = crate::syntax::Sources::default();
-        let source = sources.add(
-            self.packages.name(external),
-            crate::syntax::SourceKey::Binding(binding.into()),
-            closure.source.clone(),
-        );
-        let Ok(parsed) = crate::syntax::OakParser.parse_binding(source, &closure.source) else {
-            return Ok(true);
-        };
-        Ok(parsed
-            .expressions
-            .iter()
-            .flat_map(|expression| &expression.calls)
-            .any(|call| {
-                matches!(
-                    call.callee.as_str(),
-                    "parent.frame" | "sys.frame" | "sys.frames" | "sys.function"
-                ) && call.callee_kind != crate::syntax::CalleeKind::DefinitelyLexical
-                    && call
-                        .qualified_package()
-                        .is_none_or(|package| package == "base")
-            }))
     }
 
     fn attachment_call(

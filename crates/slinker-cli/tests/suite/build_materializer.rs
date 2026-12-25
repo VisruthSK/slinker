@@ -1946,7 +1946,7 @@ fn rlang_package_queries_answer_for_the_linked_copy() {
         "tinyinst",
         "Imports: rlang\n",
         "export(checked)\n",
-        "checked <- function() {\n  rlang::check_installed('tinyinst', reason = 'to check')\n  rlang::is_installed('tinyinst') && identical(rlang::ns_env('tinyinst'), topenv())\n}\n",
+        "checked <- function() {\n  rlang::check_installed('tinyinst', reason = 'to check')\n  rlang::is_installed('tinyinst')\n}\n",
     );
     let build_library = fixture.path().join("build-library");
     fs::create_dir(&build_library).expect("build library");
@@ -1957,7 +1957,7 @@ fn rlang_package_queries_answer_for_the_linked_copy() {
         "rlangroot",
         "Imports: tinyinst, rlang\n",
         "importFrom(tinyinst, checked)\nexport(check)\n",
-        "check <- function() checked()\n",
+        "check <- function() checked() && identical(rlang::ns_env('tinyinst'), environment(checked))\n",
     );
     let output = fixture.path().join("generated-rlangroot");
     let result = Command::new(env!("CARGO_BIN_EXE_slinker"))
