@@ -47,7 +47,7 @@ impl Distance {
         }
     }
 
-    fn from_caller(self) -> Self {
+    fn seen_from_caller(self) -> Self {
         match self {
             Self::Above(frames) => Self::of(frames - 1),
             other => other,
@@ -579,7 +579,7 @@ fn reach_of(
                 let Some(callee) = reaches.get(callee) else {
                     continue;
                 };
-                reach.extend(callee.distance.from_caller());
+                reach.extend(callee.distance.seen_from_caller());
                 let Some(counted) = &callee.counted else {
                     continue;
                 };
