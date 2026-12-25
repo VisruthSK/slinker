@@ -306,14 +306,18 @@ fn report(result: Result<ExitCode, Box<dyn Error>>, format: OutputFormat) -> Exi
     if format == OutputFormat::Json {
         println!("{:#}", failure_document(error.as_ref()));
     } else {
-        eprintln!("slinker: {error}");
-        let mut source = error.source();
-        while let Some(cause) = source {
-            eprintln!("  caused by: {cause}");
-            source = cause.source();
-        }
+        print_failure(error.as_ref());
     }
     ExitCode::FAILURE
+}
+
+fn print_failure(error: &(dyn Error + 'static)) {
+    eprintln!("slinker: {error}");
+    let mut source = error.source();
+    while let Some(cause) = source {
+        eprintln!("  caused by: {cause}");
+        source = cause.source();
+    }
 }
 
 fn failure_document(error: &(dyn Error + 'static)) -> serde_json::Value {

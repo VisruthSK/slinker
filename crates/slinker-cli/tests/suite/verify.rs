@@ -59,7 +59,6 @@ impl Verified {
         assert!(!self.output.status.success(), "{}", self.stdout());
         assert!(stderr.contains(message), "{stderr}");
         assert_eq!(self.stdout(), "");
-        assert!(self.saved().is_empty());
     }
 }
 
@@ -202,19 +201,132 @@ fn verify_reports_a_difference_in_each_state() {
     assert_eq!(verified.saved().len(), 1);
 }
 
+fn failed_tests(run: &Value) -> Vec<(&str, &str)> {
+    run["expectations"]
+        .as_array()
+        .expect("expectations")
+        .iter()
+        .filter(|each| each["kind"] == "failure")
+        .map(|each| {
+            (
+                each["test"].as_str().expect("test"),
+                each["message"].as_str().expect("message"),
+            )
+        })
+        .collect()
+}
+
+fn assert_two_failures(run: &Value) {
+    let failed = failed_tests(run);
+    assert_eq!(failed.len(), 2, "{run:#}");
+    for ((test, message), name) in failed.iter().zip(["one", "two"]) {
+        assert_eq!(*test, name);
+        assert!(message.contains(&format!("{name} went wrong")), "{message}");
+    }
+    let stdout = run["stdout"].as_str().expect("output");
+    assert!(stdout.contains("printed by one"), "{stdout}");
+    assert!(stdout.contains("printed by two"), "{stdout}");
+}
+
+fn two_tests(condition: &str) -> String {
+    ["one", "two"]
+        .map(|name| {
+            format!(
+                "test_that('{name}', {{\n  cat('printed by {name}\\n')\n  expect_true({condition}, info = '{name} went wrong')\n}})\n"
+            )
+        })
+        .concat()
+}
+
 #[test]
-fn verify_rejects_an_original_that_fails_its_own_tests() {
-    let fixture = package(
-        ROOT,
-        &[("fails.R", "library(linkroot)\nstopifnot(four() == 5)\n")],
+fn verify_saves_every_result_of_an_original_that_fails_its_own_tests() {
+    let tests = two_tests("four() == 5");
+    let fixture = package(ROOT, &[TESTTHAT, ("testthat/test-four.R", &tests)]);
+    let verified = verify(&fixture, &[]);
+    verified.assert_fails("the original package fails its own tests");
+    assert!(verified.stderr().contains("full report: "));
+    let saved = verified.saved();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0]["status"], "error");
+    assert_eq!(saved[0]["runs"][0]["package"], "original");
+    assert_two_failures(&saved[0]["runs"][0]["scripts"][0]);
+    assert!(verify(&fixture, &["--no-file"]).saved().is_empty());
+}
+
+#[test]
+fn verify_saves_every_failed_test_from_both_packages() {
+    let tests = format!(
+        "name <- paste0('link', 'dep')\nfour()\n{}",
+        two_tests("nzchar(system.file(package = name))")
     );
-    verify(&fixture, &[]).assert_fails("the original package fails its own tests");
+    let fixture = package(ROOT, &[TESTTHAT, ("testthat/test-four.R", &tests)]);
+    let verified = verify(&fixture, &["--json"]);
+    assert!(!verified.output.status.success());
+    let saved = verified.saved();
+    let absent = &saved[0]["states"][0];
+    assert_eq!(absent["state"], "absent");
+    assert_two_failures(&absent["generated"][0]);
+    let original = &absent["original"][0];
+    assert!(failed_tests(original).is_empty(), "{original:#}");
+    assert!(original["stdout"].to_string().contains("printed by two"));
+}
+
+#[test]
+fn verify_leaves_out_tests_that_use_what_the_root_imports_from_a_removed_package() {
+    let fixture = package(
+        (
+            "importFrom(linkdep, twice)\nimportFrom(linkdep, bump)\nexport(four, bump)\n",
+            "four <- function() twice(2)\n",
+        ),
+        &[
+            TESTTHAT,
+            (
+                "testthat/test-names.R",
+                "test_that('own', expect_equal(four(), 4))\n\
+                 test_that('exported', expect_true(bump() > 0))\n\
+                 test_that('imported', expect_equal(twice(2), 4))\n\
+                 test_that('replaced', {\n  local_mocked_bindings(twice = function(x) 5)\n  expect_true(four() > 0)\n})\n",
+            ),
+            (
+                "testthat/test-local.R",
+                "twice <- function(x) 'local'\ntest_that('local', expect_equal(twice(2), 'local'))\n",
+            ),
+        ],
+    );
+    let verified = verify(&fixture, &["--json"]);
+    verified.assert_succeeds();
+    for state in verified.json()["states"].as_array().expect("states") {
+        assert_eq!(state["compared"], 3, "{state:#}");
+        let excluded: Vec<_> = state["excluded"]
+            .as_array()
+            .expect("exclusions")
+            .iter()
+            .map(|each| (each["test"].as_str(), each["import"].as_str()))
+            .collect();
+        assert_eq!(
+            excluded,
+            [
+                (Some("imported"), Some("twice")),
+                (Some("replaced"), Some("twice"))
+            ]
+        );
+    }
 }
 
 #[test]
 fn verify_rejects_tests_that_change_between_runs() {
     let fixture = package(ROOT, &[("random.R", "library(linkroot)\nrunif(1)\n")]);
-    verify(&fixture, &[]).assert_fails("give different results each time");
+    let verified = verify(&fixture, &[]);
+    verified.assert_fails("give different results each time");
+    let runs = verified.saved()[0]["runs"].clone();
+    let packages: Vec<_> = runs
+        .as_array()
+        .expect("runs")
+        .iter()
+        .map(|run| run["package"].as_str().expect("package"))
+        .collect();
+    assert_eq!(packages, ["original", "generated", "original"]);
+    assert_ne!(runs[0]["scripts"], runs[2]["scripts"]);
 }
 
 #[test]
@@ -328,12 +440,20 @@ fn verify_stops_a_test_that_hangs() {
     let child = "system2(file.path(R.home('bin'), 'Rscript'), c('-e', shQuote('Sys.sleep(600)')))";
     let fixture = package(
         ROOT,
-        &[("hangs.R", &format!("library(linkroot)\n{child}\n"))],
+        &[(
+            "hangs.R",
+            &format!(
+                "library(testthat)\nlibrary(linkroot)\n{}{child}\n",
+                two_tests("four() == 5")
+            ),
+        )],
     );
-    verify(&fixture, &["--time-limit", "15"]).assert_fails(
+    let verified = verify(&fixture, &["--time-limit", "15"]);
+    verified.assert_fails(
         "`hangs.R` was stopped after 15 seconds on the original package with dependencies installed",
     );
     assert!(started.elapsed().as_secs() < 300);
+    assert_two_failures(&verified.saved()[0]["runs"][0]["scripts"][0]);
 }
 
 #[test]

@@ -1,11 +1,19 @@
-use crate::{JsonArg, OutputFormat, UniverseArgs, cache_location, discover_r_home};
+use crate::{
+    JsonArg, OutputFormat, UniverseArgs, cache_location, discover_r_home, failure_document,
+    print_failure,
+};
 use clap::Args;
+use serde_json::Value;
 use slinker_core::cache::save_report;
-use slinker_core::verify::{DEFAULT_TIME_LIMIT, Report, Verdict, verify};
+use slinker_core::verify::{
+    DEFAULT_TIME_LIMIT, Report, Stopped, StoppedReport, Verdict, VerifyError, verify,
+};
 use std::error::Error;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
+
+type Saved = slinker_core::Result<Option<PathBuf>>;
 
 #[derive(Debug, Args)]
 pub struct VerifyArgs {
@@ -34,32 +42,28 @@ impl VerifyArgs {
 }
 
 pub fn run(args: &VerifyArgs) -> Result<ExitCode, Box<dyn Error>> {
-    let report = verify(
+    let report = match verify(
         &args.path,
         &args.universe.options(),
         discover_r_home()?,
         Duration::from_secs(args.time_limit),
-    )?;
-    let mut document = serde_json::to_value(&report)?;
-    let saved = if args.no_file {
-        Ok(None)
-    } else {
-        save_report(
-            &cache_location(),
-            report.package(),
-            format!("{document:#}\n").as_bytes(),
-        )
+    ) {
+        Ok(report) => report,
+        Err(Stopped {
+            error,
+            record: Some(record),
+        }) => return stopped(args, &error, &record),
+        Err(stopped) => return Err(stopped.into()),
     };
+    let mut document = serde_json::to_value(&report)?;
+    let saved = save(args, report.package(), &document);
     let verdict = match (&saved, report.verdict()) {
         (Ok(_), Verdict::Same) => ExitCode::SUCCESS,
         (Err(_), _) | (_, Verdict::Different) => ExitCode::FAILURE,
     };
     match args.format() {
         OutputFormat::Json => {
-            match &saved {
-                Ok(file) => document["file"] = serde_json::to_value(file)?,
-                Err(error) => document["file_error"] = error.to_string().into(),
-            }
+            name_file(&mut document, &saved)?;
             println!("{document:#}");
         }
         OutputFormat::Text => {
@@ -70,6 +74,54 @@ pub fn run(args: &VerifyArgs) -> Result<ExitCode, Box<dyn Error>> {
         }
     }
     Ok(verdict)
+}
+
+fn save(args: &VerifyArgs, package: &str, document: &Value) -> Saved {
+    if args.no_file {
+        return Ok(None);
+    }
+    save_report(
+        &cache_location(),
+        package,
+        format!("{document:#}\n").as_bytes(),
+    )
+}
+
+fn name_file(document: &mut Value, saved: &Saved) -> serde_json::Result<()> {
+    match saved {
+        Ok(file) => document["file"] = serde_json::to_value(file)?,
+        Err(error) => document["file_error"] = error.to_string().into(),
+    }
+    Ok(())
+}
+
+fn stopped(
+    args: &VerifyArgs,
+    error: &VerifyError,
+    record: &StoppedReport,
+) -> Result<ExitCode, Box<dyn Error>> {
+    let mut document = failure_document(error);
+    if let (Value::Object(document), Value::Object(record)) =
+        (&mut document, serde_json::to_value(record)?)
+    {
+        document.extend(record);
+    }
+    let saved = save(args, record.package(), &document);
+    match args.format() {
+        OutputFormat::Json => {
+            name_file(&mut document, &saved)?;
+            println!("{document:#}");
+        }
+        OutputFormat::Text => {
+            print_failure(error);
+            match saved {
+                Ok(Some(file)) => eprintln!("full report: {}", file.display()),
+                Ok(None) => {}
+                Err(error) => print_failure(&error),
+            }
+        }
+    }
+    Ok(ExitCode::FAILURE)
 }
 
 fn summary(report: &Report) -> String {

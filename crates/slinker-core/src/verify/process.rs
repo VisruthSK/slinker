@@ -8,17 +8,17 @@ use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 const POLL: Duration = Duration::from_millis(50);
 
 pub(super) struct Finished {
-    pub(super) status: ExitStatus,
+    pub(super) status: Option<ExitStatus>,
     pub(super) stdout: Vec<u8>,
     pub(super) stderr: Vec<u8>,
 }
 
-/// Runs a command and returns nothing if it had to be stopped at the time limit.
+/// Runs a command. One that had to be stopped at the time limit has no exit status.
 pub(super) fn run_within(
     command: &mut Command,
     directory: &Path,
     limit: Duration,
-) -> io::Result<Option<Finished>> {
+) -> io::Result<Finished> {
     let stdout = directory.join("stdout");
     let stderr = directory.join("stderr");
     let started = Instant::now();
@@ -27,21 +27,22 @@ pub(super) fn run_within(
         .stdout(File::create(&stdout)?)
         .stderr(File::create(&stderr)?)
         .spawn()?;
-    loop {
+    let status = loop {
         if let Some(status) = child.try_wait()? {
-            return Ok(Some(Finished {
-                status,
-                stdout: fs::read(stdout)?,
-                stderr: fs::read(stderr)?,
-            }));
+            break Some(status);
         }
         if started.elapsed() >= limit {
             stop_family(Pid::from_u32(child.id()));
             child.wait()?;
-            return Ok(None);
+            break None;
         }
         std::thread::sleep(POLL);
-    }
+    };
+    Ok(Finished {
+        status,
+        stdout: fs::read(stdout)?,
+        stderr: fs::read(stderr)?,
+    })
 }
 
 fn stop_family(root: Pid) {
