@@ -66,7 +66,7 @@ Slinker does not reproduce the S4 classes and methods of a Linked package. These
 - Linked code that defines or removes classes or methods when it runs, such as `setClass()` or `setMethod()`;
 - Root or Linked code that uses a `methods` function which reads classes or methods, such as `new()`, `is()` or `validObject()`, or that assigns to a slot with `@<-`. This applies only when the original loads a package with S4 classes or methods that the generated package does not load;
 - a Linked package with S4 methods on a generic from an External package, such as `show()`, because loading it changes that generic for everyone;
-- compiled code that looks up S4 classes and contains the name of a Linked class;
+- a compiled library that looks up S4 classes and contains the name of a Linked class, even if no retained R code calls the routine that does it;
 - a generic brought in with `importMethodsFrom()`, once code uses it;
 - a Root that contains S4 classes, exports S4 classes or methods, or has methods on a generic from a Linked package.
 

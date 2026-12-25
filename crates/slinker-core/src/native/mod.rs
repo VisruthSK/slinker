@@ -75,6 +75,8 @@ const PACKAGE_LOOKUPS: &[&str] = &[
 ];
 
 const CLASS_LOOKUPS: &[&str] = &[
+    "R_check_class_and_super",
+    "R_check_class_etc",
     "R_do_MAKE_CLASS",
     "R_do_new_object",
     "R_getClassDef",
