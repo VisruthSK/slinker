@@ -3,6 +3,7 @@ use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use crate::analysis::data_scripts::data_script_issues;
 use crate::analysis::{LinkIr, Linker};
 use crate::build::{BuildContext, OutputLease, PureRStatic, materialize};
 use crate::cache::CacheLocation;
@@ -153,13 +154,17 @@ impl Session {
         self.workers.target()
     }
 
+    fn store(&self) -> Result<PackageStore, SessionError> {
+        Ok(PackageStore::for_session(
+            &self.workers,
+            self.options.cache.clone(),
+            Arc::clone(&self.native_summaries),
+        )?)
+    }
+
     pub fn analyze(&self, provenance: bool) -> Result<LinkIr, SessionError> {
         let universe = &self.options;
-        let store = PackageStore::for_session(
-            &self.workers,
-            universe.cache.clone(),
-            Arc::clone(&self.native_summaries),
-        )?;
+        let store = self.store()?;
         let mut linker = Linker::new(store, universe.threads.get())
             .with_external_packages(universe.external.iter().cloned())
             .with_linked_packages(universe.linked.iter().cloned())
@@ -194,7 +199,7 @@ impl PreparedSource {
         }
         let session = SourceSession::stage(self)?;
         let ir = session.session().analyze(false)?;
-        let context = session.into_build_context();
+        let context = session.into_build_context()?;
         let buildable = PureRStatic::check(&ir, &context)?;
         materialize(buildable, output)?.publish()?;
         Ok(())
@@ -213,7 +218,7 @@ impl SourceSession {
     /// Analyze and run build preflight without publishing a generated package.
     pub fn check(self) -> Result<(), SessionError> {
         let ir = self.session.analyze(false)?;
-        let context = self.into_build_context();
+        let context = self.into_build_context()?;
         PureRStatic::check(&ir, &context)?;
         Ok(())
     }
@@ -309,8 +314,17 @@ impl SourceSession {
         &self.inputs.snapshot
     }
 
-    fn into_build_context(self) -> BuildContext {
-        BuildContext::new(self.inputs.staged, self.session.workers)
+    fn into_build_context(self) -> Result<BuildContext, SessionError> {
+        let issues = data_script_issues(
+            &self.session.store()?,
+            &self.session.root,
+            self.inputs.staged.source_root(),
+        )?;
+        Ok(BuildContext::new(
+            self.inputs.staged,
+            self.session.workers,
+            issues,
+        ))
     }
 }
 

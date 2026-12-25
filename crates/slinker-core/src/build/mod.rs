@@ -34,6 +34,7 @@ use thiserror::Error;
 pub(crate) struct BuildContext {
     staged_root: StagedRoot,
     workers: Arc<WorkerService>,
+    data_script_issues: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -48,10 +49,15 @@ struct FrozenInputs {
 }
 
 impl BuildContext {
-    pub(crate) fn new(staged_root: StagedRoot, workers: Arc<WorkerService>) -> Self {
+    pub(crate) fn new(
+        staged_root: StagedRoot,
+        workers: Arc<WorkerService>,
+        data_script_issues: Vec<String>,
+    ) -> Self {
         Self {
             staged_root,
             workers,
+            data_script_issues,
         }
     }
 
@@ -222,6 +228,13 @@ impl PureRStatic {
                 )));
             }
         }
+        blockers.extend(
+            context
+                .data_script_issues
+                .iter()
+                .cloned()
+                .map(Blocker::preflight),
+        );
         for import in program.root_artifact().load.before_bootstrap().imports() {
             let target = program.binding(import.target);
             if target.name != import.local {

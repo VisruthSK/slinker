@@ -129,6 +129,11 @@ pub(super) fn reflective_name_formals(
         "match.fun" => Some((&["FUN", "descend"], "FUN")),
         "mget" => Some((&["x", "envir", "mode", "ifnotfound", "inherits"], "x")),
         "do.call" => Some((&["what", "args", "quote", "envir"], "what")),
+        "args" => Some((&["name"], "name")),
+        "body" => Some((&["fun"], "fun")),
+        "formals" => Some((&["fun", "envir"], "fun")),
+        "registerS3method" => Some((&["genname", "class", "method", "envir"], "method")),
+        ".S3method" => Some((&["generic", "class", "method"], "method")),
         _ => matched_function_formals(callee),
     }
 }
@@ -151,11 +156,106 @@ fn matched_function_formals(callee: &str) -> Option<(&'static [&'static str], &'
 }
 
 pub(super) fn default_function(callee: &str) -> bool {
-    matches!(callee, "outer" | "sweep" | "tapply")
+    matches!(callee, "body" | "formals" | "outer" | "sweep" | "tapply")
 }
 
 pub(super) fn looks_up_functions(callee: &str) -> bool {
     matches!(callee, "do.call" | "match.fun") || matched_function_formals(callee).is_some()
+}
+
+pub(super) fn takes_a_function(callee: &str) -> bool {
+    looks_up_functions(callee)
+        || matches!(
+            callee,
+            ".S3method" | "args" | "body" | "formals" | "registerS3method"
+        )
+}
+
+pub(super) fn has_call_rules(package: &str, name: &str) -> bool {
+    affects_or_reads_the_session(package, name)
+        || queries_the_library_or_session(package, name)
+        || takes_a_package_name(package, name)
+        || returns_a_namespace(package, name)
+        || match package {
+            "base" => {
+                evaluates_its_arguments(name)
+                    || reflective_name_formals(name).is_some()
+                    || matches!(
+                        name,
+                        ".C" | ".Call"
+                            | ".External"
+                            | ".External2"
+                            | ".Fortran"
+                            | "NextMethod"
+                            | "UseMethod"
+                            | "as.call"
+                            | "as.name"
+                            | "as.symbol"
+                            | "assign"
+                            | "bquote"
+                            | "call"
+                            | "deparse"
+                            | "environment<-"
+                            | "expression"
+                            | "getOption"
+                            | "library.dynam"
+                            | "list2env"
+                            | "makeActiveBinding"
+                            | "match.arg"
+                            | "match.call"
+                            | "packageEvent"
+                            | "parent.env<-"
+                            | "parent.frame"
+                            | "parse"
+                            | "quote"
+                            | "reg.finalizer"
+                            | "registerNamespace"
+                            | "remove"
+                            | "rm"
+                            | "setHook"
+                            | "str2expression"
+                            | "str2lang"
+                            | "substitute"
+                            | "sys.call"
+                            | "sys.frame"
+                            | "sys.frames"
+                            | "unlockBinding"
+                            | "unregisterNamespace"
+                            | "with"
+                            | "within"
+                    )
+            }
+            "methods" => matches!(name, "existsFunction" | "getFunction"),
+            "stats" => matches!(name, "as.formula" | "reformulate"),
+            "utils" => matches!(name, "data" | "help" | "vignette"),
+            _ => false,
+        }
+}
+
+pub(super) fn builds_code_from_unread_names(calls: &Calls, call: &CallSite) -> bool {
+    match call.callee.as_str() {
+        "parse" | "str2expression" | "str2lang" => true,
+        "call" => !matches!(
+            matched_static_arg(call, &["name"], "name"),
+            Some(StaticArg::String(_))
+        ),
+        "as.name" | "as.symbol" => !matches!(
+            matched_static_arg(call, &["x"], "x"),
+            Some(StaticArg::String(_))
+        ),
+        "as.call" => call
+            .arg_span(0)
+            .and_then(|span| calls.spanning(*span))
+            .is_none_or(|list| {
+                list.callee != "list"
+                    || list
+                        .arguments
+                        .iter()
+                        .filter_map(|argument| calls.spanning(argument.span?))
+                        .any(|element| builds_code_from_unread_names(calls, element))
+            }),
+        _ => false,
+    }
 }
 
 pub(super) fn affects_or_reads_the_session(package: &str, name: &str) -> bool {
@@ -374,6 +474,14 @@ pub(super) fn evaluates_its_arguments(name: &str) -> bool {
             | "exists"
             | "match.fun"
             | "do.call"
+            | "delayedAssign"
+            | "local"
+            | "sys.function"
+            | "args"
+            | "body"
+            | "formals"
+            | "registerS3method"
+            | ".S3method"
             | "as.function"
             | "body<-"
             | "formals<-"
