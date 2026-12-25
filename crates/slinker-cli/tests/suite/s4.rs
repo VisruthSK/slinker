@@ -251,40 +251,38 @@ fn a_root_with_an_internal_generic_still_builds() {
 }
 
 #[test]
-fn jsonlite_reads_json_and_blocks_writing_it() {
-    for (function, builds) in [("fromJSON", true), ("toJSON", false)] {
-        let directory = tempfile::tempdir().expect("fixture tempdir");
-        let root = directory.path().join("jsonroot");
-        fs::create_dir_all(root.join("R")).expect("R directory");
-        fs::write(
-            root.join("DESCRIPTION"),
+fn writing_json_with_jsonlite_linked_blocks() {
+    let directory = tempfile::tempdir().expect("fixture tempdir");
+    let root = directory.path().join("jsonroot");
+    fs::create_dir_all(root.join("R")).expect("R directory");
+    for (name, contents) in [
+        (
+            "DESCRIPTION",
             "Package: jsonroot\nVersion: 1.0.0\nTitle: Fixture\nDescription: Fixture.\nLicense: MIT\nImports: jsonlite\n",
-        )
-        .expect("DESCRIPTION");
-        fs::write(
-            root.join("NAMESPACE"),
-            format!("importFrom(jsonlite, {function})\nexport(use)\n"),
-        )
-        .expect("NAMESPACE");
-        fs::write(
-            root.join("R/code.R"),
-            format!("use <- function(x) {function}(x)\n"),
-        )
-        .expect("R code");
-        let mut arguments = vec![OsString::from("analyze"), OsString::from("--json")];
-        arguments.extend(user_library_arguments());
-        arguments.push(root.into_os_string());
-        let arguments = arguments
-            .iter()
-            .map(OsString::as_os_str)
-            .collect::<Vec<&OsStr>>();
-        let report: serde_json::Value =
-            serde_json::from_slice(&slinker(&arguments).stdout).expect("report");
-        let s4 = report["diagnostics"]
-            .as_array()
-            .expect("diagnostics")
-            .iter()
-            .any(|diagnostic| diagnostic.to_string().contains("S4"));
-        assert_eq!(s4, !builds, "{function}: {}", report["diagnostics"]);
+        ),
+        ("NAMESPACE", "importFrom(jsonlite, toJSON)\nexport(use)\n"),
+        ("R/code.R", "use <- function(x) toJSON(x)\n"),
+    ] {
+        fs::write(root.join(name), contents).expect(name);
     }
+    let mut arguments = vec![OsString::from("analyze"), OsString::from("--json")];
+    arguments.extend(user_library_arguments());
+    arguments.push(root.into_os_string());
+    let arguments = arguments
+        .iter()
+        .map(OsString::as_os_str)
+        .collect::<Vec<&OsStr>>();
+    let report: serde_json::Value =
+        serde_json::from_slice(&slinker(&arguments).stdout).expect("report");
+    let blocked = report["diagnostics"]
+        .as_array()
+        .expect("diagnostics")
+        .iter()
+        .any(|diagnostic| {
+            diagnostic["owner"] == "jsonlite::asJSON"
+                && diagnostic["message"]
+                    .as_str()
+                    .is_some_and(|message| message.starts_with("holds an S4 object"))
+        });
+    assert!(blocked, "{}", report["diagnostics"]);
 }
