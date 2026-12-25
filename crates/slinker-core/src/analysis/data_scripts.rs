@@ -4,7 +4,7 @@ use crate::package::store::PackageProvider;
 use crate::syntax::{CalleeKind, FunctionOrigin, OakParser, SourceKey, Sources};
 use std::path::Path;
 
-const R_PACKAGES: [&str; 14] = [
+pub(super) const R_PACKAGES: [&str; 14] = [
     "base",
     "compiler",
     "datasets",
