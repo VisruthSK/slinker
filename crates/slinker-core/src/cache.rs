@@ -5,6 +5,7 @@ use rusqlite::{Connection, OptionalExtension};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use std::fs;
+use std::io::Write;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
@@ -241,6 +242,68 @@ fn remove_schemas(schemas: impl IntoIterator<Item = SchemaDirectory>) -> Result<
         removed += schema.bytes;
     }
     Ok(removed)
+}
+
+/// Saves the latest verification report of a package and returns its path.
+pub fn save_report(
+    location: &CacheLocation,
+    package: &str,
+    report: &[u8],
+) -> Result<Option<PathBuf>> {
+    let Some(directory) = reports_directory(location) else {
+        return Ok(None);
+    };
+    let path = directory.join(format!("{package}.json"));
+    let save = || {
+        fs::create_dir_all(&directory)?;
+        let mut file = tempfile::NamedTempFile::new_in(&directory)?;
+        file.write_all(report)?;
+        file.persist(&path)?;
+        Ok(())
+    };
+    save().map_err(|source| Error::Io {
+        path: path.clone(),
+        source,
+    })?;
+    Ok(Some(path))
+}
+
+#[must_use]
+pub fn report_bytes(location: &CacheLocation) -> u64 {
+    reports_directory(location)
+        .and_then(|directory| fs::read_dir(directory).ok())
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|file| file.metadata().ok())
+        .map(|metadata| metadata.len())
+        .sum()
+}
+
+pub fn clear_reports(location: &CacheLocation) -> Result<u64> {
+    let removed = report_bytes(location);
+    if let Some(directory) = reports_directory(location).filter(|directory| directory.exists()) {
+        fs::remove_dir_all(&directory).map_err(|source| Error::Io {
+            path: directory,
+            source,
+        })?;
+    }
+    Ok(removed)
+}
+
+pub fn remove_report(location: &CacheLocation, package: &PackageName) -> Result<bool> {
+    let Some(path) = reports_directory(location)
+        .map(|directory| directory.join(format!("{package}.json")))
+        .filter(|path| path.exists())
+    else {
+        return Ok(false);
+    };
+    fs::remove_file(&path).map_err(|source| Error::Io { path, source })?;
+    Ok(true)
+}
+
+fn reports_directory(location: &CacheLocation) -> Option<PathBuf> {
+    cache_root(location).map(|root| root.join("verify"))
 }
 
 fn default_root() -> PathBuf {

@@ -23,6 +23,7 @@ static ALLOCATOR: slinker_core::profile::heap::CountingAllocator =
 
 mod cache_command;
 mod roles;
+mod verify_command;
 use slinker_core::session::{RootSpec, Session, SessionOptions, SourceSession};
 
 const STYLES: Styles = Styles::styled()
@@ -63,6 +64,11 @@ enum UserCommand {
     Build(BuildArgs),
     #[command(about = "Run the build pipeline through preflight and write nothing")]
     Check(CheckArgs),
+    #[command(
+        about = "Build a package and compare its own tests with the original's",
+        long_about = "Build a package and compare its own tests with the original's, with the removed dependencies absent, installed and already loaded. Fails unless every result matches."
+    )]
+    Verify(verify_command::VerifyArgs),
     #[command(about = "Analyze a package", alias = "analyse")]
     Analyze(AnalyzeArgs),
     #[command(about = "Explain why TARGET is retained by ROOT")]
@@ -261,6 +267,7 @@ impl UserCommand {
             Self::Build(args) => args.json.format(),
             Self::Check(args) => args.json.format(),
             Self::Analyze(args) => args.json.format(),
+            Self::Verify(args) => args.format(),
             Self::Why(_) | Self::Path(_) | Self::Cache(_) => OutputFormat::Text,
         }
     }
@@ -269,7 +276,9 @@ impl UserCommand {
 fn main() -> ExitCode {
     match Cli::parse().command {
         Command::RWorker { protocol } => report(
-            slinker_r_worker::run(&protocol).map_err(Into::into),
+            slinker_r_worker::run(&protocol)
+                .map(|()| ExitCode::SUCCESS)
+                .map_err(Into::into),
             OutputFormat::Text,
         ),
         Command::User(command) => std::thread::Builder::new()
@@ -289,9 +298,10 @@ fn main() -> ExitCode {
     }
 }
 
-fn report(result: Result<(), Box<dyn Error>>, format: OutputFormat) -> ExitCode {
-    let Err(error) = result else {
-        return ExitCode::SUCCESS;
+fn report(result: Result<ExitCode, Box<dyn Error>>, format: OutputFormat) -> ExitCode {
+    let error = match result {
+        Ok(code) => return code,
+        Err(error) => error,
     };
     if format == OutputFormat::Json {
         println!("{:#}", failure_document(error.as_ref()));
@@ -323,15 +333,17 @@ fn failure_document(error: &(dyn Error + 'static)) -> serde_json::Value {
     json!({ "status": "error", "message": error.to_string(), "causes": causes })
 }
 
-fn run(command: UserCommand) -> Result<(), Box<dyn Error>> {
+fn run(command: UserCommand) -> Result<ExitCode, Box<dyn Error>> {
     match command {
+        UserCommand::Verify(args) => return verify_command::run(&args),
         UserCommand::Build(args) => build(&args),
         UserCommand::Check(args) => check(&args),
         UserCommand::Analyze(args) => analyze(&args),
         UserCommand::Why(args) => explain_why(&args),
         UserCommand::Path(args) => explain_paths(&args),
         UserCommand::Cache(args) => cache_command::run(&args, &cache_location()),
-    }
+    }?;
+    Ok(ExitCode::SUCCESS)
 }
 
 fn package_name(value: &str) -> Result<PackageName, &'static str> {

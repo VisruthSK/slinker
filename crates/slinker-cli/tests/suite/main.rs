@@ -37,3 +37,4 @@ mod s4;
 mod soundness;
 mod source_ownership;
 mod unreproduced_code;
+mod verify;
