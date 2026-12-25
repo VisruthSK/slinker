@@ -1576,7 +1576,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
     ) -> Result<()> {
         let package = static_package_arg(call);
         if let Some(name) = package
-            && self.package_is_suggested_only(current, name)?
+            && self.package_is_optional_only(current, name)?
             && !self.optional_package_selected(name)
         {
             return Ok(());

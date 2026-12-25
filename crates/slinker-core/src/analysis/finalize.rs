@@ -21,7 +21,7 @@ use crate::ir::{
     RemovedImportIr, RootArtifactIr, RootDynLibIr, TargetContract,
 };
 use crate::metadata::{
-    Relation, RelationField, intersect_requirements, relations, required_runtime_relations,
+    Relation, intersect_requirements, optional_relations, required_runtime_relations,
 };
 use crate::package::PackageImage;
 use crate::package::PackageSources;
@@ -1044,14 +1044,14 @@ impl<P: PackageProvider> AnalyzerState<P> {
             }
             let index = Arc::clone(&self.loaded_ref(*package)?.image.index);
             let description = &index.description;
-            let suggested = relations(description, RelationField::Suggests)
+            let optional = optional_relations(description)
                 .map_err(crate::Error::Analysis)?
                 .into_iter()
                 .filter(|relation| self.explicit_external_packages.contains(relation.package()));
             for relation in required_runtime_relations(description)
                 .map_err(crate::Error::Analysis)?
                 .into_iter()
-                .chain(suggested)
+                .chain(optional)
             {
                 if let Some(requirements) = declared.get_mut(relation.package()) {
                     requirements.push(relation);

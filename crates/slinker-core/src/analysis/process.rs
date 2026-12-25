@@ -687,7 +687,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 continue;
             };
             if name.as_str() == "base"
-                || (self.package_is_suggested_only(site.package, name)?
+                || (self.package_is_optional_only(site.package, name)?
                     && !self.optional_package_selected(name))
             {
                 continue;
