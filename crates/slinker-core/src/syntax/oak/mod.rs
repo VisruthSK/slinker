@@ -9,8 +9,9 @@ use crate::syntax::facts::{
 };
 use crate::syntax::source::{SourceId, TextRange};
 use air_r_parser::{RParserOptions, parse};
-use air_r_syntax::{AnyRExpression, RCall, RRoot};
+use air_r_syntax::{AnyRExpression, RCall, RExtractExpression, RRoot};
 use biome_rowan::{AstNode, AstSeparatedList};
+use local_callers::resolve_functions_passed_to_parameters;
 use oak_semantic::build_index;
 use oak_semantic::semantic_index::{
     CallKind, DefinitionKind, ScopeId, ScopeKind, SemanticDiagnostic, SemanticIndex, SymbolFlags,
@@ -31,6 +32,7 @@ mod contradictions;
 mod declarations;
 mod enclosures;
 mod guards;
+mod local_callers;
 mod namespace;
 mod options;
 mod proofs;
@@ -49,7 +51,7 @@ use caller_frames::caller_frame_writes;
 use context::SlinkerImportsResolver;
 use contradictions::contradicted_declarations;
 use declarations::{Declarations, callable_name, collect_declarations, sole_positional_argument};
-use enclosures::{FunctionSources, modified_name};
+use enclosures::{FunctionSources, modified_name, replacement_target};
 use guards::{apply_guard_regions, hook_guard_regions, if_guard_regions};
 use namespace::{
     collect_active_bindings, collect_member_calls, collect_namespace_info_reads,
@@ -393,6 +395,7 @@ fn translate_index(
     );
     let option_settings = collect_option_settings(root, context, &calls);
     let replacement_values = collect_replacement_values(&expressions);
+    let slot_writes = collect_slot_writes(&expressions);
     let option_reads = collect_option_reads(&expressions, context, index, &calls);
     let namespace_uses =
         collect_namespace_uses(&expressions, &function_sources, &calls, &declarations);
@@ -454,6 +457,7 @@ fn translate_index(
         &package_refs,
         &effects,
     );
+    resolve_functions_passed_to_parameters(index, root.syntax(), &fixed_names, &mut calls);
     let pinned_defaults = pinned_defaults(root, &fixed_names);
     Ok(ParsedRFile {
         source,
@@ -476,6 +480,7 @@ fn translate_index(
                 option_settings,
                 option_reads,
                 replacement_values,
+                slot_writes,
                 effects: exact(effects),
                 namespace_info_reads,
                 namespace_uses,
@@ -629,6 +634,21 @@ fn name_references(
                 span: TextRange::new(live_use.start, live_use.end),
             })
         })
+        .collect()
+}
+
+fn collect_slot_writes(expressions: &[AnyRExpression]) -> Vec<TextRange> {
+    expressions
+        .iter()
+        .filter_map(replacement_target)
+        .filter(|target| {
+            target.syntax().descendants().any(|node| {
+                RExtractExpression::cast(node)
+                    .and_then(|extraction| extraction.operator().ok())
+                    .is_some_and(|operator| operator.text_trimmed() == "@")
+            })
+        })
+        .map(|target| ast_span(&target))
         .collect()
 }
 

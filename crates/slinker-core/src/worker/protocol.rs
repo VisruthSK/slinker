@@ -2,7 +2,7 @@ use crate::ir::ObjectStep;
 use crate::package::{
     BindingImage, BindingName, DataSetId, DataStorage, DatasetName, Digest, DispatchObservation,
     EnvironmentLabel, ExportMap, ImportSpec, NativeComponent, ObjectIssue, PackageName,
-    PrivateEnvironmentImage, S3Registration,
+    PrivateEnvironmentImage, S3Registration, S4Directives,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -108,6 +108,7 @@ pub struct WorkerPackageIndex {
     pub exports: ExportMap,
     pub imports: Vec<ImportSpec>,
     pub s3: Vec<S3Registration>,
+    pub s4: S4Directives,
     pub dynlibs: Vec<NativeComponent>,
     pub on_load: bool,
     pub binding_names: Vec<BindingName>,

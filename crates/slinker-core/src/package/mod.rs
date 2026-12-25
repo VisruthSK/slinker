@@ -23,7 +23,7 @@ pub use index::{
     BindingNames, DataStorage, ExportMap, GenericSpec, ImportBinding, ImportSpec,
     LifecycleMetadata, NameLookup, NativeComponent, NativeFacts, NativeInterface, NativeLibrary,
     NativeObstacle, NativeRegistration, NativeRoutine, NativeRoutineSummary, NativeRoutines,
-    NativeSafety, NativeSymbolBinding, PackageData, PackageIndex, S3Registration,
+    NativeSafety, NativeSymbolBinding, PackageData, PackageIndex, S3Registration, S4Directives,
 };
 pub(crate) use locator::FrozenPackages;
 pub use locator::PackageLocator;

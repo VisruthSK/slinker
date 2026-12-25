@@ -133,13 +133,13 @@ impl Staged {
         options: &SessionOptions,
         r_home: PathBuf,
     ) -> Result<(Self, StagedLibrary), VerifyError> {
-        let snapshot = SourcePackageSnapshot::capture(path, &r_home)?;
         let mut request = TargetEnvironmentRequest::new(r_home);
         for library in &options.libraries {
             request.libraries.push(std::path::absolute(library)?);
         }
         request.worker_executable = options.worker_executable.clone();
         let target = request.capture().map_err(SessionError::from)?;
+        let snapshot = SourcePackageSnapshot::capture(path, &target.r_home, &target.libraries)?;
         let work = tempfile::Builder::new()
             .prefix("slinker-verify-")
             .tempdir()?;

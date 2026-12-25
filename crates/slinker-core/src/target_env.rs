@@ -4,6 +4,7 @@ use crate::worker::client::WorkerClient;
 use std::collections::BTreeSet;
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 /// Executable implementing slinker's `__r-worker` protocol.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -28,6 +29,30 @@ impl WorkerExecutable {
             }),
         }
     }
+}
+
+/// Lets an R command see the given libraries and none of the user's own settings.
+///
+/// R falls back to the user's default library and startup files when these variables are
+/// unset, so each one is set: `NULL` is R's value for no user library.
+pub(crate) fn select_libraries<'a>(
+    command: &mut Command,
+    r_home: &Path,
+    libraries: impl IntoIterator<Item = &'a Path>,
+) {
+    let absent = |name: &str| r_home.join("etc").join(name);
+    let libraries = libraries
+        .into_iter()
+        .map(|library| library.to_string_lossy())
+        .collect::<Vec<_>>()
+        .join(if cfg!(windows) { ";" } else { ":" });
+    command
+        .env("R_LIBS", libraries)
+        .env("R_LIBS_USER", "NULL")
+        .env("R_ENVIRON_USER", absent("__slinker_no_user_Renviron__"))
+        .env("R_PROFILE_USER", absent("__slinker_no_user_Rprofile__"))
+        .env_remove("R_LIBS_SITE")
+        .env_remove("R_HOME");
 }
 
 pub fn r_executable(r_home: &Path) -> Option<PathBuf> {

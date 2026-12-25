@@ -6,7 +6,7 @@ use harp::{RFunctionExt, RObjectExt};
 use slinker_core::package::{
     BindingName, DataSetId, DataStorage, DatasetName, Digest, ExportMap, ExportName, ImportBinding,
     ImportSpec, NameLookup, NativeComponent, NativeLibrary, NativeRegistration, NativeRoutine,
-    NativeRoutines, NativeSafety, NativeSymbolBinding, PackageName, S3Registration,
+    NativeRoutines, NativeSafety, NativeSymbolBinding, PackageName, S3Registration, S4Directives,
 };
 use std::collections::BTreeMap;
 
@@ -23,6 +23,7 @@ pub(super) fn worker_package_index(context: &RObject) -> InspectionResult<Worker
             .map(import)
             .collect::<InspectionResult<_>>()?,
         s3: s3_registrations(&namespace)?,
+        s4: s4_directives(&namespace)?,
         dynlibs: dynlibs(context, &namespace)?,
         on_load: binding_names.iter().any(|name| name == ".onLoad"),
         binding_names,
@@ -78,6 +79,24 @@ fn exports(context: &RObject, namespace: &RObject) -> InspectionResult<ExportMap
         );
     }
     Ok(exports)
+}
+
+fn s4_directives(namespace: &RObject) -> InspectionResult<S4Directives> {
+    let imports = |name: &str| {
+        list_field(namespace, name)?
+            .into_iter()
+            .map(import)
+            .collect::<InspectionResult<Vec<_>>>()
+    };
+    let mut exports = false;
+    for name in ["exportClasses", "exportMethods", "exportClassPatterns"] {
+        exports |= !strings_field(namespace, name)?.is_empty();
+    }
+    Ok(S4Directives {
+        exports,
+        class_imports: imports("importClasses")?,
+        method_imports: imports("importMethods")?,
+    })
 }
 
 fn import(item: RObject) -> InspectionResult<ImportSpec> {

@@ -455,6 +455,7 @@ impl PackageStore {
             exports: worker.exports,
             imports: worker.imports,
             s3: worker.s3,
+            s4: worker.s4,
             dynlibs: worker.dynlibs,
             lifecycle: LifecycleMetadata {
                 on_load: worker.on_load,
@@ -513,6 +514,7 @@ impl PackageStore {
             RelationField::Depends,
             RelationField::LinkingTo,
             RelationField::Suggests,
+            RelationField::Enhances,
         ] {
             packages.extend(
                 relations(&index.description, field)

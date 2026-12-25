@@ -1,6 +1,6 @@
 use crate::filesystem::copy_entry;
-use crate::r_executable;
 use crate::source::SourcePackageSnapshot;
+use crate::target_env::{r_executable, select_libraries};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use tempfile::TempDir;
@@ -67,21 +67,12 @@ pub(crate) fn install_source(
         .arg(source)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .env(
-            "R_ENVIRON_USER",
-            r_home.join("etc/__slinker_no_user_Renviron__"),
-        )
-        .env_remove("R_HOME")
-        .env_remove("R_PROFILE_USER")
-        .env_remove("R_LIBS_USER")
-        .env_remove("R_LIBS_SITE");
-    let ordered = std::iter::once(library)
-        .chain(libraries.iter().map(PathBuf::as_path))
-        .map(|path| path.to_string_lossy())
-        .collect::<Vec<_>>()
-        .join(if cfg!(windows) { ";" } else { ":" });
-    command.env("R_LIBS", ordered);
+        .stderr(Stdio::piped());
+    select_libraries(
+        &mut command,
+        r_home,
+        std::iter::once(library).chain(libraries.iter().map(PathBuf::as_path)),
+    );
     let output = command.output()?;
     if !output.status.success() {
         return Err(StagingError::Install {

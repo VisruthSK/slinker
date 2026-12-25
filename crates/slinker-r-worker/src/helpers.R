@@ -219,36 +219,57 @@ invisible(loadNamespace("tools", lib.loc = R.home("library")))
 }
 
 
+.slinker_deparse_code <- function(code) {
+  written <- function(code) {
+    paste(
+      deparse(
+        code,
+        width.cutoff = 500L,
+        control = c("keepInteger", "keepNA", "niceNames")
+      ),
+      collapse = "\n"
+    )
+  }
+  text <- written(code)
+  if (!grepl("[0-9]i", text)) {
+    return(text)
+  }
+  literals <- character()
+  mark <- function(code) {
+    if (is.complex(code) && length(code) == 1L) {
+      literal <- paste0(deparse(Im(code), control = "digits17"), "i")
+      if (!identical(str2lang(literal), code)) {
+        return(code)
+      }
+      name <- sprintf(".slinker_imaginary_%d_", length(literals) + 1L)
+      literals[[name]] <<- literal
+      return(as.name(name))
+    }
+    if (is.call(code) || is.pairlist(code)) {
+      for (index in seq_along(code)) {
+        if (typeof(code[[index]]) %in% c("complex", "language", "pairlist")) {
+          code[[index]] <- mark(code[[index]])
+        }
+      }
+    }
+    code
+  }
+  text <- written(mark(code))
+  for (name in names(literals)) {
+    text <- sub(name, literals[[name]], text, fixed = TRUE)
+  }
+  text
+}
+
 .slinker_deparse_closure <- function(name, value) {
   definition <- as.call(list(as.name("function"), formals(value), body(value)))
-  paste(
-    deparse(
-      call("<-", as.name(name), definition),
-      width.cutoff = 500L,
-      control = c("keepInteger", "keepNA", "niceNames")
-    ),
-    collapse = "\n"
-  )
+  .slinker_deparse_code(call("<-", as.name(name), definition))
 }
 
 .slinker_normalize_source <- function(source) {
   expressions <- parse(text = source, keep.source = FALSE)
   paste(
-    vapply(
-      expressions,
-      function(expression) {
-        paste(
-          deparse(
-            expression,
-            width.cutoff = 500L,
-            control = c("keepInteger", "keepNA", "niceNames")
-          ),
-          collapse = "\n"
-        )
-      },
-      character(1L),
-      USE.NAMES = FALSE
-    ),
+    vapply(expressions, .slinker_deparse_code, character(1L), USE.NAMES = FALSE),
     collapse = "\n"
   )
 }

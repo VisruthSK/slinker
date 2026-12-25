@@ -197,6 +197,16 @@ impl LinkedFixture {
         fs::write(path, description.replace("Imports: linkdep", fields)).expect("DESCRIPTION");
     }
 
+    pub fn declare_linked_imports(&self, imports: &str) {
+        let path = self.linked.join("DESCRIPTION");
+        let description = fs::read_to_string(&path).expect("DESCRIPTION");
+        fs::write(
+            path,
+            description.replace("Imports: tools", &format!("Imports: {imports}")),
+        )
+        .expect("DESCRIPTION");
+    }
+
     pub fn make_external_depend_on_linked(&mut self) {
         let external = self.external.as_ref().expect("an External package");
         let path = external.join("DESCRIPTION");

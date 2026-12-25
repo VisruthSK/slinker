@@ -4,6 +4,7 @@ use super::arguments::{
 };
 use super::relocation::PendingRelocation;
 use super::resolution::{BindingTarget, OpenReason, Resolution};
+use super::s4::ClassUse;
 use super::state::{AnalyzerState, NativeCallbackContext, ParsedSite};
 use crate::Result;
 use crate::analysis::{EdgeKind, Need, RejectCode};
@@ -263,6 +264,13 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     );
                 }
                 Resolution::Static(BindingTarget::External { package, binding: callback }) => {
+                    self.observe_external_class_use(package, ClassUse {
+                        node: native_node,
+                        package: current,
+                        binding: Some(binding.into()),
+                        function: Some(callback.clone()),
+                        span: Some(call_span.clone()),
+                    });
                     let target = self.external_binding(
                         package,
                         &callback,

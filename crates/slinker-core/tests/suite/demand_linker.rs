@@ -358,6 +358,7 @@ impl<'a> PackageFixture<'a> {
         binding_names.sort();
         PackageImage {
             index: Arc::new(PackageIndex {
+                s4: Default::default(),
                 identity: PackageIdentity {
                     name: name.into(),
                     version: "1.0.0".parse().expect("valid test package version"),
@@ -701,18 +702,23 @@ fn root_keeps_every_binding_while_dependencies_keep_only_reached_ones() {
 
 #[test]
 fn an_installed_unselected_optional_package_changes_nothing() {
-    for body in [
+    let declarations = ["Suggests: foo\n", "Enhances: foo\n"];
+    let bodies = [
         "f <- function() foo::bar()",
         "f <- function() asNamespace(\"foo\")$bar()",
         "f <- function() { ns <- asNamespace(\"foo\"); ns$bar() }",
         "f <- function() get(\"bar\", envir = asNamespace(\"foo\"))()",
         "f <- function() asNamespace(\"foo\")$.__NAMESPACE__.$exports",
         "f <- function() isNamespaceLoaded(\"foo\")",
-    ] {
+    ];
+    for (declaration, body) in declarations
+        .into_iter()
+        .flat_map(|declaration| bodies.map(|body| (declaration, body)))
+    {
         let root = || {
             PackageFixture::new("root", &[("f", Some(body))])
                 .exports(export("f"))
-                .description("Suggests: foo\n")
+                .description(declaration)
                 .build()
         };
         let foo = PackageFixture::new(
@@ -728,11 +734,14 @@ fn an_installed_unselected_optional_package_changes_nothing() {
         let provider = FakeProvider::new(vec![root(), foo]);
         let locate_counts = provider.optional_locate_count_handle();
         let installed = link(provider);
-        assert!(!locate_counts.lock().unwrap().contains_key("foo"), "{body}");
+        assert!(
+            !locate_counts.lock().unwrap().contains_key("foo"),
+            "{declaration}{body}"
+        );
         assert_eq!(
             format!("{:?}", absent.blockers()),
             format!("{:?}", installed.blockers()),
-            "{body}"
+            "{declaration}{body}"
         );
         assert!(
             !installed
@@ -740,7 +749,7 @@ fn an_installed_unselected_optional_package_changes_nothing() {
                 .nodes()
                 .iter()
                 .any(|node| node.package == "foo"),
-            "{body}"
+            "{declaration}{body}"
         );
     }
 }

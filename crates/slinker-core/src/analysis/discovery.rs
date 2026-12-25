@@ -2,6 +2,7 @@ use super::invocation::PinnedUse;
 use super::relocation::{DefaultedResource, PendingRelocation};
 use super::resolution::{BindingTarget, ReferenceUse, Resolution};
 use super::s3::CallableId;
+use super::s4::ClassUse;
 use super::state::{AnalyzerState, Caller, ParsedSite};
 use crate::Result;
 use crate::analysis::{EdgeKind, Need, NodeId, RejectCode};
@@ -24,7 +25,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
         if reference.package == "base" {
             return Ok(());
         }
-        if self.package_is_suggested_only(current, &reference.package)?
+        if self.package_is_optional_only(current, &reference.package)?
             && !self.optional_package_selected(&reference.package)
         {
             return Ok(());
@@ -76,6 +77,16 @@ impl<P: PackageProvider> AnalyzerState<P> {
         }
         if self.packages.is_external(foreign) {
             self.external.lock().insert(foreign);
+            self.observe_external_class_use(
+                foreign,
+                ClassUse {
+                    node: from,
+                    package: current,
+                    binding: None,
+                    function: Some(BindingName::from(reference.symbol.as_str())),
+                    span: Some(reference.span.in_source(source_id)),
+                },
+            );
             let external = self.external_binding(
                 foreign,
                 &reference.symbol,
@@ -382,7 +393,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
         if self.is_root(current) && name == self.packages.name(current) {
             return Ok(None);
         }
-        if self.package_is_suggested_only(current, name)? && !self.optional_package_selected(name) {
+        if self.package_is_optional_only(current, name)? && !self.optional_package_selected(name) {
             return Ok(None);
         }
         let Some(foreign) = self.packages.resolve(name)? else {
@@ -481,7 +492,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
             });
         }
         let selected = self.optional_package_selected(name);
-        if !selected && self.package_is_suggested_only(current, name)? {
+        if !selected && self.package_is_optional_only(current, name)? {
             return Ok(Discovered::Optional);
         }
         let Some(target) = self.packages.resolve(name)? else {

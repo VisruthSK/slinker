@@ -14,6 +14,7 @@ use super::relocation::{NamespaceCall, PendingRelocation, SyntaxObservation};
 use super::resolution::{BindingTarget, OpenReason, ReferenceUse, Resolution};
 use super::s3::CallableId;
 use super::s3::DispatchOwner;
+use super::s4::ClassUse;
 use super::state::{AnalyzerState, Caller, NativeCallbackContext, ParsedSite, SettledProgram};
 use crate::Result;
 use crate::analysis::{EdgeKind, Need, NodeId, RejectCode};
@@ -859,6 +860,18 @@ impl<P: PackageProvider> AnalyzerState<P> {
         } else {
             return Ok(());
         };
+        if let BindingTarget::External { package, binding } = &target {
+            self.observe_external_class_use(
+                *package,
+                ClassUse {
+                    node: caller.node,
+                    package: caller.package,
+                    binding: Some(caller.binding.into()),
+                    function: Some(binding.clone()),
+                    span: Some(call.span.in_source(caller.source)),
+                },
+            );
+        }
         self.evaluator_value(
             caller.node,
             caller.package,
@@ -1523,7 +1536,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
     ) -> Result<()> {
         let package = static_package_arg(call);
         if let Some(name) = package
-            && self.package_is_suggested_only(current, name)?
+            && self.package_is_optional_only(current, name)?
             && !self.optional_package_selected(name)
         {
             return Ok(());
