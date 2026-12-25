@@ -407,7 +407,11 @@ fn summarize(environment: &Value, records: &[Value]) -> String {
         .expect("write to a string");
     }
     text.push_str(&blocked_packages(records, "code", "Blocker"));
-    text.push_str(&blocked_packages(records, "package", "Code in"));
+    text.push_str(&blocked_packages(
+        records,
+        "package",
+        "Package named by a blocker",
+    ));
     text
 }
 
