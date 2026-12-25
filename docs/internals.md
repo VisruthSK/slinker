@@ -14,6 +14,24 @@ Unit tests live under each crate's `tests/unit/` directory and are included as p
 
 Slinker's schemas, worker protocol, and fingerprint formats remain at version 1 until the first release.
 
+## Verification
+
+`slinker_core::verify` builds a package and compares its own tests on the original and the generated package. `verify::verify` returns a `Report` only when all three states were compared; every other outcome is a `VerifyError`, so a run that proved nothing cannot be read as a pass. The CRAN tests use the same functions.
+
+The source is frozen once, and the packages it needs are copied from the selected libraries into a staged library. The build sees only that copy. Afterwards the staged packages are split into the ones the generated `DESCRIPTION` no longer needs and the rest, and the path the build used is gone. A staged package that needs a removed one counts as removed too, because it cannot load without it.
+
+| State | Original | Generated |
+| --- | --- | --- |
+| Absent | Dependencies installed, not loaded | Removed packages nowhere on the library path |
+| Installed | Dependencies installed, not loaded | The same |
+| Loaded | Removed packages loaded first | The same |
+
+Every script in `tests` runs in its own R process, from a fresh copy of the frozen tests. That process first checks which removed packages R can find and which are loaded, and records where the Root was loaded from. A wrong answer ends the verification. For a script that uses testthat, slinker replaces the default reporter and compares each result in order: its file, test, kind and message. For any other script it compares the echoed output. Only memory addresses, temporary paths and printed time differences are ignored. Nothing counts as evidence unless the Root was loaded and at least one result was not skipped.
+
+In the absent state, tests that name a removed package are left out and listed. This comes from their source: `pkg::name`, or the package named in a call such as `library()` or `skip_if_not_installed()`. A use outside a test excludes its file, and one in a helper excludes every test.
+
+When a comparison finds a difference, the original runs again. If its own results changed, the tests are reported as unstable instead.
+
 ## Target R
 
 Slinker runs `R RHOME` once as a location-only preflight and falls back to `R_HOME` when `R` is unavailable. It then loads that installation's shared runtime through Harp/libr. No R executable participates in target probing or package analysis. On Linux the worker process runs with the `LD_LIBRARY_PATH` that the installation's `etc/ldpaths` establishes, as R's own launcher does, so package shared objects resolve their `libR.so` dependency.

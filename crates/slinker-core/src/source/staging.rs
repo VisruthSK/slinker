@@ -40,28 +40,7 @@ pub fn stage_root(
     std::fs::create_dir(&library)?;
     let source_root = owner.path().join(snapshot.package());
     copy_entry(snapshot.root(), &source_root)?;
-    let executable = r_executable(r_home).ok_or_else(|| StagingError::MissingR(r_home.into()))?;
-    let mut command = Command::new(executable);
-    command
-        .args(["CMD", "INSTALL", "--no-test-load"])
-        .arg(format!("--library={}", library.display()))
-        .arg(&source_root)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    select_libraries(
-        &mut command,
-        r_home,
-        std::iter::once(library.as_path()).chain(libraries.iter().map(PathBuf::as_path)),
-    );
-    let output = command.output()?;
-    if !output.status.success() {
-        return Err(StagingError::Install {
-            status: output.status.to_string(),
-            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
-        });
-    }
+    install_source(r_home, &source_root, &library, libraries)?;
     let package_root = library.join(snapshot.package());
     if !package_root.join("DESCRIPTION").is_file() {
         return Err(StagingError::MissingInstalledRoot(package_root));
@@ -72,6 +51,37 @@ pub fn stage_root(
         package_root,
         _owner: owner,
     })
+}
+
+pub(crate) fn install_source(
+    r_home: &Path,
+    source: &Path,
+    library: &Path,
+    libraries: &[PathBuf],
+) -> Result<(), StagingError> {
+    let executable = r_executable(r_home).ok_or_else(|| StagingError::MissingR(r_home.into()))?;
+    let mut command = Command::new(executable);
+    command
+        .args(["CMD", "INSTALL", "--no-test-load"])
+        .arg(format!("--library={}", library.display()))
+        .arg(source)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    select_libraries(
+        &mut command,
+        r_home,
+        std::iter::once(library).chain(libraries.iter().map(PathBuf::as_path)),
+    );
+    let output = command.output()?;
+    if !output.status.success() {
+        return Err(StagingError::Install {
+            status: output.status.to_string(),
+            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        });
+    }
+    Ok(())
 }
 
 #[derive(Debug, Error)]
