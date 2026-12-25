@@ -1,4 +1,6 @@
-use crate::common::{LinkedFixture, discover_r_home, on_analysis_stack, session_options, tree};
+use crate::common::{
+    LinkedFixture, discover_r_home, install_packages, on_analysis_stack, session_options, tree,
+};
 use proptest::collection::vec;
 use proptest::prelude::*;
 use proptest::test_runner::{Config, RngAlgorithm, TestError, TestRng, TestRunner};
@@ -9,7 +11,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 const FIXED_CASES: u32 = 2;
-const SHRINKING_STEPS: u32 = 24;
+const SHRINKING_STEPS: u32 = 60;
+const PLANTED_SHRINKING_STEPS: u32 = 25;
 
 #[derive(Clone, Debug)]
 enum Expression {
@@ -86,12 +89,12 @@ fn reference() -> impl Strategy<Value = Reference> {
 
 fn expression() -> impl Strategy<Value = Expression> {
     let leaf = prop_oneof![
-        Just(Expression::First),
-        (0..9_i8).prop_map(Expression::Number),
-        Just(Expression::Text),
-        Just(Expression::Second),
-        Just(Expression::Start),
-        Just(Expression::Count),
+        2 => Just(Expression::First),
+        1 => (0..9_i8).prop_map(Expression::Number),
+        1 => Just(Expression::Text),
+        1 => Just(Expression::Second),
+        1 => Just(Expression::Start),
+        4 => Just(Expression::Count),
     ];
     leaf.prop_recursive(3, 10, 2, |inner| {
         let one = inner.prop_map(Box::new).boxed();
@@ -128,12 +131,12 @@ fn program() -> impl Strategy<Value = Program> {
         Just(Argument::Null)
     ];
     (
-        package(),
-        package(),
-        any::<bool>(),
         vec((any::<u8>(), argument), 1..5),
+        any::<bool>(),
+        package(),
+        package(),
     )
-        .prop_map(|(linked, root, load_hook, invocations)| Program {
+        .prop_map(|(invocations, load_hook, root, linked)| Program {
             linked,
             root,
             load_hook,
@@ -290,6 +293,17 @@ observe <- function(code) {
 }
 "#;
 
+const NO_DEFECT: &str = "";
+
+const LOSE_LINKED_STATE: &str = r#"namespaces <- asNamespace("linkroot")$.slinker_runtime$namespaces
+for (name in names(namespaces)) local({
+  state <- namespaces[[name]]$state
+  count <- state$count
+  rm("count", envir = state)
+  makeActiveBinding("count", function(value) count, state)
+})
+"#;
+
 struct Rendered {
     linked: (String, String),
     root: (String, String),
@@ -344,7 +358,7 @@ impl Program {
         }
     }
 
-    fn fixture(&self) -> LinkedFixture {
+    fn fixture(&self, defect: &str) -> LinkedFixture {
         let rendered = self.render();
         let fixture = LinkedFixture::new(
             (&rendered.linked.0, &rendered.linked.1),
@@ -352,12 +366,24 @@ impl Program {
         );
         let tests = fixture.root().join("tests");
         fs::create_dir(&tests).expect("tests directory");
-        fs::write(tests.join("calls.R"), rendered.calls).expect("calls");
+        fs::write(tests.join("calls.R"), format!("{defect}{}", rendered.calls)).expect("calls");
         fixture
     }
 
-    fn save(&self, directory: &Path) {
-        let fixture = self.fixture();
+    fn describe(&self) -> String {
+        let rendered = self.render();
+        format!(
+            "linkdep:\n{}\nlinkroot:\n{}\ncalls:\n{}",
+            rendered.linked.1, rendered.root.1, rendered.calls
+        )
+    }
+
+    fn size(&self) -> usize {
+        self.describe().len()
+    }
+
+    fn save(&self, directory: &Path, defect: &str) {
+        let fixture = self.fixture(defect);
         for (name, package) in [("linkdep", fixture.linked()), ("linkroot", fixture.root())] {
             for (path, bytes) in tree(package) {
                 let path = directory.join(name).join(path);
@@ -376,17 +402,16 @@ enum Outcome {
     Invalid(String),
 }
 
-fn compare(program: &Program) -> Outcome {
-    let fixture = program.fixture();
-    let options = session_options(vec![fixture.build_library()]);
-    match on_analysis_stack(|| {
-        verify(
-            fixture.root(),
-            &options,
-            discover_r_home(),
-            DEFAULT_TIME_LIMIT,
-        )
-    }) {
+fn compare(program: &Program, defect: &str) -> Outcome {
+    let fixture = program.fixture(defect);
+    compare_packages(fixture.linked(), fixture.root())
+}
+
+fn compare_packages(linked: &Path, root: &Path) -> Outcome {
+    let library = tempfile::tempdir().expect("library");
+    install_packages(&discover_r_home(), &[linked], library.path());
+    let options = session_options(vec![library.path().to_path_buf()]);
+    match on_analysis_stack(|| verify(root, &options, discover_r_home(), DEFAULT_TIME_LIMIT)) {
         Ok(report) => report
             .states()
             .iter()
@@ -416,16 +441,19 @@ struct Reduced {
     smallest: Program,
 }
 
-fn explore(
+#[derive(Clone, Copy)]
+struct Search {
     seed: u64,
     cases: u32,
-    judge: impl Fn(&Program) -> Outcome,
-) -> (Counts, Option<Reduced>) {
+    shrinking_steps: u32,
+}
+
+fn explore(search: Search, judge: impl Fn(&Program) -> Outcome) -> (Counts, Option<Reduced>) {
     let mut bytes = [0; 32];
-    bytes[..8].copy_from_slice(&seed.to_le_bytes());
+    bytes[..8].copy_from_slice(&search.seed.to_le_bytes());
     let config = Config {
-        cases,
-        max_shrink_iters: SHRINKING_STEPS,
+        cases: search.cases,
+        max_shrink_iters: search.shrinking_steps,
         failure_persistence: None,
         ..Config::default()
     };
@@ -466,35 +494,46 @@ fn explore(
     (counts, reduced)
 }
 
-fn directory(seed: u64) -> PathBuf {
-    Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .join("generated")
-        .join(seed.to_string())
-}
-
-fn assert_programs_behave_the_same(seed: u64, cases: u32) {
-    let directory = directory(seed);
+fn explore_packages(search: Search, directory: &Path, defect: &str) -> (Counts, Option<Reduced>) {
     if directory.exists() {
-        fs::remove_dir_all(&directory).expect("clear the last failure of this seed");
+        fs::remove_dir_all(directory).expect("clear the last failure");
     }
-    let (counts, reduced) = explore(seed, cases, |program| {
-        let outcome = compare(program);
+    let (counts, reduced) = explore(search, |program| {
+        let outcome = compare(program, defect);
         let first = directory.join("first");
         if !matches!(outcome, Outcome::Same | Outcome::Blocked) && !first.exists() {
-            program.save(&first);
+            program.save(&first, defect);
         }
         outcome
     });
-    println!("seed {seed}: {counts:?}");
+    println!("seed {}: {counts:?}", search.seed);
+    if let Some(reduced) = &reduced {
+        reduced.smallest.save(&directory.join("smallest"), defect);
+        println!("{:?}\n{}", reduced.outcome, reduced.smallest.describe());
+    }
+    (counts, reduced)
+}
+
+fn failures() -> PathBuf {
+    Path::new(env!("CARGO_TARGET_TMPDIR")).join("generated")
+}
+
+fn assert_programs_behave_the_same(seed: u64, cases: u32) {
+    let directory = failures().join(seed.to_string());
+    let (counts, reduced) = explore_packages(
+        Search {
+            seed,
+            cases,
+            shrinking_steps: SHRINKING_STEPS,
+        },
+        &directory,
+        NO_DEFECT,
+    );
     if let Some(reduced) = reduced {
-        reduced.smallest.save(&directory.join("smallest"));
-        let rendered = reduced.smallest.render();
         panic!(
-            "{:?} after {counts:?}\nlinkdep:\n{}\nlinkroot:\n{}\ncalls:\n{}\nsaved in {}\nreplay with SLINKER_GENERATED_SEED={seed} SLINKER_GENERATED_CASES={cases} cargo test -p slinker-cli --test suite generated_programs_from_a_chosen_seed -- --ignored",
+            "{:?} after {counts:?}\n{}\nsaved in {}\nreplay with SLINKER_GENERATED_SEED={seed} SLINKER_GENERATED_CASES={cases} cargo test -p slinker-cli --test suite generated_programs_from_a_chosen_seed -- --ignored",
             reduced.outcome,
-            rendered.linked.1,
-            rendered.root.1,
-            rendered.calls,
+            reduced.smallest.describe(),
             directory.display()
         );
     }
@@ -502,6 +541,29 @@ fn assert_programs_behave_the_same(seed: u64, cases: u32) {
         counts.same.get() * 2 >= counts.generated.get(),
         "too few programs were compared: {counts:?}"
     );
+}
+
+#[test]
+fn a_planted_defect_is_caught_and_shrunk_to_a_case_that_replays() {
+    let directory = failures().join("planted");
+    let (_, reduced) = explore_packages(
+        Search {
+            seed: 1,
+            cases: 12,
+            shrinking_steps: PLANTED_SHRINKING_STEPS,
+        },
+        &directory,
+        LOSE_LINKED_STATE,
+    );
+    let reduced = reduced.expect("the planted defect was not caught");
+    assert_eq!(reduced.outcome, Outcome::Different("absent".into()));
+    assert!(reduced.smallest.size() < reduced.first.size());
+    assert_eq!(reduced.smallest.invocations.len(), 1);
+    for saved in ["first", "smallest"].map(|name| directory.join(name)) {
+        let replayed = compare_packages(&saved.join("linkdep"), &saved.join("linkroot"));
+        assert_eq!(replayed, reduced.outcome);
+    }
+    assert_eq!(compare(&reduced.smallest, NO_DEFECT), Outcome::Same);
 }
 
 #[test]
@@ -544,14 +606,21 @@ fn a_seed_replays_and_a_failure_shrinks_to_the_same_failure() {
             Outcome::Same
         }
     };
-    let run = || explore(1, 200, warns).1.expect("a failing program");
+    let run = || {
+        explore(
+            Search {
+                seed: 1,
+                cases: 200,
+                shrinking_steps: SHRINKING_STEPS,
+            },
+            warns,
+        )
+        .1
+        .expect("a failing program")
+    };
     let (one, two) = (run(), run());
     assert_eq!(format!("{:?}", one.smallest), format!("{:?}", two.smallest));
     assert_eq!(warns(&one.first), one.outcome);
     assert_eq!(warns(&one.smallest), one.outcome);
-    let size = |program: &Program| {
-        let rendered = program.render();
-        rendered.linked.1.len() + rendered.root.1.len() + rendered.calls.len()
-    };
-    assert!(size(&one.smallest) < size(&one.first));
+    assert!(one.smallest.size() < one.first.size());
 }
