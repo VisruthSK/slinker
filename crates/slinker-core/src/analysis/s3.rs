@@ -1,5 +1,5 @@
 use super::arguments::{declared_strings, matched_arg_index, matched_static_arg};
-use super::invocation::{ClassDomain, Invocation, InvocationModel};
+use super::invocation::{ClassDomain, Invocation, InvocationModel, OwnFormal, PassedValue};
 use super::resolution::{BindingTarget, Resolution};
 use super::state::{AnalyzerState, ParsedSite};
 use crate::analysis::{EdgeKind, Need, NodeId, RejectCode};
@@ -76,10 +76,15 @@ impl DispatchUniverse {
     }
 }
 
-struct LexicalDispatchUse {
+#[derive(Clone)]
+struct CalleeSite {
     node: NodeId,
     owner: PackageId,
     environment: EnvironmentLabel,
+}
+
+struct LexicalDispatchUse {
+    site: CalleeSite,
     first: GenericName,
     rest: Vec<GenericName>,
 }
@@ -93,6 +98,7 @@ pub(super) struct S3Model {
     next_method_calls: Vec<(NodeId, PackageId, String, Span)>,
     universe: DispatchUniverse,
     lexical_uses: Vec<LexicalDispatchUse>,
+    parameter_calls: Vec<(CalleeSite, OwnFormal)>,
 }
 
 impl S3Model {
@@ -751,16 +757,80 @@ impl<P: PackageProvider> AnalyzerState<P> {
     pub(super) fn retain_lexical_s3_methods(
         &self,
         site: ParsedSite<'_>,
+        expression: &ParsedExpression,
         call: &CallSite,
     ) -> Result<()> {
-        let Some(owner) = self.dispatching_callee(site, call)? else {
-            return Ok(());
+        let fact = self.resolved_call(
+            site.source,
+            site.package,
+            site.image,
+            site.lexical_environment,
+            call,
+        )?;
+        let callee_site = CalleeSite {
+            node: site.node,
+            owner: site.package,
+            environment: site.lexical_environment.clone(),
         };
-        // These operations are handled by s3_dispatch, including declared names.
-        if matches!(&owner, DispatchOwner::Base(name) if matches!(name.as_str(), "UseMethod" | "NextMethod"))
-        {
-            return Ok(());
+        if let super::call::ResolvedCallee::Established { target, name } = fact.callee() {
+            return match self.dispatch_owner(target, name)? {
+                CalleeDispatch::Unknown => {
+                    self.s3.lock().universe.open();
+                    Ok(())
+                }
+                CalleeDispatch::None => Ok(()),
+                // These operations are handled by s3_dispatch, including declared names.
+                CalleeDispatch::Owner(owner) if owner.dispatches_its_caller() => Ok(()),
+                CalleeDispatch::Owner(owner) => self.retain_callee_methods(&callee_site, &owner),
+            };
         }
+        match self.called_value(site, expression, call)? {
+            PassedValue::Functions(functions) => {
+                self.retain_called_functions(&callee_site, &functions)
+            }
+            PassedValue::Forwarded(formal) => {
+                self.s3.lock().parameter_calls.push((callee_site, formal));
+                Ok(())
+            }
+            PassedValue::Text(_) | PassedValue::Unknown => {
+                self.s3.lock().universe.open();
+                Ok(())
+            }
+        }
+    }
+
+    fn retain_called_functions(
+        &self,
+        site: &CalleeSite,
+        functions: &[(Resolution, BindingName)],
+    ) -> Result<()> {
+        for (target, name) in functions {
+            match self.dispatch_owner(target, name)? {
+                CalleeDispatch::None => {}
+                CalleeDispatch::Owner(owner) if !owner.dispatches_its_caller() => {
+                    self.retain_callee_methods(site, &owner)?;
+                }
+                CalleeDispatch::Owner(_) | CalleeDispatch::Unknown => {
+                    self.s3.lock().universe.open();
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn retain_parameter_calls(&self) -> Result<()> {
+        let calls = self.s3.lock().parameter_calls.clone();
+        for (site, formal) in calls {
+            let functions = self.invocations.lock().functions_passed(&formal);
+            match functions {
+                Some(functions) => self.retain_called_functions(&site, &functions)?,
+                None => self.s3.lock().universe.open(),
+            }
+        }
+        Ok(())
+    }
+
+    fn retain_callee_methods(&self, site: &CalleeSite, owner: &DispatchOwner) -> Result<()> {
         if matches!(self.s3.lock().universe, DispatchUniverse::Unbounded { .. }) {
             return Ok(());
         }
@@ -770,9 +840,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
             DispatchObservation::UnknownDispatch => self.s3.lock().universe.open(),
             DispatchObservation::Generics { first, rest } => {
                 self.s3.lock().lexical_uses.push(LexicalDispatchUse {
-                    node: site.node,
-                    owner: site.package,
-                    environment: site.lexical_environment.clone(),
+                    site: site.clone(),
                     first,
                     rest,
                 });
@@ -782,6 +850,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
     }
 
     fn settle_lexical_dispatch(&self) -> Result<()> {
+        self.retain_parameter_calls()?;
         let uses = {
             let mut model = self.s3.lock();
             let uses = std::mem::take(&mut model.lexical_uses);
@@ -792,7 +861,8 @@ impl<P: PackageProvider> AnalyzerState<P> {
         };
         let mut candidates = HashMap::new();
         for usage in uses {
-            let Some(package) = self.lexical_method_namespace(usage.owner, &usage.environment)?
+            let Some(package) =
+                self.lexical_method_namespace(usage.site.owner, &usage.site.environment)?
             else {
                 continue;
             };
@@ -811,7 +881,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                             .closed_methods
                             .insert((owner, method.clone()));
                     } else {
-                        self.demand_s3_method(usage.node, owner, &generic, method, kind);
+                        self.demand_s3_method(usage.site.node, owner, &generic, method, kind);
                     }
                 }
             }
@@ -894,39 +964,22 @@ impl<P: PackageProvider> AnalyzerState<P> {
         Ok(())
     }
 
-    fn dispatching_callee(
-        &self,
-        site: ParsedSite<'_>,
-        call: &CallSite,
-    ) -> Result<Option<DispatchOwner>> {
-        let fact = self.resolved_call(
-            site.source,
-            site.package,
-            site.image,
-            site.lexical_environment,
-            call,
-        )?;
-        let super::call::ResolvedCallee::Established { target, name } = fact.callee() else {
-            self.s3.lock().universe.open();
-            return Ok(None);
-        };
-        match target {
-            Resolution::OpenDynamic(_) => {
-                self.s3.lock().universe.open();
-                Ok(None)
-            }
+    fn dispatch_owner(&self, target: &Resolution, name: &BindingName) -> Result<CalleeDispatch> {
+        let owner = match target {
+            Resolution::OpenDynamic(_) => return Ok(CalleeDispatch::Unknown),
             // A missing compatibility binding cannot dispatch on this target.
-            Resolution::Static(BindingTarget::Base) => Ok(self
+            Resolution::Static(BindingTarget::Base) => self
                 .packages
                 .is_base_binding(name)
-                .then(|| DispatchOwner::Base(name.clone()))),
+                .then(|| DispatchOwner::Base(name.clone())),
             Resolution::Static(BindingTarget::External { package, binding })
                 if self.packages.is_external(*package) =>
             {
-                self.defining_namespace(*package, binding.clone())
+                self.defining_namespace(*package, binding.clone())?
             }
-            _ => Ok(None),
-        }
+            Resolution::Static(_) => None,
+        };
+        Ok(owner.map_or(CalleeDispatch::None, CalleeDispatch::Owner))
     }
 
     pub(super) fn defining_namespace(
@@ -988,7 +1041,17 @@ pub(super) enum DispatchOwner {
     },
 }
 
+enum CalleeDispatch {
+    None,
+    Owner(DispatchOwner),
+    Unknown,
+}
+
 impl DispatchOwner {
+    fn dispatches_its_caller(&self) -> bool {
+        matches!(self, Self::Base(name) if matches!(name.as_str(), "UseMethod" | "NextMethod"))
+    }
+
     fn as_callee(&self) -> DispatchCallee<'_> {
         match self {
             Self::Base(binding) => DispatchCallee::Base { binding },
