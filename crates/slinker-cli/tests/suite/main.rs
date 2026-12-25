@@ -7,6 +7,7 @@ mod build_materializer;
 mod cli;
 mod compiler_names;
 mod complex_constants;
+mod cran_census;
 mod cran_packages;
 mod declared_classes;
 mod delayed_bindings;
