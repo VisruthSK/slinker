@@ -3,6 +3,7 @@ use super::call::{ResolvedCall, ResolvedCallee};
 use super::parse_cache::ParseState;
 use super::reflection::{NamespaceUseObservation, ProcessObservation};
 use super::resolution::{BindingTarget, ReferenceUse, Resolution};
+use super::s4::ClassUse;
 use super::state::AnalyzerState;
 use crate::Result;
 use crate::analysis::{EdgeKind, Need, RejectCode};
@@ -754,8 +755,25 @@ impl<P: PackageProvider> AnalyzerState<P> {
                         ));
                     }
                 }
-                (NamespaceTarget::Package(package), _)
-                    if self.packages.role(package) == PackageRole::External => {}
+                (NamespaceTarget::Package(package), action)
+                    if self.packages.role(package) == PackageRole::External =>
+                {
+                    let function = match action {
+                        NamespaceAction::Read(name) => Some(name.into()),
+                        NamespaceAction::Escape | NamespaceAction::Enumerate => None,
+                        _ => continue,
+                    };
+                    self.observe_external_class_use(
+                        package,
+                        ClassUse {
+                            node: observation.node,
+                            package: observation.owner,
+                            binding: Some(observation.binding.as_str().into()),
+                            function,
+                            span: Some(usage.span.in_source(observation.source)),
+                        },
+                    );
+                }
                 (_, NamespaceAction::Supported) => {}
                 (NamespaceTarget::Frame(_), NamespaceAction::Read(_))
                     if matches!(&usage.operation, NamespaceUseKind::Read { .. }) => {}

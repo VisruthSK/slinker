@@ -1,4 +1,5 @@
 use super::dynamic_names::UnresolvedName;
+use super::s4::ClassUse;
 use super::state::AnalyzerState;
 use crate::Result;
 use crate::analysis::{EdgeKind, Need, NodeId, NodeKind, RejectCode};
@@ -557,10 +558,23 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     use_kind,
                 );
             }
-            Resolution::Static(BindingTarget::External { package, binding }) => {
+            Resolution::Static(BindingTarget::External {
+                package,
+                binding: provided,
+            }) => {
+                self.observe_external_class_use(
+                    package,
+                    ClassUse {
+                        node: from,
+                        package: requester,
+                        binding: binding.map(BindingName::from),
+                        function: Some(provided.clone()),
+                        span: Some(span.clone()),
+                    },
+                );
                 let node = self.external_binding(
                     package,
-                    &binding,
+                    &provided,
                     ExternalBindingAccess::Exported,
                     Some(span.clone()),
                 );
@@ -568,7 +582,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     from,
                     node,
                     EdgeKind::Import,
-                    format!("External imported binding `{binding}`"),
+                    format!("External imported binding `{provided}`"),
                     Some(span),
                 );
             }
@@ -619,6 +633,13 @@ impl<P: PackageProvider> AnalyzerState<P> {
             }
             Resolution::Static(BindingTarget::Base) => {}
             Resolution::OpenDynamic(OpenReason::Unresolved(name)) => {
+                self.observe_class_use(ClassUse {
+                    node: from,
+                    package: requester,
+                    binding: binding.map(BindingName::from),
+                    function: Some(BindingName::from(name.as_str())),
+                    span: Some(span.clone()),
+                });
                 self.dynamic_names
                     .lock()
                     .observe_unresolved(UnresolvedName {

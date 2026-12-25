@@ -162,6 +162,7 @@ pub struct ObjectImage {
     #[serde(default)]
     pub classes: Vec<ClassName>,
     pub held_classes: HeldClasses,
+    pub holds_s4: bool,
     pub object_kind: ObjectKind,
     pub closure: Option<ClosureSource>,
     pub environment: Option<EnvironmentLabel>,
@@ -285,6 +286,7 @@ impl ObjectImage {
         self.issues.extend(member.issues);
         self.primitive_dispatch.extend(member.primitive_dispatch);
         self.held_classes.absorb(member.held_classes);
+        self.holds_s4 |= member.holds_s4;
     }
 
     pub fn environment_labels(&self) -> impl Iterator<Item = &EnvironmentLabel> {
@@ -317,6 +319,7 @@ impl ObjectImage {
                 | ObjectKind::Unsupported(_) => HeldClasses::Unknown,
                 _ => HeldClasses::none(),
             },
+            holds_s4: false,
             object_kind,
             closure: None,
             environment: None,
