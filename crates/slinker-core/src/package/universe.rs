@@ -52,6 +52,10 @@ impl<P: PackageResolver> TargetUniverse<P> {
         }
     }
 
+    pub(crate) fn into_store(self) -> P {
+        self.store
+    }
+
     pub fn root_name(&self) -> &PackageName {
         &self.root
     }

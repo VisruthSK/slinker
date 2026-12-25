@@ -43,6 +43,7 @@ mod removal;
 #[path = "../../../tests/unit/syntax/oak/parser.rs"]
 mod tests;
 
+pub(crate) use context::FrameAccess;
 pub(crate) use context::Lookups;
 pub use context::OakParseContext;
 pub(crate) use context::SharedNames;
@@ -458,14 +459,17 @@ fn translate_index(
     ));
 
     let used_parameters = used_parameters(index);
-    let fixed_names = fixed_names(
-        index,
-        &expressions,
-        &calls,
-        &references,
-        &package_refs,
-        &effects,
-    );
+    let fixed_names = match context.frame_access() {
+        FrameAccess::UnknownCode => FixedNames::Unknown,
+        FrameAccess::OwnCode => fixed_names(
+            index,
+            &expressions,
+            &calls,
+            &references,
+            &package_refs,
+            &effects,
+        ),
+    };
     resolve_functions_passed_to_parameters(index, root.syntax(), &fixed_names, &mut calls);
     let pinned_defaults = pinned_defaults(root, &fixed_names);
     Ok(ParsedRFile {
@@ -577,7 +581,9 @@ fn collect_live_uses<'a>(
                 phase,
             };
             if live_use.callee_kind == CalleeKind::DefinitelyLexical
-                && removals.may_unbind(index, &live_use)
+                && (context.frame_access() == FrameAccess::UnknownCode
+                    && is_function_local(index, name, scope)
+                    || removals.may_unbind(index, &live_use))
             {
                 live_use.callee_kind = CalleeKind::ConditionalFallthrough;
             }
@@ -585,6 +591,12 @@ fn collect_live_uses<'a>(
         }
     }
     live_uses
+}
+
+fn is_function_local(index: &SemanticIndex, name: &str, scope: ScopeId) -> bool {
+    index
+        .resolve(name, scope)
+        .is_some_and(|(owner, ..)| index.scope(owner).parent().is_some())
 }
 
 fn callee_kind(index: &SemanticIndex, scope: ScopeId, use_id: UseId) -> CalleeKind {
@@ -735,7 +747,15 @@ fn syntax_call_facts(
             continue;
         }
         let (callee, callee_range) = syntax_callee(index, call.scope, use_id);
-        let callee_kind = callee_kind(index, call.scope, use_id);
+        let callee_kind = match callee_kind(index, call.scope, use_id) {
+            CalleeKind::DefinitelyLexical
+                if context.frame_access() == FrameAccess::UnknownCode
+                    && is_function_local(index, callee, call.scope) =>
+            {
+                CalleeKind::ConditionalFallthrough
+            }
+            kind => kind,
+        };
         let phase = phase_for_scope(index, call.scope);
         let reference = match callee_kind {
             CalleeKind::DefinitelyLexical => None,

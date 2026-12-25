@@ -1,10 +1,10 @@
-use super::callee_kind;
 use super::census::{FunctionCall, argument_name, node_name, static_arg_of};
-use super::context::OakParseContext;
+use super::context::{FrameAccess, OakParseContext};
 use super::declarations::Declarations;
 use super::enclosures::{replaced_object, replacement_target};
 use super::environments::names_with_values;
 use super::removal::{callee_name, is_current_environment, scopes_naming_a_function};
+use super::{callee_kind, is_function_local};
 use crate::syntax::facts::{CalleeKind, StaticArg};
 use air_r_syntax::{AnyRExpression, RCall, RExtractExpression, RIdentifier, RSubset2};
 use biome_rowan::{AstNode, AstSeparatedList};
@@ -17,6 +17,7 @@ pub(super) struct LocalValues<'a> {
     index: &'a SemanticIndex,
     origins: ValueOrigins<'a>,
     overwrites: Vec<Overwrite>,
+    frame: FrameAccess,
 }
 
 struct Overwrite {
@@ -74,12 +75,13 @@ impl<'a> LocalValues<'a> {
             index,
             origins,
             overwrites,
+            frame: context.frame_access(),
         }
     }
 
     pub(super) fn of(&self, expression: &AnyRExpression) -> Origins {
         let mut origins = self.origins.of(expression);
-        let is_overwritten = !self.overwrites.is_empty()
+        let is_overwritten = self.has_overwrites()
             && expression
                 .syntax()
                 .descendants()
@@ -103,8 +105,12 @@ impl<'a> LocalValues<'a> {
         origins
     }
 
+    fn has_overwrites(&self) -> bool {
+        self.frame == FrameAccess::UnknownCode || !self.overwrites.is_empty()
+    }
+
     fn may_be_overwritten(&self, scope: ScopeId, use_id: UseId) -> bool {
-        if self.overwrites.is_empty() {
+        if !self.has_overwrites() {
             return false;
         }
         let symbol = self.index.uses(scope)[use_id].symbol();
@@ -112,6 +118,9 @@ impl<'a> LocalValues<'a> {
         let Some((owner, ..)) = self.index.resolve(name, scope) else {
             return false;
         };
+        if self.frame == FrameAccess::UnknownCode && is_function_local(self.index, name, scope) {
+            return true;
+        }
         self.overwrites.iter().any(|overwrite| {
             overwrite
                 .name

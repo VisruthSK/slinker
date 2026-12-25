@@ -1516,7 +1516,11 @@ impl<P: PackageProvider> AnalyzerState<P> {
         Ok(())
     }
 
-    fn external_may_observe_caller(&self, external: PackageId, binding: &str) -> Result<bool> {
+    pub(super) fn external_may_observe_caller(
+        &self,
+        external: PackageId,
+        binding: &str,
+    ) -> Result<bool> {
         let callable = CallableId {
             package: external,
             binding: binding.into(),

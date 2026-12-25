@@ -33,3 +33,9 @@ http_error_page <- function(
     )
   )
 }
+
+http_status_line <- function(response) {
+  status <- fetch_status(response)
+  reason <- status_reason(status)
+  whisker.render("{{status}} {{reason}}")
+}

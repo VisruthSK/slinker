@@ -1036,7 +1036,7 @@ fn cached_parse(
     let key = ArtifactKey {
         kind: ArtifactKind::Parsed,
         package: None,
-        digest: fingerprint_strings([fingerprint, text]),
+        digest: fingerprint_strings([fingerprint, context.frame_access().label(), text]),
     };
     if let Some(saved) = cache.read::<SavedParse>(&key)
         && saved.lookups.matches(&context)

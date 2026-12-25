@@ -1365,7 +1365,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
         let Some(source) = self.admit_source(id, source_key, source_text)? else {
             return Ok(None);
         };
-        let context = self.oak_parse_context(id, image, lexical_environment)?;
+        let context = self.oak_parse_context(id, image, lexical_environment, source_key)?;
         match self.packages.parse_binding(source, source_text, context) {
             Ok(parsed) => {
                 let parsed = Arc::new(parsed);

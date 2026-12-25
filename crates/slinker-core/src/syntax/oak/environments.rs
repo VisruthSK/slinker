@@ -6,9 +6,9 @@ use super::enclosures::{modified_name, replaced_object, replacement_target, repl
 use super::{OakParseContext, ast_span, is_base_call, outer_function};
 use crate::package::Atom;
 use crate::syntax::facts::{
-    CallArgument, CallSite, CalleeKind, Calls, DefaultEnvironment, EnvironmentFlows,
-    EnvironmentOrigins, HandedEnvironment, PassedEnvironment, SemanticIssue, SemanticIssueKind,
-    StaticArg, ValuePart, WrittenEnvironment,
+    CallArgument, CallSite, CalleeKind, CallerFrames, Calls, DefaultEnvironment, EnvironmentFlows,
+    EnvironmentOrigins, PassedEnvironment, SemanticIssue, SemanticIssueKind, StaticArg, ValuePart,
+    WrittenEnvironment,
 };
 use crate::syntax::source::TextRange;
 use air_r_syntax::{AnyRExpression, RArgument, RCall, RFunctionDefinition};
@@ -113,7 +113,7 @@ impl<'a> Environments<'a> {
         let mut flows = EnvironmentFlows::default();
         for expression in expressions {
             for written in environments.written_by(expression) {
-                if written.origins.is_caller {
+                if written.origins.is_caller() {
                     issues.push(SemanticIssue {
                         kind: SemanticIssueKind::UnsupportedControl,
                         message: format!("`{}` changes its caller's variables", written.operation),
@@ -175,7 +175,7 @@ impl<'a> Environments<'a> {
             }
         }
         if passed.is_own {
-            passed.is_caller = true;
+            passed.caller = passed.caller.max(CallerFrames::Direct);
             passed.is_own = false;
         }
         passed
@@ -414,7 +414,7 @@ impl<'a> Environments<'a> {
                 .applied_base_function(call, &site.callee)
                 .is_some_and(|name| returns_a_frame(&name))
         {
-            traced.origins.is_caller = true;
+            traced.origins.caller = CallerFrames::Any;
             return;
         }
         match (site.callee.as_str(), part) {
@@ -424,9 +424,15 @@ impl<'a> Environments<'a> {
                     self.trace(value, ValuePart::Member, traced);
                 }
             }
-            ("parent.frame", ValuePart::Whole) | ("sys.frames", _) => {
-                traced.origins.is_caller = true;
+            ("parent.frame", ValuePart::Whole) => {
+                let caller = if is_nested(call) || !values.iter().all(is_one) {
+                    CallerFrames::Any
+                } else {
+                    CallerFrames::Direct
+                };
+                traced.origins.caller = traced.origins.caller.max(caller);
             }
+            ("sys.frames", _) => traced.origins.caller = CallerFrames::Any,
             ("environment", ValuePart::Whole) if values.is_empty() => traced.origins.is_own = true,
             ("globalenv", ValuePart::Whole) => traced.origins.is_global = true,
             ("sys.frame", ValuePart::Whole) => match values.first() {
@@ -434,7 +440,7 @@ impl<'a> Environments<'a> {
                     traced.origins.is_own = true;
                 }
                 Some(value) if value.syntax().text_trimmed() != "0" => {
-                    traced.origins.is_caller = true;
+                    traced.origins.caller = CallerFrames::Any;
                 }
                 _ => traced.origins.is_global = true,
             },
@@ -448,13 +454,17 @@ impl<'a> Environments<'a> {
                 }
             }
             ("parent.env", ValuePart::Whole) => {
-                traced.origins.is_caller |=
-                    is_nested(call) || !values.first().is_some_and(encloses_in_the_namespace);
+                if is_nested(call) || !values.first().is_some_and(encloses_in_the_namespace) {
+                    traced.origins.caller = CallerFrames::Any;
+                }
             }
             ("attr", ValuePart::Whole) => {
-                traced.origins.is_caller |= values.iter().skip(1).any(|value| {
+                let reads_a_formula = values.iter().skip(1).any(|value| {
                     static_arg_of(value) == Some(StaticArg::String(".Environment".into()))
                 });
+                if reads_a_formula {
+                    traced.origins.caller = CallerFrames::Any;
+                }
                 if let Some(value) = values.first() {
                     self.trace(value, ValuePart::Member, traced);
                 }
@@ -531,7 +541,7 @@ impl<'a> Environments<'a> {
                 let mut found = self.of(&object);
                 if matches!(target, AnyRExpression::RCall(_)) {
                     found = EnvironmentOrigins {
-                        is_caller: found.is_caller,
+                        caller: found.caller,
                         ..EnvironmentOrigins::default()
                     };
                 }
@@ -572,7 +582,7 @@ impl<'a> Environments<'a> {
         written
     }
 
-    fn handed_by(&self, expression: &AnyRExpression) -> Option<HandedEnvironment> {
+    fn handed_by(&self, expression: &AnyRExpression) -> Option<EnvironmentOrigins> {
         let AnyRExpression::RCall(call) = expression else {
             return None;
         };
@@ -589,18 +599,7 @@ impl<'a> Environments<'a> {
             origins.extend(self.of_part(&value, ValuePart::Whole));
             origins.extend(self.of_part(&value, ValuePart::Member));
         }
-        (!origins.is_empty()).then(|| HandedEnvironment {
-            function: function
-                .syntax()
-                .text_trimmed()
-                .to_string()
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ")
-                .into(),
-            span: ast_span(expression),
-            origins,
-        })
+        (!origins.is_empty()).then_some(origins)
     }
 
     fn applied_base_function(&self, call: &RCall, applier: &str) -> Option<String> {
@@ -728,6 +727,13 @@ fn is_nested(call: &RCall) -> bool {
         .filter_map(RFunctionDefinition::cast)
         .nth(1)
         .is_some()
+}
+
+fn is_one(value: &AnyRExpression) -> bool {
+    matches!(
+        value.syntax().text_trimmed().to_string().as_str(),
+        "1" | "1L"
+    )
 }
 
 fn encloses_in_the_namespace(environment: &AnyRExpression) -> bool {

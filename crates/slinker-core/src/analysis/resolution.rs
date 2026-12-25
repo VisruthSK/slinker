@@ -9,7 +9,7 @@ use crate::package::{
 };
 use crate::profile::{self, Probe};
 use crate::syntax::{
-    NamespaceImportResolution, NamespaceImports, OakParseContext, SharedNames, Span,
+    NamespaceImportResolution, NamespaceImports, OakParseContext, SharedNames, SourceKey, Span,
 };
 use std::collections::{BTreeSet, HashSet};
 use std::sync::Arc;
@@ -197,8 +197,12 @@ impl<P: PackageProvider> AnalyzerState<P> {
         package: PackageId,
         image: &PackageImage,
         lexical_environment: &EnvironmentLabel,
+        source_key: &SourceKey,
     ) -> Result<OakParseContext> {
         let _span = profile::span(Probe::OakParseContext);
+        let frame = self
+            .reachable_frames
+            .access(&self.packages.name(package), source_key);
         let base = self.namespace_shadow_base(package, image)?;
         let mut extra_shadowed = BTreeSet::new();
         let mut current = Some(lexical_environment.clone());
@@ -224,17 +228,17 @@ impl<P: PackageProvider> AnalyzerState<P> {
 
         let imports = self.namespace_imports(package, image)?;
         if extra_shadowed.is_empty() {
-            return Ok(OakParseContext::with_imports(
-                SharedNames::from(base),
-                imports,
-            ));
+            return Ok(
+                OakParseContext::with_imports(SharedNames::from(base), imports)
+                    .with_frame_access(frame),
+            );
         }
         let mut shadowed = (*base).clone();
         shadowed.extend(extra_shadowed);
-        Ok(OakParseContext::with_imports(
-            SharedNames::from(shadowed),
-            imports,
-        ))
+        Ok(
+            OakParseContext::with_imports(SharedNames::from(shadowed), imports)
+                .with_frame_access(frame),
+        )
     }
 
     pub(super) fn resolve_lexical_name(

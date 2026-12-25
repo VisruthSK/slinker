@@ -184,53 +184,34 @@ fn changing_a_callers_variables_blocks() {
 }
 
 #[test]
-fn handing_a_callers_frame_to_an_unidentified_function_blocks() {
-    for change in [
-        "drop <- function(change = put) change(parent.frame())",
-        "drop <- function() do.call(put, list(parent.frame()))",
-        "drop <- function(change = put) change(list(e = parent.frame()))",
-        "drop <- function() do.call(rm, list('fn', envir = parent.frame()))",
-        "drop <- function() lapply('fn', put, frame = parent.frame())",
-    ] {
-        let fixture = fixture(&format!(
-            "fn <- function(x) 'namespace'\nput <- function(frame, name) frame$fn <- 'hidden'\n{change}\nrun <- function() {{ fn <- function(x) 'local'; drop(); fn(1) }}\n"
-        ));
-        let result = fixture.build();
-        assert!(!result.status.success(), "{change} was accepted");
-        let stderr = String::from_utf8_lossy(&result.stderr);
-        assert!(
-            stderr.contains("to a function slinker cannot identify"),
-            "{stderr}"
-        );
-    }
-}
-
-#[test]
-fn handing_its_own_frame_to_an_unidentified_function_blocks() {
-    for run in [
-        "function(change = put) { fn <- function(x) 'local'; change(environment()); fn(1) }",
-        "function(change = put_held) { fn <- function(x) 'local'; change(list(e = environment())); fn(1) }",
-        "function(change = put) { fn <- function(x) 'local'; change(structure(environment(), note = 1)); fn(1) }",
-        "function(change = put_held) { fn <- function(x) 'local'; held <- list(); held$e <- environment(); change(held); fn(1) }",
-        "function(change = put) { fn <- function(x) 'local'; for (frame in list(environment())) change(frame); fn(1) }",
-        "function() { fn <- function(x) 'local'; changes$put(environment()); fn(1) }",
-        "function() { fn <- function(x) 'local'; pick()(environment()); fn(1) }",
-        "function() { fn <- function(x) 'local'; lapply(list(environment()), put); fn(1) }",
-        "function() { fn <- function(x) 'local'; apply(matrix(1), 1, function(value, frame) frame$fn <- 'hidden', frame = environment()); fn(1) }",
-    ] {
-        let fixture = fixture(&format!(
-            "fn <- function(x) 'namespace'\nput <- function(frame) frame$fn <- 'hidden'\nput_held <- function(held) held$e$fn <- 'hidden'\nchanges <- list(put = put)\npick <- function() put\nrun <- {run}\n"
-        ));
-        let result = fixture.build();
-        assert!(!result.status.success(), "{run} was accepted");
-        assert!(!fixture.output().exists());
-        let stderr = String::from_utf8_lossy(&result.stderr);
-        assert!(
-            stderr.contains("to a function slinker cannot identify"),
-            "{stderr}"
-        );
-        fixture.assert_original_behavior("stopifnot(identical(linkroot::use(), 'namespace'))");
-    }
+fn a_frame_handed_to_unknown_code_keeps_the_namespace_bindings_it_can_uncover() {
+    let programs = [
+        "drop0 <- function(change = put) change(parent.frame())\nrun0 <- function() { fn <- function(x) 'local'; drop0(); fn(1) }",
+        "drop1 <- function() do.call(put, list(parent.frame()))\nrun1 <- function() { fn <- function(x) 'local'; drop1(); fn(1) }",
+        "drop2 <- function(change = put_held) change(list(e = parent.frame()))\nrun2 <- function() { fn <- function(x) 'local'; drop2(); fn(1) }",
+        "drop3 <- function() do.call(rm, list('fn', envir = parent.frame()))\nrun3 <- function() { fn <- function(x) 'local'; drop3(); fn(1) }",
+        "drop4 <- function(change = put) change(parent.frame(2))\npass4 <- function() drop4()\nrun4 <- function() { fn <- function(x) 'local'; pass4(); fn(1) }",
+        "drop5 <- function(change = put) change(parent.frame())\ncall5 <- function(f) { fn <- function(x) 'local'; f(); fn(1) }\nrun5 <- function() call5(drop5)",
+        "drop6 <- function(x) UseMethod('drop6')\ndrop6.default <- function(x, change = put) change(parent.frame())\nrun6 <- function() { fn <- function(x) 'local'; drop6(1); fn(1) }",
+        "run7 <- function(change = put) { fn <- function(x) 'local'; change(environment()); fn(1) }",
+        "run8 <- function(change = put_held) { fn <- function(x) 'local'; held <- list(); held$e <- environment(); change(held); fn(1) }",
+        "run9 <- function() { fn <- function(x) 'local'; nested <- function() fn(1); changes$put(environment()); nested() }",
+        "run10 <- function() { fn <- function(x) 'local'; pick()(environment()); fn(1) }",
+        "run11 <- function() { fn <- function(x) 'local'; lapply(list(environment()), put); fn(1) }",
+    ];
+    let calls = (0..programs.len())
+        .map(|index| format!("run{index}()"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let fixture = fixture(&format!(
+        "fn <- function(x) 'namespace'\nput <- function(frame, name) assign('fn', 'hidden', envir = frame)\nput_held <- function(held) assign('fn', 'hidden', envir = held$e)\nchanges <- list(put = put)\npick <- function() put\n{}\nrun <- function() c({calls})\n",
+        programs.join("\n")
+    ));
+    assert_success(&fixture.build(), "build frames handed to unknown code");
+    fixture.assert_behavior(&format!(
+        "stopifnot(identical(linkroot::use(), rep('namespace', {})))",
+        programs.len()
+    ));
 }
 
 #[test]
@@ -306,7 +287,7 @@ run <- function() c(named(), framed(), applied(), held(), nested(), other())
 }
 
 #[test]
-fn a_frame_default_that_no_caller_uses_builds() {
+fn a_frame_default_builds_whether_or_not_a_caller_uses_it() {
     let linked = |call: &str| {
         fixture(&format!(
             "render <- function(change, data = parent.frame()) change(data)\nset <- function(..., .in = parent.frame()) {{ parts <- list(...); parts$where <- class(.in); parts }}\nkeep <- function(...) set(..., .in = parent.frame())\nrun <- function() {{ value <- 2; list(keep(a = 1), {call}) }}\n"
@@ -317,14 +298,9 @@ fn a_frame_default_that_no_caller_uses_builds() {
     given.assert_behavior(
         "stopifnot(identical(linkroot::use(), list(list(a = 1, where = 'environment'), 1)))",
     );
-    let result = linked("render(function(data) data$value)").build();
-    assert!(
-        !result.status.success(),
-        "a used frame default was accepted"
-    );
-    let stderr = String::from_utf8_lossy(&result.stderr);
-    assert!(
-        stderr.contains("to a function slinker cannot identify"),
-        "{stderr}"
+    let used = linked("render(function(data) data$value)");
+    assert_success(&used.build(), "build a default that a caller uses");
+    used.assert_behavior(
+        "stopifnot(identical(linkroot::use(), list(list(a = 1, where = 'environment'), 2)))",
     );
 }
