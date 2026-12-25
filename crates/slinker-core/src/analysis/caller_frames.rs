@@ -15,6 +15,15 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 const FARTHEST_COUNTED_FRAME: i64 = 32;
+const FRAME_READERS: &[&str] = &[
+    "parent.frame",
+    "eval.parent",
+    "match.fun",
+    "sys.frame",
+    "sys.frames",
+    "sys.function",
+    "dynGet",
+];
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) struct Function {
@@ -121,6 +130,13 @@ pub(super) struct FrameReach {
 }
 
 impl FrameReach {
+    fn unknown() -> Self {
+        Self {
+            distance: Distance::Anywhere,
+            ..Self::default()
+        }
+    }
+
     fn add(&mut self, count: FrameCount, function: &FunctionFacts) {
         match count {
             FrameCount::Exactly(frames) => self.extend(Distance::of(frames)),
@@ -281,7 +297,26 @@ impl<P: PackageProvider> AnalyzerState<P> {
     }
 
     fn frame_reach(&self, external: PackageId, binding: &str) -> Result<FrameReach> {
-        let entry = Function::installed(external, binding);
+        let index = self.packages.index(external)?;
+        let provided = index
+            .exports
+            .get(binding)
+            .map_or(binding, |name| name.as_str());
+        let entry = match self.namespace_function(external, provided)? {
+            Some(Found::Function(function)) => function,
+            Some(Found::Base) if !FRAME_READERS.contains(&provided) => {
+                return Ok(FrameReach::default());
+            }
+            None if self
+                .loaded(external)?
+                .native_bindings
+                .sole_component(provided)
+                .is_some() =>
+            {
+                return Ok(FrameReach::default());
+            }
+            Some(Found::Base) | None => return Ok(FrameReach::unknown()),
+        };
         if let Some(reach) = self.external_frame_reach.lock().get(&entry) {
             return Ok(reach.clone());
         }
@@ -489,17 +524,9 @@ impl<P: PackageProvider> AnalyzerState<P> {
             uses.extend(found.into_iter().filter_map(|(name, found)| {
                 match found? {
                     Found::Function(function) => Some(FrameUse::Value(function)),
-                    Found::Base => matches!(
-                        name.as_str(),
-                        "parent.frame"
-                            | "eval.parent"
-                            | "match.fun"
-                            | "sys.frame"
-                            | "sys.frames"
-                            | "sys.function"
-                            | "dynGet"
-                    )
-                    .then_some(FrameUse::Anywhere),
+                    Found::Base => FRAME_READERS
+                        .contains(&name.as_str())
+                        .then_some(FrameUse::Anywhere),
                 }
             }));
         }

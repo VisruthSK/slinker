@@ -1,5 +1,6 @@
 use crate::common::{LinkedFixture, assert_success, library_with};
 
+const EXTERNAL: &[&str] = &["--external", "extdep"];
 const LABEL: &str = "label <- function(x) paste0('<', x, '>')\n";
 const FRAMES: &str = r#"
 above <- function(n = 1) parent.frame(n + 1)
@@ -39,7 +40,7 @@ fn an_external_function_that_reaches_its_caller_through_a_helper_blocks() {
         "find <- local({ up <- function() parent.frame(2); function(name) look(name, up()) })",
     ] {
         let fixture = fixture(external, "extdep::find('label')(v)");
-        let result = fixture.build();
+        let result = fixture.build_with(EXTERNAL);
         let stderr = String::from_utf8_lossy(&result.stderr);
         assert!(!result.status.success(), "accepted: {external}");
         assert!(
@@ -55,7 +56,7 @@ fn an_external_function_whose_helpers_see_only_its_own_frame_builds() {
         "own <- function(env = here()) env\nfind <- function(name) { shout <- toupper; list(look('shout', own())(name), look('shout', above(0))(name)) }",
         "label(extdep::find(v)[[1]])",
     );
-    assert_success(&fixture.build(), "build");
+    assert_success(&fixture.build_with(EXTERNAL), "build");
     fixture.assert_behavior("stopifnot(identical(linkroot::use('a'), '<A>'))");
 }
 
@@ -70,7 +71,7 @@ fn an_external_function_that_reaches_its_caller_blocks_when_used_as_a_value() {
         "asNamespace('extdep')$find('label')(v)",
     ] {
         let fixture = fixture("find <- function(name) look(name, above())", linked);
-        let result = fixture.build();
+        let result = fixture.build_with(EXTERNAL);
         let stderr = String::from_utf8_lossy(&result.stderr);
         assert!(!result.status.success(), "accepted: {linked}");
         assert!(
@@ -86,7 +87,7 @@ fn an_external_function_that_never_reaches_its_caller_is_accepted_as_a_value() {
         "find <- function(name) toupper(name)",
         "label(lapply(v, extdep::find)[[1]])",
     );
-    assert_success(&fixture.build(), "build");
+    assert_success(&fixture.build_with(EXTERNAL), "build");
     fixture.assert_behavior("stopifnot(identical(linkroot::use('a'), '<A>'))");
 }
 
@@ -122,4 +123,19 @@ fn rlang_functions_that_reach_their_caller_block() {
             "{function}: {stderr}"
         );
     }
+}
+
+#[test]
+fn an_external_binding_created_when_its_package_loads_blocks() {
+    let fixture = fixture(
+        ".onLoad <- function(libname, pkgname) assign('find', function(name) get(name, envir = parent.frame()), envir = topenv())",
+        "extdep::find('label')(v)",
+    );
+    let result = fixture.build_with(EXTERNAL);
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(!result.status.success(), "accepted");
+    assert!(
+        stderr.contains("External `extdep::find` may observe its caller frame"),
+        "{stderr}"
+    );
 }
