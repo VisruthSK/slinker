@@ -243,7 +243,7 @@ pub fn verify(
         "generated",
         &artifact,
         &generated,
-        &[split.kept.clone()],
+        std::slice::from_ref(&split.kept),
     )?;
 
     let suite = staged.suite();

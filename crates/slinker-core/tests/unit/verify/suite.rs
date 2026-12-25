@@ -9,9 +9,12 @@ fn only_addresses_temporary_paths_and_elapsed_times_are_ignored() {
         "<environment: address>"
     );
     assert_eq!(clean("0x55d1c2a3b4c8"), "0x55d1c2a3b4c8");
-    assert_eq!(
-        clean("/tmp/RtmpAb12Cd/file1a2b3c4d5e6f.txt"),
-        "/tmp/<temporary>/file<random>.txt"
+    let temporary = clean("/tmp/RtmpAb12Cd/file1a2b3c4d5e6f.txt");
+    assert_eq!(temporary, clean("/tmp/RtmpZz98Yx/file99887766aabb.txt"));
+    assert_ne!(temporary, clean("/tmp/RtmpAb12Cd/file1a2b3c4d5e6f.csv"));
+    assert_ne!(
+        temporary,
+        clean("/tmp/RtmpAb12Cd/data/file1a2b3c4d5e6f.txt")
     );
     assert_eq!(clean("/work/original/pkg/R"), "<library>/pkg/R");
     assert_eq!(

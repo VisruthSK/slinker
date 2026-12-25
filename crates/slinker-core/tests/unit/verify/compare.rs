@@ -51,9 +51,9 @@ fn a_missing_new_or_changed_result_is_a_difference() {
         vec![one.clone()],
         vec![one.clone(), one.clone()],
         vec![two.clone(), one.clone()],
-        vec![one.clone(), two.clone(), two.clone()],
+        vec![one.clone(), two.clone(), two],
         vec![one.clone(), expectation("two", "skip", "fine")],
-        vec![one.clone(), expectation("two", "success", "other")],
+        vec![one, expectation("two", "success", "other")],
     ] {
         assert!(first_difference(&original, &testthat(changed), &[]).is_some());
     }
