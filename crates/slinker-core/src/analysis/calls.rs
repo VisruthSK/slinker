@@ -6,6 +6,7 @@ use super::arguments::{
     reflective_name_formals, returns_a_namespace, static_package_arg, static_string_arg,
     takes_a_function, takes_a_package_name,
 };
+use super::caller_frames::CallTarget;
 use super::discovery::Discovered;
 use super::dynamic_names::{CreatedName, CreatorOperation, NameCreator};
 use super::invocation::FunctionObligation;
@@ -14,7 +15,7 @@ use super::relocation::{NamespaceCall, PendingRelocation, SyntaxObservation};
 use super::resolution::{BindingTarget, OpenReason, ReferenceUse, Resolution};
 use super::s3::CallableId;
 use super::s3::DispatchOwner;
-use super::s4::ClassUse;
+use super::s4::FunctionUse;
 use super::state::{AnalyzerState, Caller, NativeCallbackContext, ParsedSite, SettledProgram};
 use crate::Result;
 use crate::analysis::{EdgeKind, Need, NodeId, RejectCode};
@@ -26,12 +27,6 @@ use crate::package::{NativeSafety, PackageId, PackageImage, PackageProvider};
 use crate::syntax::{
     CallSite, CalledFunction, FunctionOrigin, ParsedExpression, ParsedRFile, Span, StaticArg,
 };
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum CallTarget {
-    Kept,
-    Replaced,
-}
 
 impl<P: PackageProvider> AnalyzerState<P> {
     fn namespace_info_query(
@@ -869,9 +864,9 @@ impl<P: PackageProvider> AnalyzerState<P> {
             return Ok(());
         };
         if let BindingTarget::External { package, binding } = &target {
-            self.observe_external_class_use(
+            self.observe_external_use(
                 *package,
-                ClassUse {
+                FunctionUse {
                     node: caller.node,
                     package: caller.package,
                     binding: Some(caller.binding.into()),
@@ -1151,9 +1146,11 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 } else {
                     CallTarget::Kept
                 };
-                if target == CallTarget::Kept {
-                    self.reject_external_caller_reflection(site, *package, external_binding, call)?;
-                }
+                self.frame_uses.lock().record_call(
+                    &call.span.in_source(site.source),
+                    (*package, external_binding.clone()),
+                    target,
+                );
                 match provider.as_str() {
                     "utils" => self.utils_call(caller, call)?,
                     "methods"
@@ -1471,23 +1468,6 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 .any(|package| has_call_rules(package, name)),
             _ => false,
         })
-    }
-
-    fn reject_external_caller_reflection(
-        &self,
-        site: ParsedSite<'_>,
-        external: PackageId,
-        binding: &str,
-        call: &CallSite,
-    ) -> Result<()> {
-        if self.is_root(site.package) || self.packages.is_platform(external) {
-            return Ok(());
-        }
-        if self.external_may_observe_caller(external, binding)? {
-            self.diagnostic(site.node, site.package, Some(site.binding), RejectCode::DynamicLookup,
-                format!("External `{}::{binding}` may observe its caller frame, whose Linked bindings are not preserved by this call contract", self.packages.name(external)), Some(call.span.in_source(site.source)));
-        }
-        Ok(())
     }
 
     fn attachment_call(

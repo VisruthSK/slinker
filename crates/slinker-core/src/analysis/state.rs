@@ -1,4 +1,4 @@
-use super::caller_frames::{FrameReach, Function};
+use super::caller_frames::{FrameReach, FrameUses, Function};
 use super::dependencies::Dependencies;
 use super::diagnostic::{Cause, DiagnosticSink, Evidence};
 use super::dynamic_names::DynamicNames;
@@ -13,7 +13,7 @@ use super::parse_cache::ParseCache;
 use super::reflection::ReflectionFacts;
 use super::relocation::RelocationPlan;
 use super::s3::{CallableId, S3Model};
-use super::s4::ClassUse;
+use super::s4::FunctionUse;
 use super::scheduler::{Claim, Machine};
 use crate::analysis::{Diagnostic, EdgeKind, GenericId, Graph, Need, NodeId, NodeKind, RejectCode};
 use crate::ir::ExternalBindingAccess;
@@ -137,8 +137,10 @@ pub(crate) struct AnalyzerState<P: PackageProvider> {
     pub(super) dependencies: Guarded<Dependencies>,
     pub(super) external_bindings:
         Guarded<BTreeMap<(PackageId, BindingName), ExternalBindingAccess>>,
-    pub(super) class_uses: Guarded<Vec<ClassUse>>,
+    pub(super) class_uses: Guarded<Vec<FunctionUse>>,
     pub(super) external_frame_reach: Guarded<HashMap<Function, FrameReach>>,
+    pub(super) frame_uses: Guarded<FrameUses>,
+    pub(super) method_providers: Guarded<BTreeSet<PackageId>>,
     pub(super) provenance: bool,
     pub(super) root: PackageId,
     pub(super) declared_dependencies: Guarded<HashMap<PackageId, Arc<DeclaredDependencies>>>,
@@ -195,6 +197,8 @@ impl<P: PackageProvider> AnalyzerState<P> {
             external_bindings: Guarded::default(),
             class_uses: Guarded::default(),
             external_frame_reach: Guarded::default(),
+            frame_uses: Guarded::default(),
+            method_providers: Guarded::default(),
             provenance: options.provenance,
             root,
             declared_dependencies: Guarded::default(),

@@ -1,4 +1,6 @@
 use super::arguments::matched_arg_index;
+use super::diagnostic::RejectCode;
+use super::s4::FunctionUse;
 use super::state::AnalyzerState;
 use crate::Result;
 use crate::package::{
@@ -6,7 +8,8 @@ use crate::package::{
     PackageProvider,
 };
 use crate::syntax::{
-    CallSite, CalleeKind, OakParser, ParsedRFile, QualifiedCall, SourceKey, Sources, StaticArg,
+    CallSite, CalleeKind, OakParser, ParsedRFile, QualifiedCall, SourceId, SourceKey, Sources,
+    Span, StaticArg,
 };
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -186,20 +189,101 @@ struct FunctionFacts {
     uses: Vec<FrameUse>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum CallTarget {
+    Kept,
+    Replaced,
+}
+
+type Provided = (PackageId, BindingName);
+
+#[derive(Default)]
+pub(super) struct FrameUses {
+    uses: Vec<(PackageId, FunctionUse)>,
+    calls: HashMap<(SourceId, usize, Provided), CallTarget>,
+}
+
+impl FrameUses {
+    pub(super) fn record_call(&mut self, span: &Span, provided: Provided, target: CallTarget) {
+        self.calls
+            .insert((span.source, span.start, provided), target);
+    }
+
+    fn call_of(&self, span: Option<&Span>, provided: Provided) -> Option<CallTarget> {
+        let span = span?;
+        self.calls
+            .get(&(span.source, span.start, provided))
+            .copied()
+    }
+}
+
 enum Found {
     Function(Function),
     Base,
 }
 
 impl<P: PackageProvider> AnalyzerState<P> {
+    pub(super) fn observe_frame_use(&self, provider: PackageId, function_use: FunctionUse) {
+        if !self.is_root(function_use.package) && !self.packages.is_platform(provider) {
+            self.frame_uses.lock().uses.push((provider, function_use));
+        }
+    }
+
+    pub(super) fn finalize_external_callers(&self) -> Result<()> {
+        let external = self.external.lock().clone();
+        let loaded = self.with_imports(external, |package| !self.packages.is_platform(package))?;
+        *self.method_providers.lock() = loaded;
+        self.external_frame_reach.lock().clear();
+        let FrameUses { uses, calls } = std::mem::take(&mut *self.frame_uses.lock());
+        let calls = FrameUses {
+            uses: Vec::new(),
+            calls,
+        };
+        for (provider, used) in uses {
+            let name = self.packages.name(provider);
+            let message = match &used.function {
+                None => format!(
+                    "uses the namespace of External `{name}` in a way that may call a function that observes its caller frame"
+                ),
+                Some(function) => {
+                    let called = calls.call_of(used.span.as_ref(), (provider, function.clone()));
+                    let reach = self.frame_reach(provider, function)?;
+                    match called {
+                        Some(CallTarget::Replaced) => continue,
+                        Some(CallTarget::Kept) if reach.observes_caller() => format!(
+                            "External `{name}::{function}` may observe its caller frame, whose Linked bindings are not preserved by this call contract"
+                        ),
+                        None if reach.passed_around() > Distance::OwnFrame => format!(
+                            "External `{name}::{function}` may observe its caller frame when it is used as a value, and slinker does not know its caller"
+                        ),
+                        _ => continue,
+                    }
+                }
+            };
+            self.diagnostic(
+                used.node,
+                used.package,
+                used.binding.as_deref(),
+                RejectCode::DynamicLookup,
+                message,
+                used.span,
+            );
+        }
+        Ok(())
+    }
+
     pub(super) fn external_may_observe_caller(
         &self,
         external: PackageId,
         binding: &str,
     ) -> Result<bool> {
+        Ok(self.frame_reach(external, binding)?.observes_caller())
+    }
+
+    fn frame_reach(&self, external: PackageId, binding: &str) -> Result<FrameReach> {
         let entry = Function::installed(external, binding);
         if let Some(reach) = self.external_frame_reach.lock().get(&entry) {
-            return Ok(reach.observes_caller());
+            return Ok(reach.clone());
         }
         let mut facts = HashMap::new();
         let mut waiting = vec![entry.clone()];
@@ -240,9 +324,9 @@ impl<P: PackageProvider> AnalyzerState<P> {
         for function in facts.into_keys() {
             reaches.entry(function).or_default();
         }
-        let observes = reaches[&entry].observes_caller();
+        let reach = reaches[&entry].clone();
         self.external_frame_reach.lock().extend(reaches);
-        Ok(observes)
+        Ok(reach)
     }
 
     fn function_facts(&self, function: &Function) -> Result<FunctionFacts> {
@@ -359,7 +443,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                                 Some(StaticArg::String(generic)) => generic.as_str(),
                                 _ => place.function.installed.as_str(),
                             };
-                            uses.extend(self.methods_beside(place, generic)?);
+                            uses.extend(self.methods_of(place, generic)?);
                         }
                         _ => {}
                     }
@@ -422,27 +506,41 @@ impl<P: PackageProvider> AnalyzerState<P> {
         Ok(())
     }
 
-    fn methods_beside(&self, place: &Place<'_>, generic: &str) -> Result<Vec<FrameUse>> {
-        let index = self.packages.index(place.function.package)?;
-        let registered = index
-            .s3
-            .iter()
-            .filter(|registration| registration.generic.name == *generic)
-            .map(|registration| registration.method.clone());
-        let named = index
+    fn methods_of(&self, place: &Place<'_>, generic: &str) -> Result<Vec<FrameUse>> {
+        let own = place.function.package;
+        let owner = self.packages.name(own);
+        let mut methods = self
+            .packages
+            .index(own)?
             .binding_names
             .iter()
             .filter(|name| {
                 name.strip_prefix(generic)
                     .is_some_and(|class| class.starts_with('.'))
             })
-            .cloned();
-        Ok(registered
-            .chain(named)
-            .map(|method| {
-                FrameUse::Dispatch(Function::installed(place.function.package, method.as_str()))
-            })
-            .collect())
+            .map(|name| Function::installed(own, name))
+            .collect::<Vec<_>>();
+        let mut providers = self.method_providers.lock().clone();
+        providers.insert(own);
+        for provider in providers {
+            for registration in &self.packages.index(provider)?.s3 {
+                let answers = registration.generic.name == *generic
+                    && registration
+                        .generic
+                        .package
+                        .as_ref()
+                        .is_none_or(|package| *package == owner);
+                if answers {
+                    methods.extend(
+                        match self.namespace_function(provider, &registration.method)? {
+                            Some(Found::Function(method)) => Some(method),
+                            Some(Found::Base) | None => None,
+                        },
+                    );
+                }
+            }
+        }
+        Ok(methods.into_iter().map(FrameUse::Dispatch).collect())
     }
 
     fn visible_function(&self, place: &Place<'_>, name: &str) -> Result<Option<Found>> {

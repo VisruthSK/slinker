@@ -7,7 +7,7 @@ use super::parse_cache::ParseState;
 use super::reflection::{LinkedRead, ProcessObservation};
 use super::resolution::{BindingTarget, OpenReason, ReferenceUse, Resolution};
 use super::s3::{CallableId, callable_target};
-use super::s4::ClassUse;
+use super::s4::FunctionUse;
 use super::scheduler::Claim;
 use super::state::{AnalyzerState, CodeHolder, ParseRequest, ParsedSite};
 use crate::analysis::{EdgeKind, LifecycleHook, Need, NodeId, RejectCode};
@@ -227,9 +227,9 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 package,
                 binding: foreign_binding,
             }) => {
-                self.observe_external_class_use(
+                self.observe_external_use(
                     package,
-                    ClassUse {
+                    FunctionUse {
                         node,
                         package: self.root,
                         binding: Some(binding.into()),
@@ -626,7 +626,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
             }
             self.process_references(site, parsed, expression)?;
             for write in &expression.slot_writes {
-                self.observe_class_use(ClassUse {
+                self.observe_class_use(FunctionUse {
                     node: site.node,
                     package: site.package,
                     binding: Some(site.binding.into()),
@@ -1062,7 +1062,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     Resolution::OpenDynamic(OpenReason::Unresolved(_))
                 )
             {
-                self.observe_class_use(ClassUse {
+                self.observe_class_use(FunctionUse {
                     node: site.node,
                     package: site.package,
                     binding: Some(site.binding.into()),

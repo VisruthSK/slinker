@@ -1,4 +1,4 @@
-use crate::common::{LinkedFixture, assert_success};
+use crate::common::{LinkedFixture, assert_success, library_with};
 
 const LABEL: &str = "label <- function(x) paste0('<', x, '>')\n";
 const FRAMES: &str = r#"
@@ -57,4 +57,69 @@ fn an_external_function_whose_helpers_see_only_its_own_frame_builds() {
     );
     assert_success(&fixture.build(), "build");
     fixture.assert_behavior("stopifnot(identical(linkroot::use('a'), '<A>'))");
+}
+
+#[test]
+fn an_external_function_that_reaches_its_caller_blocks_when_used_as_a_value() {
+    for linked in [
+        "lapply('label', extdep::find)[[1]](v)",
+        "do.call(extdep::find, list('label'))(v)",
+        "{ found <- extdep::find; found('label')(v) }",
+        "(extdep::find)('label')(v)",
+        "getExportedValue('extdep', 'find')('label')(v)",
+        "asNamespace('extdep')$find('label')(v)",
+    ] {
+        let fixture = fixture("find <- function(name) look(name, above())", linked);
+        let result = fixture.build();
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert!(!result.status.success(), "accepted: {linked}");
+        assert!(
+            stderr.contains("may observe its caller frame"),
+            "{linked}: {stderr}"
+        );
+    }
+}
+
+#[test]
+fn an_external_function_that_never_reaches_its_caller_is_accepted_as_a_value() {
+    let fixture = fixture(
+        "find <- function(name) toupper(name)",
+        "label(lapply(v, extdep::find)[[1]])",
+    );
+    assert_success(&fixture.build(), "build");
+    fixture.assert_behavior("stopifnot(identical(linkroot::use('a'), '<A>'))");
+}
+
+#[test]
+fn rlang_functions_that_reach_their_caller_block() {
+    let library = library_with("rlang");
+    let library = library.to_str().expect("library path");
+    for (linked, function) in [
+        (
+            ".__rlang_use_cli__. <- c(format = TRUE, inline = FALSE)\nrun <- function(v) tryCatch(rlang::warn(c('Note.', i = 'Hint.')), warning = conditionMessage)\n",
+            "warn",
+        ),
+        (
+            "label <- function(x) paste0('<', x, '>')\nrun <- function(v) rlang::env_get(rlang::fn_env(rlang::caller_fn(0)), 'label')(v)\n",
+            "caller_fn",
+        ),
+    ] {
+        let fixture = LinkedFixture::new(
+            ("export(run)\n", linked),
+            (
+                "importFrom(linkdep, run)\nexport(use)\n",
+                "use <- function(v) run(v)\n",
+            ),
+        );
+        fixture.declare_linked_imports("rlang");
+        let result = fixture.build_with(&["--external", "rlang", "--lib", library]);
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert!(!result.status.success(), "accepted: {linked}");
+        assert!(
+            stderr.contains(&format!(
+                "External `rlang::{function}` may observe its caller frame"
+            )),
+            "{function}: {stderr}"
+        );
+    }
 }
