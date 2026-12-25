@@ -1,6 +1,7 @@
 use super::load_classes::ClassSource;
 use super::namespace::OptionalRegistration;
 use super::resolution::{BindingTarget, Resolution};
+use super::s4::ClassUse;
 use super::state::AnalyzerState;
 use crate::Result;
 use crate::analysis::{
@@ -303,6 +304,16 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 return Ok(());
             }
             Resolution::Static(BindingTarget::External { package, binding }) => {
+                self.observe_external_class_use(
+                    package,
+                    ClassUse {
+                        node,
+                        package: id,
+                        binding: None,
+                        function: Some(binding.clone()),
+                        span: None,
+                    },
+                );
                 let external =
                     self.external_binding(package, &binding, ExternalBindingAccess::Exported, None);
                 self.depend(node, external, EdgeKind::Callback, reason, None);

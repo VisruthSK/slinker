@@ -1,4 +1,6 @@
-use crate::common::{assert_success, discover_r_home, install_package, install_packages, run_r};
+use crate::common::{
+    LinkedFixture, assert_success, discover_r_home, install_package, install_packages, run_r,
+};
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
@@ -277,7 +279,7 @@ fn staging_preserves_frozen_source_and_retains_configured_resources() {
         "#!/bin/sh\nprintf 'run <- function() 42L\\n' > R/code.R\nmkdir -p inst/configured\nprintf 'configured\\n' > inst/configured/value\n",
     );
     let r_home = discover_r_home();
-    let snapshot = SourcePackageSnapshot::capture(&source, &r_home).unwrap();
+    let snapshot = SourcePackageSnapshot::capture(&source, &r_home, &[]).unwrap();
     let before = fs::read(snapshot.root().join("R/code.R")).unwrap();
     let staged = stage_root(&snapshot, &r_home, &[]).unwrap();
     assert_eq!(
@@ -443,7 +445,7 @@ fn configured_root_native_audit_is_bound_to_source_and_frozen_once() {
         &library,
         "stopifnot(identical(configurednative::run(), 42L))",
     );
-    let fingerprint = SourcePackageSnapshot::capture(&source, &r_home)
+    let fingerprint = SourcePackageSnapshot::capture(&source, &r_home, &[])
         .unwrap()
         .fingerprint()
         .clone();
@@ -608,4 +610,59 @@ fn default_output_does_not_become_a_source_input() {
             .is_file()
     );
     assert!(!source.join("target").exists());
+}
+
+const HELP_PAGE: &str = "\\name{four}\n\\alias{four}\n\\title{Four}\n\\description{\\Sexpr[stage=build,results=text]{stopifnot(linkdep::twice(2) == 4, linkroot::four() == 4); 'four'}}\n";
+
+#[test]
+fn help_pages_are_built_with_the_selected_libraries_only() {
+    let fixture = LinkedFixture::new(
+        ("export(twice)\n", "twice <- function(x) 2 * x\n"),
+        ("export(four)\n", "four <- function() linkdep::twice(2)\n"),
+    );
+    let decoy = LinkedFixture::new(
+        (
+            "export(twice)\n",
+            "twice <- function(x) stop('user library')\n",
+        ),
+        ("export(four)\n", "four <- function() 4\n"),
+    );
+    let root = fixture.root();
+    fs::create_dir(root.join("man")).expect("man directory");
+    fs::write(root.join("man/four.Rd"), HELP_PAGE).expect("help page");
+    fs::create_dir(root.join("vignettes")).expect("vignettes directory");
+    fs::write(
+        root.join("vignettes/stops.Rnw"),
+        "%\\VignetteIndexEntry{Stops}\n\\documentclass{article}\n\\begin{document}\n<<>>=\nstop('the vignette ran')\n@\n\\end{document}\n",
+    )
+    .expect("vignette");
+    let settings = tempfile::tempdir().expect("user settings");
+    let profile = settings.path().join("Rprofile");
+    fs::write(&profile, "quit(status = 3)\n").expect("user profile");
+    let check = |libraries: &[&Path], user: &Path| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_slinker"));
+        command.arg("check");
+        for library in libraries {
+            command.arg("--lib").arg(library);
+        }
+        command
+            .arg(root)
+            .env("R_PROFILE_USER", &profile)
+            .env("R_LIBS", user)
+            .env("R_LIBS_USER", user)
+            .output()
+            .expect("run slinker")
+    };
+    let selected = fixture.build_library();
+    let other = decoy.build_library();
+    assert_success(
+        &check(&[&selected], &other),
+        "check with a decoy user library",
+    );
+
+    let empty = tempfile::tempdir().expect("empty library");
+    let absent = check(&[empty.path()], &selected);
+    let error = String::from_utf8_lossy(&absent.stderr).into_owned();
+    assert!(!absent.status.success());
+    assert!(error.contains("linkdep"), "{error}");
 }

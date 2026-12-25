@@ -93,6 +93,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     "effectful runtime namespace activation has no established original import load boundary", None);
             }
         }
+        self.finalize_s4()?;
         self.settle_member_calls()?;
         self.settle_environment_writes();
         self.finalize_process_observations()?;

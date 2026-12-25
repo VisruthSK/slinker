@@ -7,6 +7,7 @@ use super::parse_cache::ParseState;
 use super::reflection::{LinkedRead, ProcessObservation};
 use super::resolution::{BindingTarget, OpenReason, ReferenceUse, Resolution};
 use super::s3::{CallableId, callable_target};
+use super::s4::ClassUse;
 use super::scheduler::Claim;
 use super::state::{AnalyzerState, CodeHolder, ParseRequest, ParsedSite};
 use crate::analysis::{EdgeKind, LifecycleHook, Need, NodeId, RejectCode};
@@ -226,6 +227,16 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 package,
                 binding: foreign_binding,
             }) => {
+                self.observe_external_class_use(
+                    package,
+                    ClassUse {
+                        node,
+                        package: self.root,
+                        binding: Some(binding.into()),
+                        function: Some(foreign_binding.clone()),
+                        span: None,
+                    },
+                );
                 let external = self.external_binding(
                     package,
                     &foreign_binding,
@@ -425,7 +436,14 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 _ => None,
             },
         ];
-        for (code, message) in findings.into_iter().flatten() {
+        let s4 = (object.holds_s4 && !self.is_root(package)).then(|| {
+            (
+                RejectCode::ObjectSystem,
+                "holds an S4 object, whose class or methods in a Linked package are not reproduced"
+                    .to_owned(),
+            )
+        });
+        for (code, message) in findings.into_iter().flatten().chain(s4) {
             self.diagnostic(
                 node,
                 package,
@@ -607,6 +625,15 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 }
             }
             self.process_references(site, parsed, expression)?;
+            for write in &expression.slot_writes {
+                self.observe_class_use(ClassUse {
+                    node: site.node,
+                    package: site.package,
+                    binding: Some(site.binding.into()),
+                    function: Some("slot<-".into()),
+                    span: Some(write.in_source(site.source)),
+                });
+            }
             self.process_quoted_names(site, expression)?;
             for resource in &expression.resource_refs {
                 if !self.guards_active(
@@ -1035,6 +1062,13 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     Resolution::OpenDynamic(OpenReason::Unresolved(_))
                 )
             {
+                self.observe_class_use(ClassUse {
+                    node: site.node,
+                    package: site.package,
+                    binding: Some(site.binding.into()),
+                    function: Some(reference.name.clone()),
+                    span: Some(reference.span.in_source(site.source)),
+                });
                 continue;
             }
             if let Some(callable) = callable_target(&resolved)

@@ -33,6 +33,7 @@ mod reexports;
 mod removed_locals;
 mod reports;
 mod resolved_calls;
+mod s4;
 mod soundness;
 mod source_ownership;
 mod unreproduced_code;

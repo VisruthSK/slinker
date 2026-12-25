@@ -692,3 +692,86 @@ fn a_load_hook_runs_methods_for_the_classes_its_c_code_declares() {
         }
     }
 }
+
+const MAKES_A_PERSON: &str = r#"
+    SEXP person = PROTECT(R_do_new_object(PROTECT(R_do_MAKE_CLASS("Person"))));
+    SEXP name = PROTECT(Rf_mkString("a"));
+    R_do_slot_assign(person, Rf_install("name"), name);
+    UNPROTECT(3);
+    return person;
+"#;
+const FINDS_A_PERSON: &str = r#"
+    return Rf_ScalarLogical(R_getClassDef("Person") != R_NilValue);
+"#;
+const CHECKS_FOR_A_PERSON: &str = r#"
+    static const char *valid[] = {"Person", ""};
+    return Rf_ScalarInteger(R_check_class_etc(Rf_ScalarInteger(1), valid));
+"#;
+const MENTIONS_A_PERSON: &str = r#"
+    SEXP call = PROTECT(Rf_lang2(Rf_install("nchar"), PROTECT(Rf_mkString("Person"))));
+    SEXP length = Rf_eval(call, R_BaseEnv);
+    UNPROTECT(2);
+    return length;
+"#;
+
+fn using_a_class(body: &str, run: &str) -> Fixture {
+    Fixture::with_files(
+        &format!(
+            "setClass('Person', representation(name = 'character'))\nuses_class <- function() .Call(C_uses_class)\nrun <- function() {run}\n"
+        ),
+        &format!(
+            r#"
+#include <R.h>
+#include <Rinternals.h>
+#include <R_ext/Rdynload.h>
+SEXP uses_class(void) {{{body}}}
+static const R_CallMethodDef methods[] = {{{{"uses_class", (DL_FUNC)&uses_class, 0}}, {{NULL, NULL, 0}}}};
+void R_init_nativedep(DllInfo *dll) {{
+    R_registerRoutines(dll, NULL, methods, NULL, NULL);
+    R_useDynamicSymbols(dll, FALSE);
+}}
+"#
+        ),
+        "importFrom(methods, setClass, representation)\n",
+        &[],
+    )
+}
+
+#[test]
+fn compiled_code_that_looks_up_a_linked_class_blocks() {
+    for (body, run, value) in [
+        (MAKES_A_PERSON, "uses_class()@name", "'a'"),
+        (FINDS_A_PERSON, "uses_class()", "TRUE"),
+        (CHECKS_FOR_A_PERSON, "uses_class()", "-1L"),
+        (MAKES_A_PERSON, "42L", "42L"),
+    ] {
+        let fixture = using_a_class(body, run);
+        assert_success(
+            &run_r_output(
+                &fixture.r,
+                &fixture.library,
+                &format!("stopifnot(identical(nativeroot::run(), {value}))"),
+            ),
+            "original native oracle",
+        );
+        let result = fixture
+            .command()
+            .env_remove("SLINKER_NATIVE_SUMMARIES")
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert!(!result.status.success(), "accepted: {run} with {body}");
+        assert!(!fixture.output.exists());
+        assert!(
+            stderr.contains(UNAUDITED_R)
+                || stderr.contains("nativedep::.__C__Person: holds an S4 object"),
+            "{run} with {body}: {stderr}"
+        );
+    }
+}
+
+#[test]
+fn compiled_code_that_only_mentions_a_linked_class_still_builds() {
+    using_a_class(MENTIONS_A_PERSON, "uses_class()")
+        .compare_calling_r("stopifnot(identical(nativeroot::run(), 6L))");
+}

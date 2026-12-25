@@ -13,6 +13,7 @@ use super::parse_cache::ParseCache;
 use super::reflection::ReflectionFacts;
 use super::relocation::RelocationPlan;
 use super::s3::{CallableId, S3Model};
+use super::s4::ClassUse;
 use super::scheduler::{Claim, Machine};
 use crate::analysis::{Diagnostic, EdgeKind, GenericId, Graph, Need, NodeId, NodeKind, RejectCode};
 use crate::ir::ExternalBindingAccess;
@@ -139,6 +140,7 @@ pub(crate) struct AnalyzerState<P: PackageProvider> {
     pub(super) dependencies: Guarded<Dependencies>,
     pub(super) external_bindings:
         Guarded<BTreeMap<(PackageId, BindingName), ExternalBindingAccess>>,
+    pub(super) class_uses: Guarded<Vec<ClassUse>>,
     pub(super) external_caller_observers: Guarded<HashMap<CallableId, bool>>,
     pub(super) provenance: bool,
     pub(super) root: PackageId,
@@ -201,6 +203,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
             dynamic_names: Guarded::default(),
             dependencies: Guarded::default(),
             external_bindings: Guarded::default(),
+            class_uses: Guarded::default(),
             external_caller_observers: Guarded::default(),
             provenance: options.provenance,
             root,

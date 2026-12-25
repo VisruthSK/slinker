@@ -15,7 +15,7 @@ fn r_home() -> PathBuf {
 fn snapshot_is_immutable_after_source_changes() {
     let source = tempfile::tempdir().expect("source tempdir");
     write_package(source.path());
-    let snapshot = SourcePackageSnapshot::capture(source.path(), &r_home()).expect("snapshot");
+    let snapshot = SourcePackageSnapshot::capture(source.path(), &r_home(), &[]).expect("snapshot");
 
     fs::write(source.path().join("R/f.R"), "f <- function() 2L\n").expect("mutate source");
 
@@ -76,7 +76,7 @@ fn help_pages_that_run_code_at_build_time_freeze_as_r_cmd_build_does() {
         .collect::<Vec<_>>();
     assert!(expected.contains(&"build/partial.rdb"));
 
-    let snapshot = SourcePackageSnapshot::capture(&source, &r_home).expect("snapshot");
+    let snapshot = SourcePackageSnapshot::capture(&source, &r_home, &[]).expect("snapshot");
     for path in expected {
         assert!(snapshot.root().join(path).is_file(), "missing {path}");
     }
@@ -98,7 +98,7 @@ fn snapshot_skips_vcs_build_output_and_rbuildignore_entries() {
     )
     .expect(".Rbuildignore");
 
-    let snapshot = SourcePackageSnapshot::capture(source.path(), &r_home()).expect("snapshot");
+    let snapshot = SourcePackageSnapshot::capture(source.path(), &r_home(), &[]).expect("snapshot");
 
     let root = snapshot.root();
     for excluded in [".git", "target", "renv", "notes", "scratch.R"] {
@@ -115,7 +115,7 @@ fn snapshot_rejects_unparseable_rbuildignore_pattern() {
     fs::write(source.path().join(".Rbuildignore"), "(unclosed\n").expect(".Rbuildignore");
 
     let error =
-        SourcePackageSnapshot::capture(source.path(), &r_home()).expect_err("invalid pattern");
+        SourcePackageSnapshot::capture(source.path(), &r_home(), &[]).expect_err("invalid pattern");
 
     assert!(matches!(error, SourcePackageError::Build(_)));
 }

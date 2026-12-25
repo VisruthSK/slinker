@@ -351,6 +351,7 @@ impl<'a> ObjectScanner<'a> {
         }
         if RObject::view(value).is_s4() {
             image.held_classes = HeldClasses::Unknown;
+            image.holds_s4 = true;
         }
         let mut parsed_code = false;
         match kind {

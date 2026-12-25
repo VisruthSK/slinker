@@ -28,6 +28,7 @@ mod reflection;
 mod relocation;
 mod resolution;
 mod s3;
+pub(crate) mod s4;
 mod scheduler;
 mod state;
 

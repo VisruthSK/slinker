@@ -31,7 +31,11 @@ utils::untar(archive, exdir = args[[2L]], tar = "internal")
 "#;
 
 impl SourcePackageSnapshot {
-    pub fn capture(path: impl AsRef<Path>, r_home: &Path) -> Result<Self, SourcePackageError> {
+    pub fn capture(
+        path: impl AsRef<Path>,
+        r_home: &Path,
+        libraries: &[PathBuf],
+    ) -> Result<Self, SourcePackageError> {
         let source = dunce::canonicalize(path.as_ref()).map_err(|source_error| {
             SourcePackageError::Canonicalize {
                 path: path.as_ref().to_path_buf(),
@@ -75,7 +79,8 @@ impl SourcePackageSnapshot {
         fs::create_dir(&destination)?;
         let script = owner.path().join("freeze.R");
         fs::write(&script, FREEZE_SOURCE)?;
-        let freeze = Command::new(executable)
+        let mut freeze = Command::new(executable);
+        freeze
             .args(["CMD", "R", "--no-restore", "--no-echo", "-f"])
             .arg(&script)
             .arg("--args")
@@ -83,9 +88,13 @@ impl SourcePackageSnapshot {
             .arg(&destination)
             .current_dir(owner.path())
             .env("R_DEFAULT_PACKAGES", "")
-            .env("LC_COLLATE", "C")
-            .env_remove("R_HOME")
-            .output()?;
+            .env("LC_COLLATE", "C");
+        crate::target_env::select_libraries(
+            &mut freeze,
+            r_home,
+            libraries.iter().map(PathBuf::as_path),
+        );
+        let freeze = freeze.output()?;
         if !freeze.status.success() {
             return Err(SourcePackageError::Build(format!(
                 "{}\n{}",
