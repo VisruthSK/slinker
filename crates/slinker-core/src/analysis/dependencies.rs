@@ -193,6 +193,14 @@ impl Dependencies {
             .collect()
     }
 
+    pub(super) fn users(&self, targets: &HashSet<NodeId>) -> HashSet<NodeId> {
+        self.edges
+            .iter()
+            .filter(|(_, successors)| successors.keys().any(|node| targets.contains(node)))
+            .map(|(node, _)| *node)
+            .collect()
+    }
+
     pub(super) fn successors(&self, node: NodeId) -> impl Iterator<Item = NodeId> + '_ {
         self.edges
             .get(&node)

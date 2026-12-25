@@ -198,6 +198,8 @@ fn a_frame_handed_to_unknown_code_keeps_the_namespace_bindings_it_can_uncover() 
         "run9 <- function() { fn <- function(x) 'local'; nested <- function() fn(1); changes$put(environment()); nested() }",
         "run10 <- function() { fn <- function(x) 'local'; pick()(environment()); fn(1) }",
         "run11 <- function() { fn <- function(x) 'local'; lapply(list(environment()), put); fn(1) }",
+        "drop12 <- function(change = put) change(parent.frame())\nrun12 <- function() { fn <- function(x) 'local'; do.call(drop12, list()); fn(1) }",
+        "drop13 <- function() { change <- list(put)[[1]]; change(parent.frame()) }\nrun13 <- function() { fn <- function(x) 'local'; do.call(drop13, list()); fn(1) }",
     ];
     let calls = (0..programs.len())
         .map(|index| format!("run{index}()"))

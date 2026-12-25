@@ -1410,7 +1410,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
         Ok(Some(source))
     }
 
-    fn source_node(&self, id: PackageId, key: &SourceKey) -> NodeId {
+    pub(super) fn source_node(&self, id: PackageId, key: &SourceKey) -> NodeId {
         match key {
             SourceKey::Binding(binding) => self.need_node(&Need::Binding {
                 package: id,

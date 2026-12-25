@@ -624,12 +624,17 @@ impl<P: PackageProvider> AnalyzerState<P> {
         let sources = parses.sources();
         let invocations = self.invocations.lock();
         let mut called = HashSet::new();
+        let mut called_nodes = HashSet::new();
         for frame in frames {
             let source = match frame {
                 Frame::OwnOf(source) => source,
                 Frame::CallerOf(source) => {
                     match self.binding_of(sources.origin(source))? {
                         Some(callable) if !invocations.coverage(&callable).open() => {
+                            called_nodes.insert(self.need_node(&Need::Binding {
+                                package: callable.package,
+                                binding: callable.binding.clone(),
+                            }));
                             called.insert(callable);
                         }
                         _ => reachable.every = true,
@@ -654,6 +659,19 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     .insert(sources.origin(&call.source).clone());
             }
         }
+        let users = self.dependencies.lock().users(&called_nodes);
+        let mut owners = HashSet::new();
+        for (package, key) in parses.keys() {
+            let node = self.source_node(*package, key);
+            owners.insert(node);
+            if users.contains(&node) {
+                reachable.functions.insert(SourceOrigin {
+                    package: self.packages.name(*package),
+                    key: key.clone(),
+                });
+            }
+        }
+        reachable.every |= !users.is_subset(&owners);
         Ok(reachable)
     }
 
