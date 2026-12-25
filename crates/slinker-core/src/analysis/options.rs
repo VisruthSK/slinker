@@ -1,7 +1,7 @@
 use super::arguments::matched_arg_index;
 use super::invocation::{InvocationModel, OwnFormal};
 use super::relocation::PendingRelocation;
-use super::state::{AnalyzerState, ParsedSite};
+use super::state::{AnalyzerState, CodeHolder, ParsedSite};
 use crate::Result;
 use crate::analysis::{Need, NodeId, RejectCode};
 use crate::package::{
@@ -168,6 +168,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     image: &image,
                     binding: &setting.binding,
                     lexical_environment: &setting.environment,
+                    holder: CodeHolder::Binding,
                 },
                 &setting.parsed,
             )?;

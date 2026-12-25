@@ -10,6 +10,8 @@ pub(super) struct ReflectionFacts {
     pub(super) computed_namespace_info_reads: Vec<ComputedNamespaceInfoRead>,
     pub(super) process_observations: Vec<ProcessObservation>,
     pub(super) loaded_queries: Vec<LoadedQuery>,
+    pub(super) linked_reads: Vec<LinkedRead>,
+    pub(super) unestablished_lookups: Vec<ProcessObservation>,
     pub(super) namespace_uses: Vec<NamespaceUseObservation>,
     registry_observations: Vec<ProcessObservation>,
     checked_registry_uses: HashSet<Span>,
@@ -42,6 +44,11 @@ pub(super) struct LoadedQuery {
     pub(super) owner: PackageId,
     pub(super) name: PackageName,
     pub(super) call: CallSite,
+}
+
+pub(super) struct LinkedRead {
+    pub(super) name: PackageName,
+    pub(super) observation: ProcessObservation,
 }
 
 pub(super) struct ProcessObservation {
