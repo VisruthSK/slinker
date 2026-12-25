@@ -234,17 +234,8 @@ impl SourceSession {
         let mut request = TargetEnvironmentRequest::new(r_home);
         request.libraries = absolute_libraries(universe)?;
         request.worker_executable = universe.worker_executable.clone();
-        let r_home = request.r_home.clone();
-        let (captured, snapshot) = std::thread::scope(|scope| {
-            let worker = scope.spawn(|| request.capture_worker());
-            let snapshot = SourcePackageSnapshot::capture(path, &r_home);
-            let captured = worker
-                .join()
-                .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
-            (captured, snapshot)
-        });
-        let (_, client) = captured?;
-        let snapshot = snapshot?;
+        let (target, client) = request.capture_worker()?;
+        let snapshot = SourcePackageSnapshot::capture(path, &target.r_home, &target.libraries)?;
         Ok(PreparedSource {
             snapshot,
             options: universe.clone(),
