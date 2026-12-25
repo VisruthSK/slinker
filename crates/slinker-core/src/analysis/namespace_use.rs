@@ -11,8 +11,8 @@ use crate::package::{
     Atom, BindingName, EnvironmentLabel, PackageId, PackageProvider, PackageRole,
 };
 use crate::syntax::{
-    CallId, CallSite, CallableName, FunctionSource, NamespaceUseKind, ReturnedFrame, SourceKey,
-    StaticArg, StaticEnvironment,
+    CallId, CallSite, CallableName, FunctionSource, NamespaceUseKind, ReturnedFrame,
+    ReturnedFunctions, SourceKey, StaticArg, StaticEnvironment,
 };
 
 const UNESTABLISHED_TARGET: &str = "namespace-value target is not established";
@@ -345,6 +345,9 @@ impl<P: PackageProvider> AnalyzerState<P> {
                         FunctionSource::Returned(call) => {
                             self.returned_function_target(observation, call)
                         }
+                        FunctionSource::Member(call, member) => {
+                            Ok(self.returned_member_target(observation, call, member))
+                        }
                         FunctionSource::TopLevel => {
                             self.environment_target(observation.environment.clone())
                         }
@@ -554,9 +557,38 @@ impl<P: PackageProvider> AnalyzerState<P> {
         }
         Ok(self
             .returned_frame_of(target)
+            .filter(|frame| frame.functions == ReturnedFunctions::Closure)
             .map_or(NamespaceTarget::Unproved, |frame| {
                 NamespaceTarget::Frame(frame.writable)
             }))
+    }
+
+    fn returned_member_target(
+        &self,
+        observation: &NamespaceUseObservation,
+        call: &CallId,
+        member: &Atom,
+    ) -> NamespaceTarget {
+        let fact = self
+            .calls
+            .lock()
+            .get(&(observation.source, call.clone()))
+            .cloned();
+        let Some(ResolvedCallee::Established {
+            target: Resolution::Static(target),
+            ..
+        }) = fact.as_ref().map(|fact| fact.callee())
+        else {
+            return NamespaceTarget::Unproved;
+        };
+        self.returned_frame_of(target)
+            .filter(|frame| match &frame.functions {
+                ReturnedFunctions::Members(members) => members.contains(member),
+                ReturnedFunctions::Closure => false,
+            })
+            .map_or(NamespaceTarget::Unproved, |frame| {
+                NamespaceTarget::Frame(frame.writable)
+            })
     }
 
     pub(super) fn returns_own_closure(
@@ -569,7 +601,9 @@ impl<P: PackageProvider> AnalyzerState<P> {
             Some(ResolvedCallee::Established {
                 target: Resolution::Static(target),
                 ..
-            }) => self.returned_frame_of(target).is_some(),
+            }) => self
+                .returned_frame_of(target)
+                .is_some_and(|frame| frame.functions == ReturnedFunctions::Closure),
             _ => false,
         }
     }

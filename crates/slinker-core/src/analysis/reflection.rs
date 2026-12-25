@@ -12,6 +12,7 @@ pub(super) struct ReflectionFacts {
     pub(super) loaded_queries: Vec<LoadedQuery>,
     pub(super) linked_reads: Vec<LinkedRead>,
     pub(super) unestablished_lookups: Vec<ProcessObservation>,
+    pub(super) writes_past_namespaces: Vec<WritePastNamespaces>,
     pub(super) namespace_uses: Vec<NamespaceUseObservation>,
     registry_observations: Vec<ProcessObservation>,
     checked_registry_uses: HashSet<Span>,
@@ -48,6 +49,11 @@ pub(super) struct LoadedQuery {
 
 pub(super) struct LinkedRead {
     pub(super) name: PackageName,
+    pub(super) observation: ProcessObservation,
+}
+
+pub(super) struct WritePastNamespaces {
+    pub(super) name: crate::package::BindingName,
     pub(super) observation: ProcessObservation,
 }
 
