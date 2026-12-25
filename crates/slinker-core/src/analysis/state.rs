@@ -90,23 +90,13 @@ pub(super) struct AnalysisOptions {
     pub(super) private_options: BTreeSet<PrivateOption>,
 }
 
-pub(super) struct SettledProgram<'a, P: PackageProvider> {
-    packages: &'a TargetUniverse<P>,
-    linked: HashSet<PackageId>,
+pub(super) struct SettledProgram {
+    linked: HashMap<PackageName, PackageId>,
 }
 
-impl<P: PackageProvider> SettledProgram<'_, P> {
-    pub(super) fn package(&self, name: &str) -> Result<Option<PackageId>> {
-        Ok(self.packages.resolve(name)?.filter(|package| {
-            self.packages.role(*package) != PackageRole::Linked || self.linked.contains(package)
-        }))
-    }
-
-    pub(super) fn linked(&self, name: &str) -> Result<Option<PackageId>> {
-        Ok(self
-            .packages
-            .resolve(name)?
-            .filter(|package| self.linked.contains(package)))
+impl SettledProgram {
+    pub(super) fn linked(&self, name: &str) -> Option<PackageId> {
+        self.linked.get(name).copied()
     }
 
     pub(super) fn links_packages(&self) -> bool {
@@ -268,10 +258,9 @@ impl<P: PackageProvider> AnalyzerState<P> {
             if let Some(error) = self.failure.lock().take() {
                 return Err(error);
             }
-            let program = self.settled_program();
             let resources = std::mem::take(&mut self.relocations.lock().defaulted_resources);
             if resources.is_empty() {
-                if self.settle_namespace_uses(&program)? {
+                if self.settle_namespace_uses()? {
                     continue;
                 }
                 if self.settle_caller_coverage()? {
@@ -280,9 +269,10 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 if self.settle_private_options()? {
                     continue;
                 }
-                self.settle_namespace_mutations(&program)?;
+                self.settle_namespace_mutations()?;
                 self.settle_skipped_values();
-                self.settle_linked_reads(&program)?;
+                let program = self.settled_program();
+                self.settle_linked_reads(&program);
                 return self.settle_loaded_queries(&program);
             }
             for resource in resources {
@@ -297,15 +287,15 @@ impl<P: PackageProvider> AnalyzerState<P> {
         }
     }
 
-    fn settled_program(&self) -> SettledProgram<'_, P> {
+    fn settled_program(&self) -> SettledProgram {
         SettledProgram {
-            packages: &self.packages,
             linked: self
                 .encountered
                 .lock()
                 .iter()
                 .copied()
                 .filter(|package| self.packages.role(*package) == PackageRole::Linked)
+                .map(|package| (self.packages.name(package), package))
                 .collect(),
         }
     }

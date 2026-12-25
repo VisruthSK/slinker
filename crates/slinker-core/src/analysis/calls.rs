@@ -278,10 +278,10 @@ impl<P: PackageProvider> AnalyzerState<P> {
             });
     }
 
-    pub(super) fn settle_linked_reads(&self, program: &SettledProgram<'_, P>) -> Result<()> {
+    pub(super) fn settle_linked_reads(&self, program: &SettledProgram) {
         let reads = std::mem::take(&mut self.reflection.lock().linked_reads);
         for read in reads {
-            if program.linked(&read.name)?.is_some() {
+            if program.linked(&read.name).is_some() {
                 self.block_observation(read.observation);
             }
         }
@@ -291,7 +291,6 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 self.block_observation(lookup);
             }
         }
-        Ok(())
     }
 
     fn block_observation(&self, observation: ProcessObservation) {
@@ -305,7 +304,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
         );
     }
 
-    pub(super) fn settle_loaded_queries(&self, program: &SettledProgram<'_, P>) -> Result<()> {
+    pub(super) fn settle_loaded_queries(&self, program: &SettledProgram) -> Result<()> {
         for observation in self.reflection.lock().take_raw_registry_observations() {
             self.diagnostic(
                 observation.node,
@@ -321,7 +320,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
         }
         let queries = std::mem::take(&mut self.reflection.lock().loaded_queries);
         for query in queries {
-            let Some(package) = program.linked(&query.name)? else {
+            let Some(package) = program.linked(&query.name) else {
                 continue;
             };
             let image = self.image(query.owner)?;

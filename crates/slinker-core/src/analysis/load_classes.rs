@@ -321,8 +321,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
         };
         let own_namespace = |name: &str| -> Result<bool> {
             Ok(self
-                .packages
-                .resolve(name)?
+                .program_package(site.package, name)?
                 .is_some_and(|package| !self.packages.is_external(package)))
         };
         if let Some(applier) = APPLIERS.iter().find(|applier| call.callee == applier.name) {

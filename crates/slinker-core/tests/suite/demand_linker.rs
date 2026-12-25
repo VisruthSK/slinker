@@ -195,7 +195,7 @@ impl PackageProvider for FakeProvider {
             .ok_or_else(|| Error::Analysis(format!("missing fake index {}", package.identity.name)))
     }
 
-    fn binding_image(&self, package: &InstalledPackage, _name: &str) -> Result<Arc<PackageImage>> {
+    fn binding_image(&self, package: &InstalledPackage, name: &str) -> Result<Arc<PackageImage>> {
         *self
             .image_counts
             .lock()
@@ -204,7 +204,11 @@ impl PackageProvider for FakeProvider {
             .or_default() += 1;
         self.packages
             .get(package.identity.name.as_str())
-            .cloned()
+            .map(|image| {
+                let mut partial = PackageImage::clone(image);
+                partial.bindings.retain(|binding, _| binding == name);
+                Arc::new(partial)
+            })
             .ok_or_else(|| Error::Analysis(format!("missing fake image {}", package.identity.name)))
     }
 
@@ -721,7 +725,10 @@ fn an_installed_unselected_optional_package_changes_nothing() {
         .exports(export("bar"))
         .build();
         let absent = analyze_images(vec![root()]);
-        let installed = analyze_images(vec![root(), foo]);
+        let provider = FakeProvider::new(vec![root(), foo]);
+        let locate_counts = provider.optional_locate_count_handle();
+        let installed = link(provider);
+        assert!(!locate_counts.lock().unwrap().contains_key("foo"), "{body}");
         assert_eq!(
             format!("{:?}", absent.blockers()),
             format!("{:?}", installed.blockers()),
@@ -6325,7 +6332,24 @@ mod schedule_equivalence {
     }
 
     fn method_found_two_ways() -> Scenario {
-        let root = package("root", &[("f", Some("f <- function(x) foo::shape(x)"))]);
+        let root = package(
+            "root",
+            &[
+                ("f", Some("f <- function(x) foo::shape(x)")),
+                ("g", Some("g <- function(x) later::entry(x)")),
+                ("h", Some("h <- function() owner::other()")),
+            ],
+        );
+        let later = PackageFixture::new(
+            "later",
+            &[
+                ("entry", Some("entry <- function(x) middle(x)")),
+                ("middle", Some("middle <- function(x) shape(x)")),
+                ("shape", Some("shape <- function(x) UseMethod(\"shape\")")),
+            ],
+        )
+        .exports(export("entry"))
+        .build();
         let dependency = PackageFixture::new(
             "foo",
             &[("shape", Some("shape <- function(x) UseMethod(\"shape\")"))],
@@ -6342,9 +6366,15 @@ mod schedule_equivalence {
         .build();
         let owner = PackageFixture::new(
             "owner",
-            &[("shape.square", Some("shape.square <- function(x) x"))],
+            &[
+                ("shape.square", Some("shape.square <- function(x) x")),
+                ("other", Some("other <- function() 1")),
+            ],
         )
-        .exports(export("shape.square"))
+        .exports(ExportMap::from([
+            ("shape.square".into(), "shape.square".into()),
+            ("other".into(), "other".into()),
+        ]))
         .s3(vec![S3Registration {
             generic: slinker_core::package::GenericSpec {
                 package: None,
@@ -6356,7 +6386,7 @@ mod schedule_equivalence {
         .build();
         Scenario {
             name: "method_found_two_ways",
-            images: vec![root, dependency, owner],
+            images: vec![root, dependency, later, owner],
             external: &[],
         }
     }

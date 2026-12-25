@@ -195,10 +195,11 @@ impl<P: PackageProvider> AnalyzerState<P> {
             root,
             self.packages.identity(root),
         );
-        let ordered = retained
+        let mut ordered = retained
             .iter()
             .map(|package| (*package, self.packages.role(*package)))
             .collect::<Vec<_>>();
+        ordered.sort_by_cached_key(|(package, _)| self.packages.name(*package));
         let mut issues = Vec::new();
         let contracts = self.finalize_packages(&mut builder, &ordered, retained, &mut issues)?;
         let mut namespaces = profile::scoped(Probe::FinalizeNamespaces, || {

@@ -1,3 +1,4 @@
+use super::data_scripts::R_PACKAGES;
 use super::state::{AnalyzerState, Caller, ParsedSite};
 use crate::analysis::RejectCode;
 use crate::metadata::{RelationField, relations, required_runtime_relations};
@@ -137,13 +138,13 @@ impl<P: PackageProvider> AnalyzerState<P> {
         owner: PackageId,
         name: &str,
     ) -> Result<Option<PackageId>> {
-        let Some(package) = self.packages.resolve(name)? else {
-            return Ok(None);
-        };
-        let is_optional = !self.packages.is_external(package)
+        if !R_PACKAGES.contains(&name)
             && !self.optional_package_selected(name)
-            && self.package_is_suggested_only(owner, name)?;
-        Ok((!is_optional).then_some(package))
+            && self.package_is_suggested_only(owner, name)?
+        {
+            return Ok(None);
+        }
+        self.packages.resolve(name)
     }
 
     pub(super) fn package_is_suggested_only(&self, package: PackageId, name: &str) -> Result<bool> {

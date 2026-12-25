@@ -1182,7 +1182,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     &reference.span.in_source(site.source),
                 );
             }
-            if let Some(foreign) = self.packages.resolve(&reference.package)?
+            if let Some(foreign) = self.program_package(site.package, &reference.package)?
                 && !expression
                     .calls
                     .starting_at(reference.span.start)
