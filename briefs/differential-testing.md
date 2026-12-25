@@ -12,9 +12,9 @@ a blocker.
 ## Decided on 2026-12-23
 
 - `slinker verify PKG` builds the package, runs its tests in all three states and prints a
-  short summary. A difference fails the command. `--json` prints the full report. The full
-  report is also saved in slinker's cache and its path is printed. The author leans towards
-  `--no-file` to turn saving off; confirm the name before adding it.
+  short summary. A difference fails the command. `--json` prints the full report. By
+  default the full report is also saved in slinker's cache and its path is printed.
+  `--no-file` turns saving off.
 - The comparison is exact: the same tests, order, kinds and messages. Ignore only memory
   addresses, temporary paths and elapsed times.
 - A test that uses the removed dependency directly is named in the report and left out of
@@ -23,6 +23,8 @@ a blocker.
 - Generate cases with `proptest` from a typed program model, in tests only. Limit the
   number of shrinking steps, because each one installs packages and starts R.
 - Reducing a failing upstream test stays a development command until the comparison settles.
+- The mandatory packages start as RFormatter, rebus.numbers, CTTvis, covequal, transformer
+  and islandcodes. Popular packages join as they start building.
 - The mandatory packages and a small fixed seed run in the existing test job on every
   platform. A larger run with a new logged seed is scheduled.
 
@@ -111,6 +113,3 @@ test identity and both observations. Confirm the difference repeats in isolation
   the same difference. Preserve the unreduced evidence.
 - The [coverage farm](cran-slink-coverage-farm.md) can use these comparisons
   without requiring a public website or a full CRAN sweep for 0.1.0.
-
-The mandatory package set is still open. The author wants small real packages with many
-reverse dependencies. Try foreach, doParallel, doSNOW, here and formula.tools first.
