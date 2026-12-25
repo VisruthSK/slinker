@@ -31,6 +31,7 @@ const SAMPLE: &[Sampled] = &[
         reason: Reason::FailingControl,
     },
 ];
+const PASSED: &str = "passed";
 const WORKERS: usize = 2;
 const SCRIPT_TIME_LIMIT: Duration = Duration::from_mins(10);
 
@@ -98,28 +99,31 @@ impl Outcome {
         }
     }
 
-    fn of(result: &Result<Report, VerifyError>) -> Self {
-        match result {
-            Ok(report) => match report.verdict() {
-                Verdict::Same => Self::Same,
-                Verdict::Different => Self::Different,
-            },
-            Err(error) if error.blockers().is_some() => Self::Blocked,
-            Err(error) => match error {
-                VerifyError::Session(_) => Self::BuildFailed,
-                VerifyError::Install { .. } => Self::InstallFailed,
-                VerifyError::OriginalFails { .. } => Self::BaselineFailed,
-                VerifyError::Unstable { .. } => Self::BaselineUnstable,
-                VerifyError::NoTests(_) => Self::NoTests,
-                VerifyError::NothingRemoved => Self::NothingRemoved,
-                VerifyError::RunnerNeedsRemoved(_) | VerifyError::InvalidRun { .. } => {
-                    Self::NotComparable
-                }
-                VerifyError::TimedOut { .. } => Self::TimedOut,
-                VerifyError::Library(_) | VerifyError::Runner(_) | VerifyError::Io(_) => {
-                    Self::Incomplete
-                }
-            },
+    fn of(report: &Report) -> Self {
+        match report.verdict() {
+            Verdict::Same => Self::Same,
+            Verdict::Different => Self::Different,
+        }
+    }
+
+    fn of_failure(error: &VerifyError) -> Self {
+        if error.blockers().is_some() {
+            return Self::Blocked;
+        }
+        match error {
+            VerifyError::Session(_) => Self::BuildFailed,
+            VerifyError::Install { .. } => Self::InstallFailed,
+            VerifyError::OriginalFails { .. } => Self::BaselineFailed,
+            VerifyError::Unstable { .. } => Self::BaselineUnstable,
+            VerifyError::NoTests(_) => Self::NoTests,
+            VerifyError::NothingRemoved => Self::NothingRemoved,
+            VerifyError::RunnerNeedsRemoved(_) | VerifyError::InvalidRun { .. } => {
+                Self::NotComparable
+            }
+            VerifyError::TimedOut { .. } => Self::TimedOut,
+            VerifyError::Library(_) | VerifyError::Runner(_) | VerifyError::Io(_) => {
+                Self::Incomplete
+            }
         }
     }
 }
@@ -248,31 +252,41 @@ fn observe(sampled: &Sampled) -> Value {
         "identity": provisioned.identity,
         "seconds": { "provision": provisioning, "verify": started.elapsed().as_secs() },
     });
-    match &result {
-        Ok(report) => details["report"] = serde_json::to_value(report).expect("report"),
+    let outcome = match &result {
+        Ok(report) => {
+            details["report"] = serde_json::to_value(report).expect("report");
+            Outcome::of(report)
+        }
         Err(error) => {
             details["message"] = causes(error).into();
             if let Some(blocked) = error.blockers() {
                 details["blockers"] = serde_json::to_value(blocked.groups()).expect("blockers");
             }
+            Outcome::of_failure(error)
         }
-    }
-    let outcome = Outcome::of(&result);
+    };
     details["baseline"] = match outcome {
-        Outcome::Same | Outcome::Different => "passed".into(),
+        Outcome::Same | Outcome::Different => PASSED.into(),
         Outcome::BaselineFailed | Outcome::BaselineUnstable | Outcome::NoTests => {
             outcome.name().into()
         }
-        _ => on_analysis_stack(|| {
-            check_original(
-                &provisioned.source,
-                &options,
-                discover_r_home(),
-                SCRIPT_TIME_LIMIT,
-            )
-        })
-        .map_or_else(|error| causes(&error), |()| "passed".into())
-        .into(),
+        _ => {
+            let baseline = on_analysis_stack(|| {
+                check_original(
+                    &provisioned.source,
+                    &options,
+                    discover_r_home(),
+                    SCRIPT_TIME_LIMIT,
+                )
+            });
+            match baseline {
+                Ok(()) => PASSED.into(),
+                Err(error) => {
+                    details["baseline_message"] = causes(&error).into();
+                    Outcome::of_failure(&error).name().into()
+                }
+            }
+        }
     };
     record(sampled, outcome, details)
 }
@@ -317,20 +331,43 @@ fn environment() -> Value {
     })
 }
 
-fn blocker_codes(record: &Value) -> BTreeSet<String> {
+fn distinct(record: &Value, field: &str) -> BTreeSet<String> {
     record["blockers"]
         .as_array()
         .into_iter()
         .flatten()
-        .map(|group| group["code"].as_str().unwrap_or("no code").to_owned())
+        .filter_map(|group| group["blockers"].as_array())
+        .flatten()
+        .map(|blocker| blocker[field].as_str().unwrap_or("none").to_owned())
         .collect()
+}
+
+fn blocked_packages(records: &[Value], field: &str, heading: &str) -> String {
+    let mut packages: BTreeMap<String, (usize, usize)> = BTreeMap::new();
+    for record in records {
+        let found = distinct(record, field);
+        for name in &found {
+            let (all, alone) = packages.entry(name.clone()).or_default();
+            *all += 1;
+            *alone += usize::from(found.len() == 1);
+        }
+    }
+    let mut ranked: Vec<_> = packages.into_iter().collect();
+    ranked.sort_by_key(|(_, (all, _))| std::cmp::Reverse(*all));
+    let mut text = format!(
+        "\n| {heading} | Packages blocked | Blocked by nothing else |\n| --- | --- | --- |\n"
+    );
+    for (name, (all, alone)) in ranked {
+        writeln!(text, "| {name} | {all} | {alone} |").expect("write to a string");
+    }
+    text
 }
 
 fn summarize(environment: &Value, records: &[Value]) -> String {
     let count =
         |matches: &dyn Fn(&Value) -> bool| records.iter().filter(|record| matches(record)).count();
     let on_cran = |record: &Value| record["reason"] != Reason::FailingControl.describe();
-    let passed = |record: &Value| on_cran(record) && record["baseline"] == "passed";
+    let passed = |record: &Value| on_cran(record) && record["baseline"] == PASSED;
     let mut text = String::new();
     writeln!(
         text,
@@ -343,16 +380,8 @@ fn summarize(environment: &Value, records: &[Value]) -> String {
         environment["slinker"].as_str().unwrap_or_default(),
     )
     .expect("write to a string");
-    let mut packages: BTreeMap<String, usize> = BTreeMap::new();
-    let mut alone: BTreeMap<String, usize> = BTreeMap::new();
     for record in records {
-        let codes = blocker_codes(record);
-        for code in &codes {
-            *packages.entry(code.clone()).or_default() += 1;
-            if codes.len() == 1 {
-                *alone.entry(code.clone()).or_default() += 1;
-            }
-        }
+        let codes = distinct(record, "code");
         let removed: Vec<_> = record["report"]["removed"]
             .as_array()
             .into_iter()
@@ -377,17 +406,8 @@ fn summarize(environment: &Value, records: &[Value]) -> String {
         )
         .expect("write to a string");
     }
-    text.push_str(
-        "\n| Blocker | Packages | Packages with no other blocker |\n| --- | --- | --- |\n",
-    );
-    for (code, blocked) in &packages {
-        writeln!(
-            text,
-            "| {code} | {blocked} | {} |",
-            alone.get(code).copied().unwrap_or_default()
-        )
-        .expect("write to a string");
-    }
+    text.push_str(&blocked_packages(records, "code", "Blocker"));
+    text.push_str(&blocked_packages(records, "package", "Code in"));
     text
 }
 
