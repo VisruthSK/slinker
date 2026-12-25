@@ -13,7 +13,9 @@ use crate::syntax::facts::{
 use crate::syntax::source::TextRange;
 use air_r_syntax::{AnyRExpression, RArgument, RCall, RFunctionDefinition};
 use biome_rowan::{AstNode, AstSeparatedList};
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::rc::Rc;
 
 pub(super) struct Environments<'a> {
     calls: &'a Calls,
@@ -24,6 +26,8 @@ pub(super) struct Environments<'a> {
     nested_parameters: BTreeSet<String>,
     passed_to_nested: EnvironmentOrigins,
     members_passed_to_nested: EnvironmentOrigins,
+    steps: RefCell<HashMap<Step, Rc<Traced>>>,
+    settled: RefCell<HashMap<Step, Rc<EnvironmentOrigins>>>,
 }
 
 struct Assigned {
@@ -38,9 +42,17 @@ enum Place {
     EachMember,
 }
 
+#[derive(Clone, PartialEq, Eq, Hash)]
+enum Step {
+    Name(String, ValuePart),
+    Default(String, ValuePart),
+    Result(RFunctionDefinition, ValuePart),
+}
+
 #[derive(Default)]
-struct Visited {
-    names: BTreeSet<(String, ValuePart)>,
+struct Traced {
+    origins: EnvironmentOrigins,
+    next: Vec<Step>,
     calls: HashSet<(TextRange, ValuePart)>,
 }
 
@@ -60,6 +72,8 @@ impl<'a> Environments<'a> {
             nested_parameters: BTreeSet::new(),
             passed_to_nested: EnvironmentOrigins::default(),
             members_passed_to_nested: EnvironmentOrigins::default(),
+            steps: RefCell::default(),
+            settled: RefCell::default(),
         };
         let is_outer = |expression: &AnyRExpression| matches!(expression, AnyRExpression::RFunctionDefinition(function) if outer.as_ref() == Some(function));
         environments.defaults = expressions
@@ -90,8 +104,10 @@ impl<'a> Environments<'a> {
         }
         environments.passed_to_nested =
             environments.arguments_of_nested_functions(expressions, ValuePart::Whole);
+        environments.forget_steps();
         environments.members_passed_to_nested =
             environments.arguments_of_nested_functions(expressions, ValuePart::Member);
+        environments.forget_steps();
 
         let mut issues = Vec::new();
         let mut flows = EnvironmentFlows::default();
@@ -170,25 +186,84 @@ impl<'a> Environments<'a> {
     }
 
     fn of_part(&self, expression: &AnyRExpression, part: ValuePart) -> EnvironmentOrigins {
-        let mut origins = EnvironmentOrigins::default();
-        self.trace(expression, part, &mut Visited::default(), &mut origins);
-        origins
+        let mut traced = Traced::default();
+        self.trace(expression, part, &mut traced);
+        self.settle(traced)
     }
 
     fn of_result(&self, body: &AnyRExpression, part: ValuePart) -> EnvironmentOrigins {
-        let mut origins = EnvironmentOrigins::default();
-        self.trace_result(body, part, &mut Visited::default(), &mut origins);
+        let mut traced = Traced::default();
+        self.trace_result(body, part, &mut traced);
+        self.settle(traced)
+    }
+
+    fn forget_steps(&mut self) {
+        self.steps.get_mut().clear();
+        self.settled.get_mut().clear();
+    }
+
+    fn settle(&self, traced: Traced) -> EnvironmentOrigins {
+        let mut origins = traced.origins;
+        for step in traced.next {
+            origins.extend(self.settled_step(&step).as_ref().clone());
+        }
         origins
     }
 
-    fn trace_result(
-        &self,
-        body: &AnyRExpression,
-        part: ValuePart,
-        visited: &mut Visited,
-        origins: &mut EnvironmentOrigins,
-    ) {
-        self.trace(body, part, visited, origins);
+    fn settled_step(&self, first: &Step) -> Rc<EnvironmentOrigins> {
+        if let Some(settled) = self.settled.borrow().get(first) {
+            return Rc::clone(settled);
+        }
+        let mut origins = EnvironmentOrigins::default();
+        let mut seen = HashSet::new();
+        let mut pending = vec![(first.clone(), false)];
+        while let Some((step, of_default)) = pending.pop() {
+            let of_default = of_default || matches!(step, Step::Default(..));
+            if !seen.insert((step.clone(), of_default)) {
+                continue;
+            }
+            let traced = self.traced_step(&step);
+            if of_default {
+                origins.is_own |= traced.origins.is_own;
+            } else {
+                origins.extend(traced.origins.clone());
+            }
+            pending.extend(traced.next.iter().map(|step| (step.clone(), of_default)));
+        }
+        let settled = Rc::new(origins);
+        self.settled
+            .borrow_mut()
+            .insert(first.clone(), Rc::clone(&settled));
+        settled
+    }
+
+    fn traced_step(&self, step: &Step) -> Rc<Traced> {
+        if let Some(traced) = self.steps.borrow().get(step) {
+            return Rc::clone(traced);
+        }
+        let mut traced = Traced::default();
+        match step {
+            Step::Name(name, part) => self.trace_assigned(name, *part, &mut traced),
+            Step::Default(name, part) => {
+                if let Some(default) = self.defaults.get(name) {
+                    self.trace(default, *part, &mut traced);
+                }
+            }
+            Step::Result(function, part) => {
+                if let Ok(body) = function.body() {
+                    self.trace_result(&body, *part, &mut traced);
+                }
+            }
+        }
+        let traced = Rc::new(traced);
+        self.steps
+            .borrow_mut()
+            .insert(step.clone(), Rc::clone(&traced));
+        traced
+    }
+
+    fn trace_result(&self, body: &AnyRExpression, part: ValuePart, traced: &mut Traced) {
+        self.trace(body, part, traced);
         for call in body.syntax().descendants().filter_map(RCall::cast) {
             let returns = call
                 .function()
@@ -197,7 +272,7 @@ impl<'a> Environments<'a> {
                 .is_some_and(|name| name == "return");
             if returns {
                 for value in argument_values(&call) {
-                    self.trace(&value, part, visited, origins);
+                    self.trace(&value, part, traced);
                 }
             }
         }
@@ -224,30 +299,24 @@ impl<'a> Environments<'a> {
         }
     }
 
-    fn trace(
-        &self,
-        expression: &AnyRExpression,
-        part: ValuePart,
-        visited: &mut Visited,
-        origins: &mut EnvironmentOrigins,
-    ) {
+    fn trace(&self, expression: &AnyRExpression, part: ValuePart, traced: &mut Traced) {
         match expression {
             AnyRExpression::RIdentifier(_) => {
                 if let Some(name) = node_name(expression) {
-                    self.trace_name(name, part, visited, origins);
+                    traced.next.push(Step::Name(name, part));
                 }
             }
             AnyRExpression::RDots(_) | AnyRExpression::RDotDotI(_) => {
-                self.trace_name("...".to_owned(), part, visited, origins);
+                traced.next.push(Step::Name("...".to_owned(), part));
             }
             AnyRExpression::RParenthesizedExpression(inner) => {
                 if let Ok(inner) = inner.body() {
-                    self.trace(&inner, part, visited, origins);
+                    self.trace(&inner, part, traced);
                 }
             }
             AnyRExpression::RBracedStatements(block) => {
                 if let Some(last) = statement_expressions(&block.statements()).last() {
-                    self.trace(&last, part, visited, origins);
+                    self.trace(&last, part, traced);
                 }
             }
             AnyRExpression::RIfStatement(statement) => {
@@ -258,18 +327,18 @@ impl<'a> Environments<'a> {
                         .and_then(|clause| clause.alternative().ok()),
                 ];
                 for branch in branches.into_iter().flatten() {
-                    self.trace(&branch, part, visited, origins);
+                    self.trace(&branch, part, traced);
                 }
             }
             AnyRExpression::RBinaryExpression(binary) => {
                 if let Some((_, value)) = names_with_values(expression).pop() {
-                    self.trace(&value, part, visited, origins);
+                    self.trace(&value, part, traced);
                 } else if binary
                     .operator()
                     .is_ok_and(|operator| operator.text_trimmed() == "%||%")
                 {
                     for operand in [binary.left(), binary.right()].into_iter().flatten() {
-                        self.trace(&operand, part, visited, origins);
+                        self.trace(&operand, part, traced);
                     }
                 }
             }
@@ -277,72 +346,55 @@ impl<'a> Environments<'a> {
             | AnyRExpression::RSubset(_)
             | AnyRExpression::RSubset2(_) => {
                 if let Some(object) = replaced_object(expression) {
-                    self.trace(&object, ValuePart::Member, visited, origins);
+                    self.trace(&object, ValuePart::Member, traced);
                 }
             }
-            AnyRExpression::RCall(call) => self.trace_call(call, part, visited, origins),
+            AnyRExpression::RCall(call) => self.trace_call(call, part, traced),
             _ => {}
         }
     }
 
-    fn trace_name(
-        &self,
-        name: String,
-        part: ValuePart,
-        visited: &mut Visited,
-        origins: &mut EnvironmentOrigins,
-    ) {
-        if !visited.names.insert((name.clone(), part)) {
-            return;
-        }
-        for assigned in self.assigned.get(&name).into_iter().flatten() {
+    fn trace_assigned(&self, name: &str, part: ValuePart, traced: &mut Traced) {
+        for assigned in self.assigned.get(name).into_iter().flatten() {
             match (assigned.place, part) {
-                (Place::Whole, _) => self.trace(&assigned.value, part, visited, origins),
+                (Place::Whole, _) => self.trace(&assigned.value, part, traced),
                 (Place::Member, ValuePart::Whole) => {}
                 (Place::Member, ValuePart::Member) => {
-                    self.trace(&assigned.value, ValuePart::Whole, visited, origins);
-                    self.trace(&assigned.value, ValuePart::Member, visited, origins);
+                    self.trace(&assigned.value, ValuePart::Whole, traced);
+                    self.trace(&assigned.value, ValuePart::Member, traced);
                 }
                 (Place::EachMember, _) => {
-                    self.trace(&assigned.value, ValuePart::Member, visited, origins);
+                    self.trace(&assigned.value, ValuePart::Member, traced);
                 }
             }
         }
         if part == ValuePart::Whole && name == ".GlobalEnv" {
-            origins.is_global = true;
+            traced.origins.is_global = true;
         }
-        if self.nested_parameters.contains(&name) {
-            origins.extend(match part {
+        if self.nested_parameters.contains(name) {
+            traced.origins.extend(match part {
                 ValuePart::Whole => self.passed_to_nested.clone(),
                 ValuePart::Member => self.members_passed_to_nested.clone(),
             });
         }
-        if let Some(default) = self.defaults.get(&name) {
-            let mut used = EnvironmentOrigins::default();
-            self.trace(default, part, visited, &mut used);
-            origins.is_own |= used.is_own;
+        if self.defaults.contains_key(name) {
+            traced.next.push(Step::Default(name.to_owned(), part));
         }
-        if self.parameters.contains(&name) {
-            origins.add_parameter(Atom::from(name), part);
+        if self.parameters.contains(name) {
+            traced.origins.add_parameter(Atom::from(name), part);
         }
     }
 
-    fn trace_call(
-        &self,
-        call: &RCall,
-        part: ValuePart,
-        visited: &mut Visited,
-        origins: &mut EnvironmentOrigins,
-    ) {
-        if !visited.calls.insert((ast_span(call), part)) {
+    fn trace_call(&self, call: &RCall, part: ValuePart, traced: &mut Traced) {
+        if !traced.calls.insert((ast_span(call), part)) {
             return;
         }
         let functions = call
             .function()
             .map(|callee| self.local_functions(&callee))
             .unwrap_or_default();
-        for body in functions.iter().filter_map(|function| function.body().ok()) {
-            self.trace_result(&body, part, visited, origins);
+        for function in functions {
+            traced.next.push(Step::Result(function, part));
         }
         let Some(site) = self.calls.spanning(ast_span(call)) else {
             return;
@@ -350,11 +402,11 @@ impl<'a> Environments<'a> {
         let values = argument_values(call).collect::<Vec<_>>();
         if site.callee == "setNames" {
             for value in &values {
-                self.trace(value, part, visited, origins);
+                self.trace(value, part, traced);
             }
         }
         if !is_base_call(self.context, site) {
-            origins.calls.push((site.id(), part));
+            traced.origins.calls.push((site.id(), part));
             return;
         }
         if applies_a_function(&site.callee)
@@ -362,79 +414,81 @@ impl<'a> Environments<'a> {
                 .applied_base_function(call, &site.callee)
                 .is_some_and(|name| returns_a_frame(&name))
         {
-            origins.is_caller = true;
+            traced.origins.is_caller = true;
             return;
         }
         match (site.callee.as_str(), part) {
             ("append" | "c" | "list" | "pairlist", ValuePart::Member) => {
                 for value in &values {
-                    self.trace(value, ValuePart::Whole, visited, origins);
-                    self.trace(value, ValuePart::Member, visited, origins);
+                    self.trace(value, ValuePart::Whole, traced);
+                    self.trace(value, ValuePart::Member, traced);
                 }
             }
-            ("parent.frame", ValuePart::Whole) | ("sys.frames", _) => origins.is_caller = true,
-            ("environment", ValuePart::Whole) if values.is_empty() => origins.is_own = true,
-            ("globalenv", ValuePart::Whole) => origins.is_global = true,
+            ("parent.frame", ValuePart::Whole) | ("sys.frames", _) => {
+                traced.origins.is_caller = true;
+            }
+            ("environment", ValuePart::Whole) if values.is_empty() => traced.origins.is_own = true,
+            ("globalenv", ValuePart::Whole) => traced.origins.is_global = true,
             ("sys.frame", ValuePart::Whole) => match values.first() {
                 Some(value) if value.syntax().text_trimmed() == "sys.nframe()" => {
-                    origins.is_own = true;
+                    traced.origins.is_own = true;
                 }
                 Some(value) if value.syntax().text_trimmed() != "0" => {
-                    origins.is_caller = true;
+                    traced.origins.is_caller = true;
                 }
-                _ => origins.is_global = true,
+                _ => traced.origins.is_global = true,
             },
             ("as.environment" | "pos.to.env", ValuePart::Whole) => {
                 if let Some(value) = values.first() {
                     if matches!(value, AnyRExpression::AnyRValue(_)) {
-                        origins.is_global = true;
+                        traced.origins.is_global = true;
                     } else {
-                        self.trace(value, part, visited, origins);
+                        self.trace(value, part, traced);
                     }
                 }
             }
             ("parent.env", ValuePart::Whole) => {
-                origins.is_caller |=
+                traced.origins.is_caller |=
                     is_nested(call) || !values.first().is_some_and(encloses_in_the_namespace);
             }
             ("attr", ValuePart::Whole) => {
-                origins.is_caller |= values.iter().skip(1).any(|value| {
+                traced.origins.is_caller |= values.iter().skip(1).any(|value| {
                     static_arg_of(value) == Some(StaticArg::String(".Environment".into()))
                 });
                 if let Some(value) = values.first() {
-                    self.trace(value, ValuePart::Member, visited, origins);
+                    self.trace(value, ValuePart::Member, traced);
                 }
             }
             ("structure", _) => {
                 if let Some(value) = values.first() {
-                    self.trace(value, part, visited, origins);
+                    self.trace(value, part, traced);
                 }
                 if part == ValuePart::Member {
                     for attribute in values.iter().skip(1) {
-                        self.trace(attribute, ValuePart::Whole, visited, origins);
-                        self.trace(attribute, ValuePart::Member, visited, origins);
+                        self.trace(attribute, ValuePart::Whole, traced);
+                        self.trace(attribute, ValuePart::Member, traced);
                     }
                 }
             }
             ("as.list", ValuePart::Member) => {
                 for value in &values {
-                    self.trace(value, part, visited, origins);
+                    self.trace(value, part, traced);
                 }
             }
             ("dynGet" | "get" | "get0", _) => {
                 if let Some(StaticArg::String(name)) = values.first().and_then(static_arg_of) {
-                    self.trace_name(name.as_str().to_owned(), part, visited, origins);
+                    traced.next.push(Step::Name(name.as_str().to_owned(), part));
                 }
             }
             ("mget", ValuePart::Member) => {
                 for name in values.first().and_then(literal_names).unwrap_or_default() {
-                    self.trace_name(name.clone(), ValuePart::Whole, visited, origins);
-                    self.trace_name(name, ValuePart::Member, visited, origins);
+                    traced.next.push(Step::Name(name.clone(), ValuePart::Whole));
+                    traced.next.push(Step::Name(name, ValuePart::Member));
                 }
             }
             ("eval" | "eval.parent" | "evalq" | "local", _) => {
                 if let Some(value) = values.first() {
-                    self.trace(value, part, visited, origins);
+                    self.trace(value, part, traced);
                 }
             }
             (
@@ -452,16 +506,16 @@ impl<'a> Environments<'a> {
                 _,
             ) => {
                 for value in &values {
-                    self.trace(value, part, visited, origins);
+                    self.trace(value, part, traced);
                 }
             }
             ("append" | "as.list" | "c" | "list" | "mget" | "pairlist", ValuePart::Whole) => {}
             (name, _) if returns_a_frame(name) || returns_no_argument(name) => {}
             (name, _) => {
                 for value in &values {
-                    self.trace(value, ValuePart::Whole, visited, origins);
+                    self.trace(value, ValuePart::Whole, traced);
                     if part == ValuePart::Member || returns_a_member(name) {
-                        self.trace(value, ValuePart::Member, visited, origins);
+                        self.trace(value, ValuePart::Member, traced);
                     }
                 }
             }

@@ -7,10 +7,11 @@ use crate::Result;
 use crate::analysis::{Need, NodeId, RejectCode};
 use crate::package::{Atom, PackageId, PackageProvider};
 use crate::syntax::{
-    CallArgument, CallSite, CalledFunction, CalleeKind, EnvironmentOrigins, FunctionOrigin,
-    ParsedExpression, Span, StaticArg, ValuePart,
+    CallArgument, CallId, CallSite, CalledFunction, CalleeKind, EnvironmentOrigins, FunctionOrigin,
+    ParsedExpression, PassedEnvironment, Span, StaticArg, ValuePart,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 #[derive(Default)]
 pub(super) struct EnvironmentModel {
@@ -266,6 +267,58 @@ fn is_dots(argument: &CallArgument) -> bool {
         && matches!(&argument.value, Some(StaticArg::Symbol(symbol)) if symbol == "...")
 }
 
+struct CallFlows<'a> {
+    calls: HashMap<CallId, &'a CallSite>,
+    passed: HashMap<CallId, Vec<&'a PassedEnvironment>>,
+    followed: HashMap<(CallId, ValuePart), Rc<Followed>>,
+}
+
+#[derive(Default)]
+struct Followed {
+    known: Reach,
+    parameters: HashSet<(Atom, ValuePart)>,
+    results: HashSet<(CallableId, ValuePart)>,
+}
+
+impl<'a> CallFlows<'a> {
+    fn of(expression: &'a ParsedExpression) -> Self {
+        let mut passed = HashMap::<_, Vec<_>>::new();
+        for pass in &expression.environments.passed {
+            passed.entry(pass.call.clone()).or_default().push(pass);
+        }
+        Self {
+            calls: expression
+                .calls
+                .iter()
+                .map(|call| (call.id(), call))
+                .collect(),
+            passed,
+            followed: HashMap::new(),
+        }
+    }
+}
+
+impl Followed {
+    fn extend(&mut self, other: &Self) {
+        self.known = self.known.or(other.known);
+        self.parameters.extend(other.parameters.iter().cloned());
+        self.results.extend(other.results.iter().cloned());
+    }
+}
+
+impl From<&EnvironmentOrigins> for Followed {
+    fn from(origins: &EnvironmentOrigins) -> Self {
+        Self {
+            known: Reach {
+                is_frame: origins.is_caller,
+                is_global: origins.is_global,
+            },
+            parameters: origins.parameters.iter().cloned().collect(),
+            results: HashSet::new(),
+        }
+    }
+}
+
 impl<P: PackageProvider> AnalyzerState<P> {
     pub(super) fn observe_environments(
         &self,
@@ -273,6 +326,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
         expression: &ParsedExpression,
     ) -> Result<()> {
         let flows = &expression.environments;
+        let mut call_flows = CallFlows::of(expression);
         let mut written = Vec::new();
         for write in &flows.written {
             if let Some(call) = expression.calls.spanning(write.span)
@@ -284,11 +338,11 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 kind: WriteKind::Performed,
                 operation: write.operation.clone(),
                 span: write.span.in_source(site.source),
-                sources: self.environment_sources(site, expression, &write.origins)?,
+                sources: self.environment_sources(site, &mut call_flows, &write.origins)?,
             });
         }
         for handed in &flows.handed {
-            let mut sources = self.environment_sources(site, expression, &handed.origins)?;
+            let mut sources = self.environment_sources(site, &mut call_flows, &handed.origins)?;
             sources.known.is_frame |= handed.origins.is_own;
             written.push(Write {
                 kind: WriteKind::LeftToAnUnidentifiedFunction,
@@ -299,13 +353,13 @@ impl<P: PackageProvider> AnalyzerState<P> {
         }
         let mut passed = Vec::new();
         for pass in &flows.passed {
-            let Some(call) = expression.calls.iter().find(|call| call.id() == pass.call) else {
+            let Some(call) = call_flows.calls.get(&pass.call).copied() else {
                 continue;
             };
             if !self.guards_active(site, &call.guards, &call.span.in_source(site.source))? {
                 continue;
             }
-            let mut sources = self.environment_sources(site, expression, &pass.origins)?;
+            let mut sources = self.environment_sources(site, &mut call_flows, &pass.origins)?;
             sources.known.is_frame |= pass.origins.is_own;
             let fact = self.resolved_call(
                 site.source,
@@ -343,7 +397,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
             defaults.push(DefaultValue {
                 parameter: default.parameter.as_str().to_owned(),
                 part: default.part,
-                sources: self.environment_sources(site, expression, &default.origins)?,
+                sources: self.environment_sources(site, &mut call_flows, &default.origins)?,
             });
         }
         let is_binding = self.need_node(&Need::Binding {
@@ -356,8 +410,8 @@ impl<P: PackageProvider> AnalyzerState<P> {
         } else {
             (&nothing, &nothing)
         };
-        let returned = self.environment_sources(site, expression, returned)?;
-        let returned_members = self.environment_sources(site, expression, returned_members)?;
+        let returned = self.environment_sources(site, &mut call_flows, returned)?;
+        let returned_members = self.environment_sources(site, &mut call_flows, returned_members)?;
         let dispatches = expression
             .calls
             .iter()
@@ -395,17 +449,40 @@ impl<P: PackageProvider> AnalyzerState<P> {
     fn environment_sources(
         &self,
         site: ParsedSite<'_>,
-        expression: &ParsedExpression,
+        flows: &mut CallFlows<'_>,
         origins: &EnvironmentOrigins,
     ) -> Result<Sources> {
-        let mut followed = origins.clone();
-        let mut results = Vec::new();
-        let mut next = 0;
-        while let Some((producer, part)) = followed.calls.get(next).cloned() {
-            next += 1;
-            let Some(call) = expression.calls.iter().find(|call| call.id() == producer) else {
+        let mut followed = Followed::from(origins);
+        for producer in &origins.calls {
+            followed.extend(&*self.follow(site, flows, producer)?);
+        }
+        Ok(Sources {
+            known: followed.known,
+            parameters: followed.parameters.into_iter().collect(),
+            results: followed.results.into_iter().collect(),
+        })
+    }
+
+    fn follow(
+        &self,
+        site: ParsedSite<'_>,
+        flows: &mut CallFlows<'_>,
+        first: &(CallId, ValuePart),
+    ) -> Result<Rc<Followed>> {
+        if let Some(followed) = flows.followed.get(first) {
+            return Ok(Rc::clone(followed));
+        }
+        let mut followed = Followed::default();
+        let mut seen = HashSet::new();
+        let mut pending = vec![first.clone()];
+        while let Some(producer) = pending.pop() {
+            let Some(call) = flows.calls.get(&producer.0).copied() else {
                 continue;
             };
+            if !seen.insert(producer.clone()) {
+                continue;
+            }
+            let (id, part) = producer;
             let target = self.call_target(
                 site.source,
                 site.package,
@@ -414,28 +491,23 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 call,
             )?;
             if let Some(callee) = target {
-                results.push((callee, part));
+                followed.results.insert((callee, part));
                 continue;
             }
             if hides_its_function(call) {
                 continue;
             }
-            let passed = expression.environments.passed.iter().filter(|pass| {
-                pass.call == producer && (part == ValuePart::Member || pass.part == part)
-            });
-            for pass in passed {
-                followed.is_caller |= pass.origins.is_own;
-                followed.extend(pass.origins.clone());
+            for pass in flows.passed.get(&id).into_iter().flatten() {
+                if part == ValuePart::Member || pass.part == part {
+                    followed.known.is_frame |= pass.origins.is_own;
+                    followed.extend(&Followed::from(&pass.origins));
+                    pending.extend(pass.origins.calls.iter().cloned());
+                }
             }
         }
-        Ok(Sources {
-            known: Reach {
-                is_frame: followed.is_caller,
-                is_global: followed.is_global,
-            },
-            parameters: followed.parameters,
-            results,
-        })
+        let followed = Rc::new(followed);
+        flows.followed.insert(first.clone(), Rc::clone(&followed));
+        Ok(followed)
     }
 
     pub(super) fn settle_environment_writes(&self) {
