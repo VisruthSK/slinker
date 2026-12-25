@@ -214,12 +214,27 @@ impl LinkedFixture {
         fixture
     }
 
+    pub fn reinstalled(self) -> Self {
+        for library in ["original", "absent", "installed"] {
+            fs::remove_dir_all(self.directory.path().join(library)).expect("installed library");
+        }
+        self
+    }
+
     pub fn install_with(&mut self, name: &'static str, value: &'static str) {
         self.install_variable = Some((name, value));
     }
 
     pub fn save_root_sysdata(&self, code: &str) {
-        let path = self.root.join("R/sysdata.rda");
+        self.save_sysdata(&self.root, code);
+    }
+
+    pub fn save_linked_sysdata(&self, code: &str) {
+        self.save_sysdata(&self.linked, code);
+    }
+
+    fn save_sysdata(&self, package: &Path, code: &str) {
+        let path = package.join("R/sysdata.rda");
         let path = path.to_string_lossy().replace('\\', "/");
         run_r(
             &self.r_home,
@@ -332,9 +347,13 @@ impl LinkedFixture {
         run_r(&self.r_home, &library, behavior);
     }
 
-    pub fn assert_behavior(&self, behavior: &str) {
+    pub fn assert_original_behavior(&self, behavior: &str) {
         let original = self.library("original", &[&self.linked, &self.root]);
         run_r(&self.r_home, &original, behavior);
+    }
+
+    pub fn assert_behavior(&self, behavior: &str) {
+        self.assert_original_behavior(behavior);
         self.assert_generated_behavior_in_every_state(behavior);
     }
 

@@ -166,7 +166,8 @@ tables <- list()
     names(table$removed),
     table$stored
   )
-  homeless <- structure(character(length(arriving)), names = arriving)
+  homeless <- c(table$declared, arriving)
+  homeless <- structure(character(length(homeless)), names = homeless)
   setNamespaceInfo(
     namespace,
     "imports",

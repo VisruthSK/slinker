@@ -121,10 +121,10 @@ fn names_table(program: &ProgramIr, namespace: &Namespace) -> RExpr {
         &[]
     }
     .iter()
-    .map(|import| &import.local)
+    .map(|import| import.local.as_str())
     .collect::<BTreeSet<_>>();
     for (local, slot) in &namespace.imports {
-        if declared.contains(local) {
+        if declared.contains(local.as_str()) {
             continue;
         }
         match slot {
@@ -178,20 +178,21 @@ fn names_table(program: &ProgramIr, namespace: &Namespace) -> RExpr {
             )
         )
     }));
-    let stored = |wanted: BindingOrigin| {
+    let stored = |sysdata: bool| {
         r_vector(namespace.bindings.iter().filter_map(|(name, &binding)| {
-            matches!(program.binding(binding).state, LinkBindingState::Payload { origin, .. } if origin == wanted)
+            matches!(program.binding(binding).state, LinkBindingState::Payload { origin, .. } if matches!(origin, BindingOrigin::Sysdata { .. }) == sysdata)
                 .then_some(name.as_str())
         }))
     };
     RExpr::new(format!(
-        "tables[[{}]] <- list(\n  records = list({records}),\n  direct = list({}),\n  exported = list({}),\n  removed = list({}),\n  stored = {},\n  sysdata = {}\n)",
+        "tables[[{}]] <- list(\n  records = list({records}),\n  direct = list({}),\n  exported = list({}),\n  removed = list({}),\n  declared = {},\n  stored = {},\n  sysdata = {}\n)",
         r_string(&program.package(namespace.package).identity().name),
         sources(direct),
         sources(exported),
         comma_separated(removed),
-        stored(BindingOrigin::Code),
-        stored(BindingOrigin::Sysdata),
+        r_vector(declared.into_iter()),
+        stored(false),
+        stored(true),
     ))
 }
 
@@ -267,7 +268,7 @@ fn comes_from_sysdata(program: &ProgramIr, binding: BindingId) -> bool {
     matches!(
         program.binding(binding).state,
         LinkBindingState::Source {
-            origin: BindingOrigin::Sysdata,
+            origin: BindingOrigin::Sysdata { .. },
             ..
         }
     )
