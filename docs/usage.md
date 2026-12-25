@@ -76,7 +76,7 @@ With the dependency absent, a test that uses it directly is named in the report 
 
 Each test script may run for 30 minutes. `--time-limit SECONDS` changes that. A script that reaches the limit is stopped, and `verify` fails with an error.
 
-The latest full report for each package is saved in slinker's cache, and its path is printed. `--no-file` turns that off. It holds the versions, the digests of the source and the generated package, and every result from both.
+The latest full report for each package is saved in slinker's cache, and its path is printed. `--no-file` turns that off. If the report cannot be saved, the result is still printed, and `verify` fails; with `--json`, the error is in `file_error`. It holds the versions, the digests of the source and the generated package, and every result from both.
 
 ## Analyze
 

@@ -75,7 +75,14 @@ fn package(root: (&str, &str), tests: &[(&str, &str)]) -> LinkedFixture {
 }
 
 fn verify(fixture: &LinkedFixture, options: &[&str]) -> Verified {
-    let cache = tempfile::tempdir().expect("cache");
+    verify_with_cache(fixture, options, tempfile::tempdir().expect("cache"))
+}
+
+fn verify_with_cache(
+    fixture: &LinkedFixture,
+    options: &[&str],
+    cache: tempfile::TempDir,
+) -> Verified {
     let mut arguments: Vec<OsString> = vec!["verify".into(), "--lib".into()];
     arguments.push(fixture.build_library().into());
     arguments.extend(user_library_arguments());
@@ -208,6 +215,30 @@ fn verify_rejects_an_original_that_fails_its_own_tests() {
 fn verify_rejects_tests_that_change_between_runs() {
     let fixture = package(ROOT, &[("random.R", "library(linkroot)\nrunif(1)\n")]);
     verify(&fixture, &[]).assert_fails("give different results each time");
+}
+
+#[test]
+fn verify_prints_the_result_when_the_report_cannot_be_saved() {
+    let fixture = package(ROOT, &[("four.R", "library(linkroot)\nfour()\n")]);
+    let run = |options: &[&str]| {
+        let cache = tempfile::tempdir().expect("cache");
+        fs::write(cache.path().join("verify"), "not a directory").expect("block the reports");
+        let verified = verify_with_cache(&fixture, options, cache);
+        assert!(!verified.output.status.success(), "{}", verified.stdout());
+        verified
+    };
+    let text = run(&[]);
+    assert!(text.stdout().contains("behaves the same without linkdep"));
+    assert!(!text.stdout().contains("full report"));
+    assert!(text.stderr().contains("linkroot.json"), "{}", text.stderr());
+
+    let json = run(&["--json"]);
+    let report = json.json();
+    assert_eq!(report["status"], "same");
+    assert!(report["file"].is_null());
+    let error = report["file_error"].as_str().expect("the failed save");
+    assert!(error.contains("linkroot.json"), "{error}");
+    assert_eq!(json.stderr(), "");
 }
 
 #[test]
