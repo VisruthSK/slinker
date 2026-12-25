@@ -773,6 +773,8 @@ impl<P: PackageProvider> AnalyzerState<P> {
             "library"
                 | "eval"
                 | "evalq"
+                | "eval.parent"
+                | "Recall"
                 | "require"
                 | "requireNamespace"
                 | "loadNamespace"
@@ -928,9 +930,13 @@ impl<P: PackageProvider> AnalyzerState<P> {
             return self.reflective_lookup(site, parsed, expression, call, formals, target);
         }
         match call.callee.as_str() {
-            "eval" => self.diagnostic(
+            "Recall" => self.record_escape(CallableId {
+                package: current,
+                binding: binding.into(),
+            })?,
+            "eval" | "eval.parent" => self.diagnostic(
                 from, current, Some(binding), RejectCode::SemanticAmbiguity,
-                "eval() executable code and environment are not established by the target frontend",
+                format!("{}() executable code and environment are not established by the target frontend", call.callee),
                 Some(call.span.in_source(site.source)),
             ),
             "call" | "as.name" | "as.symbol" => {

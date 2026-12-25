@@ -3,14 +3,14 @@ use super::invocation::{ClassDomain, Invocation, InvocationModel};
 use super::resolution::{BindingTarget, Resolution};
 use super::state::{AnalyzerState, ParsedSite};
 use crate::analysis::{EdgeKind, Need, NodeId, RejectCode};
+use crate::package::EnvironmentLabel;
 use crate::package::PackageAvailability;
 use crate::package::PackageImage;
-use crate::package::{Atom, EnvironmentLabel};
 use crate::package::{
     BindingName, ClassName, DispatchCallee, DispatchObservation, GenericName, ImportSpec,
     ObjectImage, PackageId, PackageProvider,
 };
-use crate::syntax::{CallSite, ParsedRFile, Span, StaticArg};
+use crate::syntax::{CallSite, ParsedExpression, ParsedRFile, Span, StaticArg};
 use crate::{Error, Result};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -179,6 +179,13 @@ impl S3Model {
             .into_iter()
             .flatten()
             .flatten()
+            .flat_map(|class| {
+                let implicit = implicit_classes(&class);
+                implicit
+                    .iter()
+                    .map(|class| (*class).to_owned())
+                    .chain([class])
+            })
             .chain(std::iter::once("default".to_owned()))
             .map(ClassName::from)
             .collect::<BTreeSet<_>>();
@@ -394,7 +401,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
         &self,
         site: ParsedSite<'_>,
         parsed: &ParsedRFile,
-        parameters: Option<&[Atom]>,
+        expression: Option<&ParsedExpression>,
         call: &CallSite,
     ) -> Result<()> {
         let (from, current, binding) = (site.node, site.package, site.binding);
@@ -427,7 +434,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
             return Ok(());
         }
         for generic in generics {
-            self.observe_generic(site, parameters, call, &generic)?;
+            self.observe_generic(site, expression, call, &generic)?;
         }
         Ok(())
     }
@@ -435,7 +442,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
     fn observe_generic(
         &self,
         site: ParsedSite<'_>,
-        parameters: Option<&[Atom]>,
+        expression: Option<&ParsedExpression>,
         call: &CallSite,
         generic: &str,
     ) -> Result<()> {
@@ -443,6 +450,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
         let namespace_generic = site
             .lexical_environment
             .is_namespace_of(&self.packages.name(current));
+        let parameters = expression.map(|expression| expression.parameters.as_slice());
         let selector = match (
             parameters,
             matched_arg_index(call, &["generic", "object"], "object")
@@ -466,7 +474,15 @@ impl<P: PackageProvider> AnalyzerState<P> {
             binding: binding.into(),
         };
         let definition = selector
-            .filter(|_| namespace_generic)
+            .filter(|selector| {
+                namespace_generic
+                    && expression.is_some_and(|expression| {
+                        expression.fixed_names.contains(selector)
+                            && expression
+                                .frame
+                                .is_some_and(|frame| frame.scope == call.scope)
+                    })
+            })
             .map(|selector| GenericDefinition {
                 callable,
                 selector: selector.as_str().to_owned(),
@@ -674,6 +690,26 @@ fn selector_domain(invocation: &Invocation, definition: &GenericDefinition) -> C
         .argument_for(&definition.formals, &definition.selector)?
         .classes
         .clone()
+}
+
+fn implicit_classes(class: &str) -> &'static [&'static str] {
+    match class {
+        "integer" | "double" | "numeric" => &["integer", "double", "numeric"],
+        "matrix" | "array" => &[
+            "array",
+            "character",
+            "complex",
+            "double",
+            "expression",
+            "integer",
+            "list",
+            "logical",
+            "matrix",
+            "numeric",
+            "raw",
+        ],
+        _ => &[],
+    }
 }
 
 fn method_class<'a>(binding: &'a str, generic: &str) -> Option<&'a str> {
