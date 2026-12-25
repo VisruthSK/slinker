@@ -20,6 +20,7 @@ mod load_hooks;
 mod load_members;
 mod load_methods;
 mod native_soundness;
+mod non_function_callees;
 mod primitive_dispatch;
 mod private_options;
 mod publication;

@@ -1,11 +1,21 @@
 use super::graph::NodeId;
 use crate::package::{BindingName, PackageId};
 use crate::syntax::Span;
+use std::collections::BTreeSet;
 
 #[derive(Default)]
 pub(super) struct DynamicNames {
     creators: Vec<NameCreator>,
     unresolved: Vec<UnresolvedName>,
+    skipped: BTreeSet<SkippedValue>,
+    stored: BTreeSet<BindingName>,
+}
+
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct SkippedValue {
+    pub(super) package: PackageId,
+    pub(super) name: BindingName,
+    pub(super) is_imported: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -78,6 +88,29 @@ impl DynamicNames {
 
     pub(super) fn can_create(&self, name: &BindingName) -> bool {
         self.creators.iter().any(|creator| creator.can_bind(name))
+    }
+
+    pub(super) fn observe_skipped_value(&mut self, value: SkippedValue) {
+        self.skipped.insert(value);
+    }
+
+    pub(super) fn observe_store(&mut self, name: BindingName) {
+        self.stored.insert(name);
+    }
+
+    pub(super) fn uncertain_values(&self) -> Vec<SkippedValue> {
+        self.skipped
+            .iter()
+            .filter(|value| {
+                value.is_imported
+                    || self.stored.contains(&value.name)
+                    || self.creators.iter().any(|creator| {
+                        creator.operation != CreatorOperation::DynLibRegistration
+                            && creator.can_bind(&value.name)
+                    })
+            })
+            .cloned()
+            .collect()
     }
 
     pub(super) fn observe_unresolved(&mut self, name: UnresolvedName) {

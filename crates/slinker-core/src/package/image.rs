@@ -226,6 +226,17 @@ impl ObjectImage {
         )
     }
 
+    pub fn is_value(&self) -> bool {
+        !self.is_function()
+            && !matches!(
+                self.object_kind,
+                ObjectKind::Promise
+                    | ObjectKind::ActiveBinding
+                    | ObjectKind::Unsupported(_)
+                    | ObjectKind::Unavailable
+            )
+    }
+
     pub fn closures_run_by_calling(&self, member: &str) -> Option<Vec<&EmbeddedClosureSource>> {
         let position = *self.uniquely_named_closures.get(member)?;
         let holds_other_code = !self.primitive_dispatch.is_empty()

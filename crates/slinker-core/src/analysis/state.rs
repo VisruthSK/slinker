@@ -251,6 +251,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     continue;
                 }
                 self.settle_namespace_mutations()?;
+                self.settle_skipped_values();
                 return self.settle_loaded_queries();
             }
             for resource in resources {

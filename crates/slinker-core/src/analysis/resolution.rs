@@ -60,6 +60,12 @@ impl MetadataBinding {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Lookup {
+    AnyObject,
+    Function,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) enum BindingTarget {
     Base,
@@ -136,7 +142,12 @@ impl<P: PackageProvider> AnalyzerState<P> {
         indexed: impl Iterator<Item = &'a BindingName>,
     ) -> Result<BTreeSet<BindingName>> {
         self.seal_namespace(package)?;
-        let mut shadowed = indexed.cloned().collect::<BTreeSet<_>>();
+        let mut shadowed = BTreeSet::new();
+        for name in indexed {
+            if !self.holds_value(package, name)? {
+                shadowed.insert(name.clone());
+            }
+        }
         shadowed.extend(
             self.loaded(package)?
                 .namespace
@@ -199,7 +210,15 @@ impl<P: PackageProvider> AnalyzerState<P> {
             else {
                 break;
             };
-            extra_shadowed.extend(private.bindings.keys().cloned());
+            extra_shadowed.extend(
+                private
+                    .bindings
+                    .iter()
+                    .filter(|(name, binding)| {
+                        !self.packages.is_base_binding(name) || !binding.object.is_value()
+                    })
+                    .map(|(name, _)| name.clone()),
+            );
             current = Some(private.parent.clone());
         }
 
@@ -225,6 +244,41 @@ impl<P: PackageProvider> AnalyzerState<P> {
         lexical_environment: &EnvironmentLabel,
         name: &str,
     ) -> Result<Resolution> {
+        self.resolve_lexically(current, image, lexical_environment, name, Lookup::AnyObject)
+    }
+
+    pub(super) fn resolve_function_name(
+        &self,
+        current: PackageId,
+        image: &PackageImage,
+        lexical_environment: &EnvironmentLabel,
+        name: &str,
+    ) -> Result<Resolution> {
+        self.resolve_lexically(current, image, lexical_environment, name, Lookup::Function)
+    }
+
+    pub(super) fn holds_value(&self, package: PackageId, name: &str) -> Result<bool> {
+        if self.packages.name(package) == "base"
+            || !self.packages.is_base_binding(name)
+            || !self.image(package)?.index.binding_names.contains(name)
+        {
+            return Ok(false);
+        }
+        Ok(self
+            .packages
+            .binding_image(package, name)?
+            .binding(name)
+            .is_some_and(|binding| binding.object.is_value()))
+    }
+
+    fn resolve_lexically(
+        &self,
+        current: PackageId,
+        image: &PackageImage,
+        lexical_environment: &EnvironmentLabel,
+        name: &str,
+        lookup: Lookup,
+    ) -> Result<Resolution> {
         let _span = profile::span(Probe::ResolveLexicalName);
         let mut environment = lexical_environment.clone();
         let mut checkpoint: Option<EnvironmentLabel> = None;
@@ -240,7 +294,11 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 steps = 0;
             }
             if let Some(private) = image.private_environment(&environment) {
-                if private.bindings.contains_key(name) {
+                if private.bindings.get(name).is_some_and(|binding| {
+                    lookup == Lookup::AnyObject
+                        || !self.packages.is_base_binding(name)
+                        || !binding.object.is_value()
+                }) {
                     return Ok(Resolution::Static(BindingTarget::Private {
                         package: current,
                         environment: private.id.clone(),
@@ -254,10 +312,10 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 EnvironmentLabel::Namespace(package)
                     if package.as_str() == self.packages.name(current).as_str() =>
                 {
-                    self.resolve_name(current, image, name)
+                    self.resolve_in_namespace(current, image, name, lookup)
                 }
                 EnvironmentLabel::Namespace(package) => {
-                    self.resolve_foreign_namespace(package, name)
+                    self.resolve_foreign_namespace(package, name, lookup)
                 }
                 EnvironmentLabel::Base if self.packages.is_base_binding(name) => {
                     Ok(Resolution::Static(BindingTarget::Base))
@@ -267,7 +325,12 @@ impl<P: PackageProvider> AnalyzerState<P> {
         }
     }
 
-    fn resolve_foreign_namespace(&self, package: &str, name: &str) -> Result<Resolution> {
+    fn resolve_foreign_namespace(
+        &self,
+        package: &str,
+        name: &str,
+        lookup: Lookup,
+    ) -> Result<Resolution> {
         let Some(foreign) = self.packages.resolve(package)? else {
             return Ok(Resolution::OpenDynamic(OpenReason::MissingPackage {
                 package: package.into(),
@@ -282,7 +345,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
             }));
         }
         let foreign_image = self.image(foreign)?;
-        self.resolve_name(foreign, &foreign_image, name)
+        self.resolve_in_namespace(foreign, &foreign_image, name, lookup)
     }
 
     pub(super) fn resolve_name(
@@ -291,6 +354,16 @@ impl<P: PackageProvider> AnalyzerState<P> {
         image: &PackageImage,
         name: &str,
     ) -> Result<Resolution> {
+        self.resolve_in_namespace(current, image, name, Lookup::AnyObject)
+    }
+
+    fn resolve_in_namespace(
+        &self,
+        current: PackageId,
+        image: &PackageImage,
+        name: &str,
+        lookup: Lookup,
+    ) -> Result<Resolution> {
         self.seal_namespace(current)?;
         if let Some(binding) = MetadataBinding::of(name) {
             return Ok(Resolution::Static(BindingTarget::Metadata {
@@ -298,7 +371,10 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 binding,
             }));
         }
-        if image.index.binding_names.contains(name) || self.namespace_declares(current, name) {
+        let skips_value = lookup == Lookup::Function && self.holds_value(current, name)?;
+        if !skips_value
+            && (image.index.binding_names.contains(name) || self.namespace_declares(current, name))
+        {
             return Ok(Resolution::Static(BindingTarget::Namespace {
                 package: current,
                 binding: name.into(),
