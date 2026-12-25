@@ -22,6 +22,12 @@ const SAMPLE: &[Sampled] = &[
     cran("labeling", Reason::FewBlockers),
     cran("DBI", Reason::FewBlockers),
     cran("whisker", Reason::FewBlockers),
+    cran("betaDelta", Reason::Uses("numDeriv")),
+    cran("chandwich", Reason::Uses("numDeriv")),
+    cran("kinematics", Reason::Uses("numDeriv")),
+    cran("arkdb", Reason::Uses("DBI")),
+    cran("gpkg", Reason::Uses("DBI")),
+    cran("qryflow", Reason::Uses("DBI")),
     cran("config", Reason::Popular),
     cran("forcats", Reason::Popular),
     cran("here", Reason::Popular),
@@ -53,18 +59,20 @@ enum Reason {
     Links,
     Blocks,
     FewBlockers,
+    Uses(&'static str),
     Popular,
     FailingControl,
 }
 
 impl Reason {
-    fn describe(self) -> &'static str {
+    fn describe(self) -> String {
         match self {
-            Self::Links => "known to link",
-            Self::Blocks => "known to block",
-            Self::FewBlockers => "few or no known blockers",
-            Self::Popular => "widely used",
-            Self::FailingControl => "authored control, not on CRAN",
+            Self::Links => "known to link".into(),
+            Self::Blocks => "known to block".into(),
+            Self::FewBlockers => "few or no known blockers".into(),
+            Self::Uses(package) => format!("small and needs {package}"),
+            Self::Popular => "widely used".into(),
+            Self::FailingControl => "authored control, not on CRAN".into(),
         }
     }
 }

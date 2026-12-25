@@ -1,6 +1,14 @@
 name: CRAN census
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/census.yml
+      - Cargo.lock
+      - Cargo.toml
+      - crates/**
+      - vendor/**
   pull_request:
     paths:
       - .github/workflows/census.yml
