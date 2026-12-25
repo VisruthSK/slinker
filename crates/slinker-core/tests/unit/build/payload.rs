@@ -24,7 +24,7 @@ fn program() -> ProgramIr {
             [("value".into(), MaterializedSlot::Payload)],
         )
         .namespace;
-    let load = builder.root_load(namespace);
+    let load = builder.root_load(namespace, Vec::new());
     builder.finish(RootArtifactIr {
         description: None,
         exports: Default::default(),
