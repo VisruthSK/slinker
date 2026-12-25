@@ -68,7 +68,7 @@ slinker verify path/to/rootpkg --json --no-file
 
 `verify` builds the package in a temporary directory and runs the package's own tests, the scripts in `tests`, on the original and on the generated package. It does this with the removed dependencies absent, installed and already loaded, and compares every result in order. It exits zero only when all of them match.
 
-Results from testthat are compared one by one: test, kind and message. Other scripts are compared by the output they print. Only memory addresses, temporary paths and printed time differences are ignored. testthat and the package's `Suggests` must be installed where slinker looks for packages.
+Results from testthat are compared one by one: test, kind and message. That includes tests a script runs directly, without `test_check()`. Other scripts are compared by the output they print. Only memory addresses, temporary paths and printed time differences are ignored. testthat, the package's `Suggests` and every package named by `--external` or `--link` must be installed where slinker looks for packages. A package chosen with `--link` counts as a removed dependency.
 
 With the dependency absent, a test that uses it directly is named in the report and left out. The rest still count.
 

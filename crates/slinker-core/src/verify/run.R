@@ -59,6 +59,7 @@ function(package, libraries, removed, state, script, record) {
       testthat.default_check_reporter = recorder,
       testthat.default_reporter = recorder
     )
+    testthat::set_reporter(recorder$new())
   })
 
   add("expressions", length(parse(script, keep.source = FALSE)))

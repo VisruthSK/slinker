@@ -164,6 +164,7 @@ impl Staged {
             &target.libraries,
             &target.r_home,
             root.join("build"),
+            options,
         )?;
         let staged = Self {
             root,
