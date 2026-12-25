@@ -30,7 +30,7 @@ a blocker.
 
 ## Original suites in CI
 
-Start with the [CRAN harness](../crates/slinker-cli/tests/cran_packages.rs).
+Start with the [CRAN harness](../crates/slinker-cli/tests/suite/cran_packages.rs).
 It provisions packages, runs selected original checks and asserts expected blockers.
 Keep those cases. Add positive cases that exercise actual dependency removal.
 Choose a small reproducible set with meaningful upstream tests. Record any source

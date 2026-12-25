@@ -24,7 +24,7 @@ as an unmodified CRAN package. Publish the selection rule and sample size.
 
 Use the [0.1.0 differential testing brief](differential-testing.md) for comparing
 the original suites and minimizing discrepancies. Reuse provisioning and original-package checks from the
-[CRAN harness](../crates/slinker-cli/tests/cran_packages.rs). Its current cases expect
+[CRAN harness](../crates/slinker-cli/tests/suite/cran_packages.rs). Its current cases expect
 blocked builds and some have no original checks. They cannot establish a successful
 reconstruction. Keep those regressions intact while adding positive comparisons.
 
