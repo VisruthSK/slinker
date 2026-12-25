@@ -373,7 +373,8 @@ impl<P: PackageProvider> AnalyzerState<P> {
         }
         let skips_value = lookup == Lookup::Function && self.holds_value(current, name)?;
         if !skips_value
-            && (image.index.binding_names.contains(name) || self.namespace_declares(current, name))
+            && (image.index.binding_names.contains(name)
+                || self.namespace_declares(current, name)?)
         {
             return Ok(Resolution::Static(BindingTarget::Namespace {
                 package: current,
@@ -463,7 +464,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
             return Ok(None);
         }
         self.seal_namespace(package)?;
-        if self.namespace_declares(package, binding)
+        if self.namespace_declares(package, binding)?
             || self
                 .loaded(package)?
                 .native_bindings

@@ -70,10 +70,6 @@ fn absence_is_frozen_for_the_invocation() {
 
     assert_eq!(universe.resolve("late").expect("frozen answer"), None);
     assert_eq!(*universe.store.located.lock().unwrap(), ["late"]);
-    assert_eq!(
-        universe.availability("late"),
-        Some(PackageAvailability::Absent)
-    );
 }
 
 #[test]

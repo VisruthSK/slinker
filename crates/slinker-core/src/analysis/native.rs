@@ -204,7 +204,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
             return self.resolve_lexical_name(current, image, lexical_environment, &callable.name);
         };
         let binding = callable.name.clone();
-        Ok(match self.packages.resolve(name)? {
+        Ok(match self.program_package(current, name)? {
             None => Resolution::OpenDynamic(OpenReason::MissingPackage {
                 package: name.as_str().into(),
                 binding: Some(callable.name.as_str().into()),

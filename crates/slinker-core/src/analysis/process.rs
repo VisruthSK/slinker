@@ -4,10 +4,11 @@ use super::dynamic_names::{CreatedName, CreatorOperation, NameCreator};
 use super::load_classes::S3Method;
 use super::need::WorkKey;
 use super::parse_cache::ParseState;
+use super::reflection::{LinkedRead, ProcessObservation};
 use super::resolution::{BindingTarget, OpenReason, ReferenceUse, Resolution};
 use super::s3::{CallableId, callable_target};
 use super::scheduler::Claim;
-use super::state::{AnalyzerState, ParseRequest, ParsedSite};
+use super::state::{AnalyzerState, CodeHolder, ParseRequest, ParsedSite};
 use crate::analysis::{EdgeKind, LifecycleHook, Need, NodeId, RejectCode};
 use crate::ir::ExternalBindingAccess;
 use crate::package::EnvironmentLabel;
@@ -159,7 +160,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
         if binding != ".onLoad" && image.index.lifecycle.on_load {
             self.ensure_on_load_analyzed(id)?;
         }
-        if self.namespace_declares(id, binding) && !image.index.binding_names.contains(binding) {
+        if self.namespace_declares(id, binding)? && !image.index.binding_names.contains(binding) {
             let lifecycle = self.need_node(&Need::Lifecycle {
                 package: id,
                 hook: LifecycleHook::OnLoad,
@@ -363,14 +364,23 @@ impl<P: PackageProvider> AnalyzerState<P> {
     }
 
     fn process_closure(&self, site: &ClosureSite<'_>, parsed: &ParsedRFile) -> Result<()> {
-        self.process_parsed(
-            site.node,
-            site.package,
-            site.image,
-            &site.owner.to_string(),
-            &site.closure.environment,
-            parsed,
-        )
+        let binding = site.owner.to_string();
+        let site = ParsedSite {
+            source: parsed.source,
+            node: site.node,
+            package: site.package,
+            image: site.image,
+            binding: &binding,
+            lexical_environment: &site.closure.environment,
+            holder: match site.key {
+                SourceKey::Closure { .. } => CodeHolder::StoredValue,
+                SourceKey::Binding(_) | SourceKey::Private { .. } => CodeHolder::Binding,
+            },
+        };
+        match self.hold_private_options(site, parsed) {
+            Some(remaining) => self.process_facts(site, &remaining),
+            None => self.process_facts(site, parsed),
+        }
     }
 
     fn analyze_closure(&self, site: &ClosureSite<'_>) -> Result<()> {
@@ -474,7 +484,8 @@ impl<P: PackageProvider> AnalyzerState<P> {
             if let EnvironmentLabel::Namespace(name) = environment
                 && name != "base"
                 && self
-                    .known_package(name)
+                    .packages
+                    .resolve(name)?
                     .is_some_and(|package| !self.packages.is_external(package))
             {
                 self.diagnostic(
@@ -508,8 +519,6 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 path: closure.path.clone(),
                 enclosure: closure.environment.clone(),
             };
-            let closure_node = self.need_node(&need);
-            self.value_closures.lock().insert(closure_node);
             self.require(
                 node,
                 need,
@@ -577,29 +586,6 @@ impl<P: PackageProvider> AnalyzerState<P> {
             })?;
         }
         Ok(())
-    }
-
-    fn process_parsed(
-        &self,
-        node: NodeId,
-        package: PackageId,
-        image: &PackageImage,
-        binding: &str,
-        lexical_environment: &EnvironmentLabel,
-        parsed: &ParsedRFile,
-    ) -> Result<()> {
-        let site = ParsedSite {
-            source: parsed.source,
-            node,
-            package,
-            image,
-            binding,
-            lexical_environment,
-        };
-        match self.hold_private_options(site, parsed) {
-            Some(remaining) => self.process_facts(site, &remaining),
-            None => self.process_facts(site, parsed),
-        }
     }
 
     pub(super) fn process_facts(&self, site: ParsedSite<'_>, parsed: &ParsedRFile) -> Result<()> {
@@ -1043,7 +1029,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
             }
             if (!enclosure_known
                 || reference.kind != NameRefKind::External
-                || self.value_closures.lock().contains(&site.node))
+                || site.holder == CodeHolder::StoredValue)
                 && matches!(
                     &resolved,
                     Resolution::OpenDynamic(OpenReason::Unresolved(_))
@@ -1155,7 +1141,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     ReferenceUse::Unrecorded
                 },
             )?;
-            let resolved = match self.known_package(&reference.package) {
+            let resolved = match self.program_package(site.package, &reference.package)? {
                 Some(package) if !self.packages.is_external(package) => None,
                 _ if reference.package.as_str() == "base" => {
                     Some(Resolution::Static(BindingTarget::Base))
@@ -1177,11 +1163,12 @@ impl<P: PackageProvider> AnalyzerState<P> {
             let platform_value = match reference.package.as_str() {
                 "base" => Some(BindingTarget::Base),
                 "methods" | "stats" | "utils" => {
-                    self.known_package(&reference.package)
-                        .map(|package| BindingTarget::External {
+                    self.packages.resolve(&reference.package)?.map(|package| {
+                        BindingTarget::External {
                             package,
                             binding: reference.symbol.as_str().into(),
-                        })
+                        }
+                    })
                 }
                 _ => None,
             };
@@ -1195,7 +1182,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     &reference.span.in_source(site.source),
                 );
             }
-            if let Some(foreign) = self.known_package(&reference.package)
+            if let Some(foreign) = self.program_package(site.package, &reference.package)?
                 && !expression
                     .calls
                     .starting_at(reference.span.start)
@@ -1262,19 +1249,16 @@ impl<P: PackageProvider> AnalyzerState<P> {
             match &read.receiver {
                 NamespaceInfoReceiver::Lexical => {}
                 NamespaceInfoReceiver::Namespace(name) => {
-                    let linked = self
-                        .known_package(name)
-                        .is_some_and(|package| self.packages.role(package) == PackageRole::Linked);
-                    if linked {
-                        self.diagnostic(
-                            site.node,
-                            site.package,
-                            Some(site.binding),
-                            RejectCode::UnsupportedRootTransformation,
-                            format!("reads `.__NAMESPACE__.` field `{field}`, which the synthetic `{name}` namespace does not reproduce"),
-                            Some(read.span.in_source(site.source)),
-                        );
-                    }
+                    self.reflection.lock().linked_reads.push(LinkedRead {
+                        name: name.as_str().into(),
+                        observation: ProcessObservation {
+                            node: site.node,
+                            package: site.package,
+                            binding: site.binding.to_owned(),
+                            operation: format!("reads `.__NAMESPACE__.` field `{field}`, which the synthetic `{name}` namespace does not reproduce"),
+                            span: read.span.in_source(site.source),
+                        },
+                    });
                 }
                 NamespaceInfoReceiver::Computed => {
                     self.reflection.lock().computed_namespace_info_reads.push(
@@ -1582,6 +1566,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
             image,
             binding,
             lexical_environment,
+            holder: _,
         } = site;
         if let Some(value) = &effect.value_symbol
             && !is_r_constant(value)

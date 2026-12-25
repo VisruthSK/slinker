@@ -1,7 +1,7 @@
 use super::arguments::{matched_arg_index, matched_static_arg};
 use super::call::{ResolvedCall, ResolvedCallee};
 use super::parse_cache::ParseState;
-use super::reflection::NamespaceUseObservation;
+use super::reflection::{NamespaceUseObservation, ProcessObservation};
 use super::resolution::{BindingTarget, ReferenceUse, Resolution};
 use super::state::AnalyzerState;
 use crate::Result;
@@ -13,6 +13,8 @@ use crate::syntax::{
     CallId, CallSite, CallableName, FunctionSource, NamespaceUseKind, ReturnedFrame, SourceKey,
     StaticArg, StaticEnvironment,
 };
+
+const UNESTABLISHED_TARGET: &str = "namespace-value target is not established";
 
 enum NamespaceTarget {
     Package(PackageId),
@@ -188,7 +190,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 if call.callee == "assignInNamespace" {
                     if let Some(StaticArg::String(package)) =
                         target.and_then(|argument| call.static_arg(argument))
-                        && let Some(package) = self.known_package(package)
+                        && let Some(package) = self.program_package(mutation.package, package)?
                         && !self.packages.is_external(package)
                         && let Some(StaticArg::String(name)) =
                             matched_static_arg(call, formals, "x")
@@ -311,13 +313,17 @@ impl<P: PackageProvider> AnalyzerState<P> {
     fn namespace_target(&self, observation: &NamespaceUseObservation) -> Result<NamespaceTarget> {
         Ok(match &observation.usage.target {
             StaticEnvironment::Unproved => {
-                if observation.declared_names.as_ref().is_some_and(|names| {
-                    !names.is_empty()
-                        && names.iter().all(|name| {
-                            self.known_package(name)
-                                .is_some_and(|package| self.packages.is_external(package))
-                        })
-                }) {
+                let declared = observation
+                    .declared_names
+                    .iter()
+                    .flatten()
+                    .map(|name| self.program_package(observation.owner, name))
+                    .collect::<Result<Vec<_>>>()?;
+                if !declared.is_empty()
+                    && declared.iter().all(|package| {
+                        package.is_some_and(|package| self.packages.is_external(package))
+                    })
+                {
                     NamespaceTarget::Complete
                 } else {
                     NamespaceTarget::Unproved
@@ -325,7 +331,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
             }
             StaticEnvironment::Namespace(name) if name == "base" => NamespaceTarget::Base,
             StaticEnvironment::Namespace(name) => self
-                .known_package(name)
+                .program_package(observation.owner, name)?
                 .map_or(NamespaceTarget::Unproved, NamespaceTarget::Package),
             StaticEnvironment::TopLevel => self.enclosing_namespace(observation)?,
             StaticEnvironment::Enclosure(sources) => {
@@ -339,7 +345,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                             self.returned_function_target(observation, call)
                         }
                         FunctionSource::TopLevel => {
-                            Ok(self.environment_target(observation.environment.clone()))
+                            self.environment_target(observation.environment.clone())
                         }
                     })
                     .collect::<Result<Vec<_>>>()?
@@ -382,7 +388,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
         else {
             return Ok(NamespaceTarget::Unproved);
         };
-        if let Some(package) = self.rlang_namespace(&fact) {
+        if let Some(package) = self.rlang_namespace(observation.owner, &fact)? {
             return Ok(NamespaceTarget::Package(package));
         }
         if !fact.base() {
@@ -399,20 +405,20 @@ impl<P: PackageProvider> AnalyzerState<P> {
             })
     }
 
-    fn rlang_namespace(&self, fact: &ResolvedCall) -> Option<PackageId> {
+    fn rlang_namespace(&self, owner: PackageId, fact: &ResolvedCall) -> Result<Option<PackageId>> {
         let ResolvedCallee::Established {
             target: Resolution::Static(BindingTarget::External { package, binding }),
             ..
         } = fact.callee()
         else {
-            return None;
+            return Ok(None);
         };
         if self.packages.name(*package) != "rlang" || binding != "ns_env" {
-            return None;
+            return Ok(None);
         }
-        match matched_static_arg(fact.syntax(), &["x"], "x")? {
-            StaticArg::String(name) => self.known_package(name),
-            _ => None,
+        match matched_static_arg(fact.syntax(), &["x"], "x") {
+            Some(StaticArg::String(name)) => self.program_package(owner, name),
+            _ => Ok(None),
         }
     }
 
@@ -450,7 +456,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
         let mut seen = std::collections::HashSet::new();
         while seen.insert(environment.clone()) {
             if matches!(environment, EnvironmentLabel::Namespace(_)) {
-                return Ok(self.environment_target(environment));
+                return self.environment_target(environment);
             }
             let Some(private) = image.private_environment(&environment) else {
                 break;
@@ -460,18 +466,19 @@ impl<P: PackageProvider> AnalyzerState<P> {
         Ok(NamespaceTarget::Unproved)
     }
 
-    fn environment_target(&self, environment: EnvironmentLabel) -> NamespaceTarget {
-        match environment {
+    fn environment_target(&self, environment: EnvironmentLabel) -> Result<NamespaceTarget> {
+        Ok(match environment {
             EnvironmentLabel::Namespace(name) if name == "base" => NamespaceTarget::Base,
             EnvironmentLabel::Namespace(name) => self
-                .known_package(&name)
+                .packages
+                .resolve(&name)?
                 .map_or(NamespaceTarget::Unproved, NamespaceTarget::Package),
             EnvironmentLabel::Base => NamespaceTarget::Base,
             EnvironmentLabel::InstalledPrivate(_) | EnvironmentLabel::Empty => {
                 NamespaceTarget::Complete
             }
             _ => NamespaceTarget::Unproved,
-        }
+        })
     }
 
     fn named_function_target(
@@ -510,9 +517,9 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 .cloned(),
             _ => None,
         };
-        Ok(closure.map_or(NamespaceTarget::Unproved, |closure| {
+        closure.map_or(Ok(NamespaceTarget::Unproved), |closure| {
             self.environment_target(closure.environment)
-        }))
+        })
     }
 
     fn returned_function_target(
@@ -769,13 +776,20 @@ impl<P: PackageProvider> AnalyzerState<P> {
                         Some("looks up a name from the environment of a function call".into());
                 }
                 (NamespaceTarget::Unproved, NamespaceAction::Exists(name))
-                    if !self
-                        .encountered
+                    if name != crate::ir::ROOT_RUNTIME_BINDING
+                        && name != crate::ir::ROOT_ON_LOAD_BINDING =>
+                {
+                    self.reflection
                         .lock()
-                        .iter()
-                        .any(|package| self.packages.role(*package) == PackageRole::Linked)
-                        && name != crate::ir::ROOT_RUNTIME_BINDING
-                        && name != crate::ir::ROOT_ON_LOAD_BINDING => {}
+                        .unestablished_lookups
+                        .push(ProcessObservation {
+                            node: observation.node,
+                            package: observation.owner,
+                            binding: observation.binding.clone(),
+                            operation: UNESTABLISHED_TARGET.into(),
+                            span: usage.span.in_source(observation.source),
+                        });
+                }
                 (
                     NamespaceTarget::Package(package),
                     NamespaceAction::Read(name) | NamespaceAction::Exists(name),
@@ -817,7 +831,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                         Some("namespace value escapes without an established consumer".into());
                 }
                 (NamespaceTarget::Unproved, _) => {
-                    problem = Some("namespace-value target is not established".into());
+                    problem = Some(UNESTABLISHED_TARGET.into());
                 }
             }
             if let Some(problem) = problem {
