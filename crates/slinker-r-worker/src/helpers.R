@@ -56,9 +56,10 @@ invisible(loadNamespace("tools", lib.loc = R.home("library")))
     if (registered && !complete) .Internal(unregisterNamespace(package))
   }, add = TRUE)
   code_db <- file.path(root, "R", package)
+  has_code <- dir.exists(file.path(root, "R"))
   if (
-    !file.exists(paste0(code_db, ".rdx")) ||
-      !file.exists(paste0(code_db, ".rdb"))
+    has_code && (!file.exists(paste0(code_db, ".rdx")) ||
+      !file.exists(paste0(code_db, ".rdb")))
   ) {
     stop(
       sprintf("installed R lazy-load database missing for %s", package),
@@ -86,7 +87,11 @@ invisible(loadNamespace("tools", lib.loc = R.home("library")))
     base:::lazyLoadDBexec(database, install)
     loaded
   }
-  code_database <- load_database(code_db)
+  code_database <- if (has_code) {
+    load_database(code_db)
+  } else {
+    list(environments = new.env(hash = TRUE, parent = emptyenv()))
+  }
   lazy_environments <- list(code = code_database$environments)
   assign(
     ".__NAMESPACE__.",
