@@ -1,7 +1,7 @@
 use object::read::elf::{Dyn, ElfFile, FileHeader, Sym};
 use object::read::macho::{LoadCommandVariant, MachHeader, MachOFile, Nlist};
 use object::read::pe::{ImageNtHeaders, Import as PeImport, PeFile};
-use object::{BinaryFormat, FileKind, LittleEndian, elf, macho};
+use object::{BinaryFormat, FileKind, LittleEndian, Object, ObjectSegment, elf, macho};
 use std::collections::BTreeSet;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -23,6 +23,7 @@ pub(super) struct CompiledLibrary {
     pub(super) exports: BTreeSet<String>,
     pub(super) dependencies: BTreeSet<String>,
     pub(super) search_paths: Vec<String>,
+    pub(super) loaded_data: Vec<Vec<u8>>,
 }
 
 type Read<T> = Result<T, String>;
@@ -35,6 +36,12 @@ fn text(bytes: &[u8]) -> Read<String> {
 
 fn invalid(error: object::Error) -> String {
     error.to_string()
+}
+
+fn loaded_data<'data>(file: &impl Object<'data>) -> Read<Vec<Vec<u8>>> {
+    file.segments()
+        .map(|segment| segment.data().map(<[u8]>::to_vec).map_err(invalid))
+        .collect()
 }
 
 impl CompiledLibrary {
@@ -133,6 +140,7 @@ impl CompiledLibrary {
             exports,
             dependencies,
             search_paths: Vec::new(),
+            loaded_data: loaded_data(file)?,
         })
     }
 
@@ -195,6 +203,7 @@ impl CompiledLibrary {
             exports,
             dependencies,
             search_paths,
+            loaded_data: loaded_data(file)?,
         })
     }
 
@@ -243,6 +252,7 @@ impl CompiledLibrary {
             exports,
             dependencies,
             search_paths,
+            loaded_data: loaded_data(file)?,
         })
     }
 }
