@@ -398,26 +398,49 @@ impl<P: PackageProvider> AnalyzerState<P> {
         expression: &ParsedExpression,
         origins: &EnvironmentOrigins,
     ) -> Result<Sources> {
+        let mut known = Reach {
+            is_frame: origins.is_caller,
+            is_global: origins.is_global,
+        };
+        let mut parameters = origins.parameters.clone();
         let mut results = Vec::new();
-        for (producer, part) in &origins.calls {
-            if let Some(call) = expression.calls.iter().find(|call| call.id() == *producer)
-                && let Some(callee) = self.call_target(
-                    site.source,
-                    site.package,
-                    site.image,
-                    site.lexical_environment,
-                    call,
-                )?
-            {
-                results.push((callee, *part));
+        let mut producers = origins.calls.clone();
+        let mut next = 0;
+        while let Some((producer, part)) = producers.get(next).cloned() {
+            next += 1;
+            let Some(call) = expression.calls.iter().find(|call| call.id() == producer) else {
+                continue;
+            };
+            let target = self.call_target(
+                site.source,
+                site.package,
+                site.image,
+                site.lexical_environment,
+                call,
+            )?;
+            if let Some(callee) = target {
+                results.push((callee, part));
+                continue;
+            }
+            let passed = expression
+                .environments
+                .passed
+                .iter()
+                .filter(|pass| pass.call == producer);
+            for pass in passed {
+                known.is_frame |= pass.origins.is_caller || pass.origins.is_own;
+                known.is_global |= pass.origins.is_global;
+                parameters.extend(pass.origins.parameters.iter().cloned());
+                for producer in &pass.origins.calls {
+                    if !producers.contains(producer) {
+                        producers.push(producer.clone());
+                    }
+                }
             }
         }
         Ok(Sources {
-            known: Reach {
-                is_frame: origins.is_caller,
-                is_global: origins.is_global,
-            },
-            parameters: origins.parameters.clone(),
+            known,
+            parameters,
             results,
         })
     }

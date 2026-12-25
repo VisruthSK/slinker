@@ -234,6 +234,34 @@ fn handing_its_own_frame_to_an_unidentified_function_blocks() {
 }
 
 #[test]
+fn a_frame_that_passes_through_a_base_function_is_followed() {
+    for frame in [
+        "{ me <- environment(); mget('me')[[1]] }",
+        "sys.frames()[[sys.nframe()]]",
+        "rep(list(environment()), 2)[[2]]",
+        "ifelse(TRUE, list(environment()), 1)[[1]]",
+        "lapply(list(environment()), identity)[[1]]",
+        "evalq(environment())",
+        "attr(y ~ x, '.Environment')",
+        "parent.env(new.env())",
+        "(function() parent.env(environment()))()",
+        "utils::head(list(environment()), 1)[[1]]",
+    ] {
+        let fixture = fixture(&format!(
+            "fn <- function(x) 'namespace'\nput <- function(frame) frame$fn <- 'hidden'\nrun <- function() {{ fn <- function(x) 'local'; frame <- {frame}; put(frame); fn(1) }}\n"
+        ));
+        let result = fixture.build();
+        assert!(!result.status.success(), "{frame} was accepted");
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert!(
+            stderr.contains("changes its caller's variables"),
+            "{frame}: {stderr}"
+        );
+        fixture.assert_original_behavior("stopifnot(identical(linkroot::use(), 'namespace'))");
+    }
+}
+
+#[test]
 fn a_method_or_operator_that_changes_the_frame_it_is_given_blocks() {
     for (change, call) in [
         (

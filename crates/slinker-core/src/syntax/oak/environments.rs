@@ -1,15 +1,18 @@
-use super::census::{argument_name, node_name, parameter_name, statement_expressions};
+use super::census::{
+    argument_name, node_name, parameter_name, statement_expressions, static_arg_of,
+};
+use super::declarations::{declaration_call, literal_strings};
 use super::enclosures::{modified_name, replaced_object, replacement_target, replacement_value};
 use super::{OakParseContext, ast_span, is_base_call, outer_function};
 use crate::package::Atom;
 use crate::syntax::facts::{
-    CallArgument, CallSite, CalleeKind, Calls, DefaultEnvironment, EnvironmentFlows,
+    CallArgument, CallId, CallSite, CalleeKind, Calls, DefaultEnvironment, EnvironmentFlows,
     EnvironmentOrigins, HandedEnvironment, PassedEnvironment, SemanticIssue, SemanticIssueKind,
-    ValuePart, WrittenEnvironment,
+    StaticArg, ValuePart, WrittenEnvironment,
 };
 use air_r_syntax::{AnyRExpression, RArgument, RCall, RFunctionDefinition};
 use biome_rowan::{AstNode, AstSeparatedList};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 pub(super) struct Environments<'a> {
     calls: &'a Calls,
@@ -34,7 +37,11 @@ enum Place {
     EachMember,
 }
 
-type Visited = BTreeSet<(String, ValuePart)>;
+#[derive(Default)]
+struct Visited {
+    names: BTreeSet<(String, ValuePart)>,
+    calls: HashSet<(CallId, ValuePart)>,
+}
 
 impl<'a> Environments<'a> {
     pub(super) fn collect(
@@ -163,7 +170,7 @@ impl<'a> Environments<'a> {
 
     fn of_part(&self, expression: &AnyRExpression, part: ValuePart) -> EnvironmentOrigins {
         let mut origins = EnvironmentOrigins::default();
-        self.trace(expression, part, &mut Visited::new(), &mut origins);
+        self.trace(expression, part, &mut Visited::default(), &mut origins);
         origins
     }
 
@@ -252,7 +259,7 @@ impl<'a> Environments<'a> {
         visited: &mut Visited,
         origins: &mut EnvironmentOrigins,
     ) {
-        if !visited.insert((name.clone(), part)) {
+        if !visited.names.insert((name.clone(), part)) {
             return;
         }
         for assigned in self.assigned.get(&name).into_iter().flatten() {
@@ -307,6 +314,17 @@ impl<'a> Environments<'a> {
             origins.calls.push((site.id(), part));
             return;
         }
+        if !visited.calls.insert((site.id(), part)) {
+            return;
+        }
+        if applies_a_function(&site.callee)
+            && self
+                .applied_base_function(call, &site.callee)
+                .is_some_and(|name| returns_a_frame(&name))
+        {
+            origins.is_caller = true;
+            return;
+        }
         match (site.callee.as_str(), part) {
             ("append" | "c" | "list" | "pairlist", ValuePart::Member) => {
                 for value in &values {
@@ -314,7 +332,7 @@ impl<'a> Environments<'a> {
                     self.trace(value, ValuePart::Member, visited, origins);
                 }
             }
-            ("parent.frame", ValuePart::Whole) => origins.is_caller = true,
+            ("parent.frame", ValuePart::Whole) | ("sys.frames", _) => origins.is_caller = true,
             ("environment", ValuePart::Whole) if values.is_empty() => origins.is_own = true,
             ("globalenv", ValuePart::Whole) => origins.is_global = true,
             ("sys.frame", ValuePart::Whole) => match values.first() {
@@ -333,6 +351,38 @@ impl<'a> Environments<'a> {
                     } else {
                         self.trace(value, part, visited, origins);
                     }
+                }
+            }
+            ("parent.env", ValuePart::Whole) => {
+                origins.is_caller |=
+                    is_nested(call) || !values.first().is_some_and(encloses_in_the_namespace);
+            }
+            ("as.list", ValuePart::Member) => {
+                for value in &values {
+                    self.trace(value, part, visited, origins);
+                }
+            }
+            ("dynGet" | "get" | "get0", _) => {
+                if let Some(StaticArg::String(name)) = values.first().and_then(static_arg_of) {
+                    self.trace_name(name.as_str().to_owned(), part, visited, origins);
+                }
+            }
+            ("mget", ValuePart::Member) => {
+                for name in values.first().and_then(literal_names).unwrap_or_default() {
+                    self.trace_name(name.clone(), ValuePart::Whole, visited, origins);
+                    self.trace_name(name, ValuePart::Member, visited, origins);
+                }
+            }
+            ("attr", ValuePart::Whole)
+                if values.iter().skip(1).any(|value| {
+                    static_arg_of(value) == Some(StaticArg::String(".Environment".into()))
+                }) =>
+            {
+                origins.is_caller = true;
+            }
+            ("eval" | "eval.parent" | "evalq" | "local", _) => {
+                if let Some(value) = values.first() {
+                    self.trace(value, part, visited, origins);
                 }
             }
             (
@@ -354,7 +404,14 @@ impl<'a> Environments<'a> {
                     self.trace(value, part, visited, origins);
                 }
             }
-            _ => {}
+            ("append" | "as.list" | "c" | "list" | "mget" | "pairlist", ValuePart::Whole) => {}
+            (name, _) if returns_a_frame(name) || returns_no_argument(name) => {}
+            _ => {
+                for value in &values {
+                    self.trace(value, ValuePart::Whole, visited, origins);
+                    self.trace(value, ValuePart::Member, visited, origins);
+                }
+            }
         }
     }
 
@@ -444,7 +501,8 @@ impl<'a> Environments<'a> {
             "do.call" => ("what", 0),
             "lapply" | "sapply" | "vapply" => ("FUN", 1),
             "eapply" => ("FUN", 1),
-            "apply" | "outer" | "tapply" => ("FUN", 2),
+            "apply" | "by" | "outer" | "tapply" => ("FUN", 2),
+            "sweep" => ("FUN", 3),
             "mapply" => ("FUN", 0),
             "rapply" => ("f", 1),
             _ => ("f", 0),
@@ -549,6 +607,105 @@ fn is_function_literal(function: &AnyRExpression) -> bool {
     }
 }
 
+pub(super) fn literal_names(value: &AnyRExpression) -> Option<Vec<String>> {
+    match declaration_call(value) {
+        Some((callee, names)) if callee == "c" => literal_strings(&names),
+        Some(_) => None,
+        None => literal_strings(std::slice::from_ref(value)),
+    }
+}
+
+fn is_nested(call: &RCall) -> bool {
+    call.syntax()
+        .ancestors()
+        .filter_map(RFunctionDefinition::cast)
+        .nth(1)
+        .is_some()
+}
+
+fn encloses_in_the_namespace(environment: &AnyRExpression) -> bool {
+    declaration_call(environment).is_some_and(|(callee, _)| {
+        matches!(
+            callee.as_str(),
+            "asNamespace" | "environment" | "globalenv" | "topenv"
+        )
+    })
+}
+
+fn returns_a_frame(name: &str) -> bool {
+    matches!(
+        name,
+        "environment" | "globalenv" | "parent.frame" | "sys.frame" | "sys.frames"
+    )
+}
+
+fn returns_no_argument(name: &str) -> bool {
+    name.starts_with("is.")
+        || matches!(
+            name,
+            "all"
+                | "all.equal"
+                | "any"
+                | "anyNA"
+                | "as.character"
+                | "as.integer"
+                | "as.logical"
+                | "as.numeric"
+                | "basename"
+                | "cat"
+                | "class"
+                | "deparse"
+                | "deparse1"
+                | "dirname"
+                | "environmentName"
+                | "exists"
+                | "file.path"
+                | "format"
+                | "grepl"
+                | "gsub"
+                | "identical"
+                | "inherits"
+                | "isFALSE"
+                | "isTRUE"
+                | "length"
+                | "lengths"
+                | "ls"
+                | "make.names"
+                | "match"
+                | "match.arg"
+                | "match.call"
+                | "match.fun"
+                | "message"
+                | "missing"
+                | "mode"
+                | "names"
+                | "nchar"
+                | "ncol"
+                | "new.env"
+                | "nrow"
+                | "objects"
+                | "paste"
+                | "paste0"
+                | "quote"
+                | "rm"
+                | "seq_along"
+                | "seq_len"
+                | "sprintf"
+                | "startsWith"
+                | "stop"
+                | "sub"
+                | "substitute"
+                | "sys.call"
+                | "sys.function"
+                | "toString"
+                | "tolower"
+                | "toupper"
+                | "typeof"
+                | "vapply"
+                | "warning"
+        )
+}
+
 fn writes_an_environment(name: &str) -> bool {
     applies_a_function(name)
         || matches!(
@@ -576,8 +733,10 @@ fn applies_a_function(callee: &str) -> bool {
             | "Find"
             | "Map"
             | "Position"
+            | "Recall"
             | "Reduce"
             | "apply"
+            | "by"
             | "do.call"
             | "eapply"
             | "lapply"
@@ -585,6 +744,7 @@ fn applies_a_function(callee: &str) -> bool {
             | "outer"
             | "rapply"
             | "sapply"
+            | "sweep"
             | "tapply"
             | "vapply"
     )

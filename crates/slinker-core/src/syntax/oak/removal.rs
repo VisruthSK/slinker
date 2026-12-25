@@ -1,7 +1,8 @@
 use super::census::{FunctionCall, argument_name, static_arg_of};
 use super::context::OakParseContext;
-use super::declarations::{Declarations, callable_name, declaration_call, literal_strings};
+use super::declarations::{Declarations, callable_name, declaration_call};
 use super::enclosures::modified_name;
+use super::environments::literal_names;
 use super::{
     LiveUse, ast_span, callee_kind, fetches_functions_by_name, syntax_callee, text_offset,
 };
@@ -288,7 +289,7 @@ fn removed_names(call: &RCall) -> RemovedNames {
         };
         let removed = match name.as_deref() {
             Some("envir" | "pos" | "inherits") => continue,
-            Some("list") => listed_names(&value),
+            Some("list") => literal_names(&value),
             _ => match static_arg_of(&value) {
                 Some(StaticArg::Symbol(name)) if name.as_str() == "..." => None,
                 Some(StaticArg::Symbol(name) | StaticArg::String(name)) => {
@@ -303,14 +304,6 @@ fn removed_names(call: &RCall) -> RemovedNames {
         });
     }
     names.map_or(RemovedNames::Computed, RemovedNames::Literal)
-}
-
-fn listed_names(value: &AnyRExpression) -> Option<Vec<String>> {
-    match declaration_call(value) {
-        Some((callee, arguments)) if callee == "c" => literal_strings(&arguments),
-        Some(_) => None,
-        None => literal_strings(std::slice::from_ref(value)),
-    }
 }
 
 pub(super) fn is_current_environment(value: &AnyRExpression) -> bool {
