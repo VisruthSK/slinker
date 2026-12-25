@@ -145,6 +145,7 @@ jobs:
             any::config
             any::here
             any::voucher
+            any::whisker
             any::conflicted
             any::covr
             any::fs
