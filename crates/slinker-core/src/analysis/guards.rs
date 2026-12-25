@@ -1,3 +1,4 @@
+use super::data_scripts::R_PACKAGES;
 use super::state::{AnalyzerState, Caller, ParsedSite};
 use crate::analysis::RejectCode;
 use crate::metadata::{RelationField, relations, required_runtime_relations};
@@ -75,7 +76,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
         }
 
         let helper_shadowed = |helper: &str, image: &PackageImage| {
-            image.bindings.contains_key(helper) || image.index.import_from(helper).is_some()
+            image.index.binding_names.contains(helper) || image.index.import_from(helper).is_some()
         };
         if guards.iter().any(|guard| {
             let helper = match guard {
@@ -130,6 +131,20 @@ impl<P: PackageProvider> AnalyzerState<P> {
 
     pub(super) fn optional_package_selected(&self, name: &str) -> bool {
         self.linked_packages.contains(name) || self.explicit_external_packages.contains(name)
+    }
+
+    pub(super) fn program_package(
+        &self,
+        owner: PackageId,
+        name: &str,
+    ) -> Result<Option<PackageId>> {
+        if !R_PACKAGES.contains(&name)
+            && !self.optional_package_selected(name)
+            && self.package_is_suggested_only(owner, name)?
+        {
+            return Ok(None);
+        }
+        self.packages.resolve(name)
     }
 
     pub(super) fn package_is_suggested_only(&self, package: PackageId, name: &str) -> Result<bool> {

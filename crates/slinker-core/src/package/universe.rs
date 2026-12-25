@@ -8,23 +8,6 @@ use crate::{Error, Result, TargetEnvironment};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, RwLock};
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum PackageAvailability {
-    Root(PackageId),
-    Linked(PackageId),
-    External(PackageId),
-    Absent,
-}
-
-impl PackageAvailability {
-    pub fn package(self) -> Option<PackageId> {
-        match self {
-            Self::Root(id) | Self::Linked(id) | Self::External(id) => Some(id),
-            Self::Absent => None,
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug)]
 pub enum DispatchCallee<'a> {
     Base {
@@ -44,7 +27,7 @@ pub struct PackageEntry {
 
 #[derive(Default)]
 struct Roster {
-    availability: HashMap<PackageName, PackageAvailability>,
+    located: HashMap<PackageName, Option<PackageId>>,
     packages: Vec<Arc<PackageEntry>>,
 }
 
@@ -78,11 +61,17 @@ impl<P: PackageResolver> TargetUniverse<P> {
     }
 
     pub fn resolve(&self, name: &str) -> Result<Option<PackageId>> {
-        if let Some(availability) = self.availability(name) {
-            return Ok(availability.package());
+        let located = self
+            .roster
+            .read()
+            .expect("universe roster")
+            .located
+            .get(name)
+            .copied();
+        match located {
+            Some(package) => Ok(package),
+            None => Ok(self.ingest(name, self.store.locate(name)?)),
         }
-        let located = self.store.locate(name)?;
-        Ok(self.ingest(name, located))
     }
 
     pub fn require(&self, name: &str) -> Result<PackageId> {
@@ -95,39 +84,26 @@ impl<P: PackageResolver> TargetUniverse<P> {
 
     fn ingest(&self, name: &str, package: Option<InstalledPackage>) -> Option<PackageId> {
         let mut roster = self.roster.write().expect("universe roster");
-        if let Some(known) = roster.availability.get(name) {
-            return known.package();
+        if let Some(known) = roster.located.get(name) {
+            return *known;
         }
         let Some(package) = package else {
-            roster
-                .availability
-                .insert(PackageName::from(name), PackageAvailability::Absent);
+            roster.located.insert(PackageName::from(name), None);
             return None;
         };
         let id = PackageId::from_index(roster.packages.len());
-        let (role, availability) = if self.root == name {
-            (PackageRole::Root, PackageAvailability::Root(id))
+        let role = if self.root == name {
+            PackageRole::Root
         } else if self.explicit_external.contains(name) || is_platform(&package) {
-            (PackageRole::External, PackageAvailability::External(id))
+            PackageRole::External
         } else {
-            (PackageRole::Linked, PackageAvailability::Linked(id))
+            PackageRole::Linked
         };
         roster
             .packages
             .push(Arc::new(PackageEntry { package, role }));
-        roster
-            .availability
-            .insert(PackageName::from(name), availability);
+        roster.located.insert(PackageName::from(name), Some(id));
         Some(id)
-    }
-
-    pub fn availability(&self, name: &str) -> Option<PackageAvailability> {
-        self.roster
-            .read()
-            .expect("universe roster")
-            .availability
-            .get(name)
-            .copied()
     }
 
     pub fn entry(&self, id: PackageId) -> Arc<PackageEntry> {
@@ -165,12 +141,11 @@ impl<P: PackageResolver> TargetUniverse<P> {
     pub fn consulted(&self) -> Vec<(PackageName, Option<PackageIdentity>)> {
         let roster = self.roster.read().expect("universe roster");
         let mut consulted = roster
-            .availability
+            .located
             .iter()
-            .map(|(name, availability)| {
-                let identity = availability
-                    .package()
-                    .map(|id| roster.packages[id.index()].package.identity.clone());
+            .map(|(name, package)| {
+                let identity =
+                    package.map(|id| roster.packages[id.index()].package.identity.clone());
                 (name.clone(), identity)
             })
             .collect::<Vec<_>>();
