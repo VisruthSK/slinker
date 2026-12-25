@@ -53,7 +53,7 @@ fn an_external_function_that_reaches_its_caller_through_a_helper_blocks() {
 #[test]
 fn an_external_function_whose_helpers_see_only_its_own_frame_builds() {
     let fixture = fixture(
-        "own <- function(env = here()) env\nfind <- function(name) { shout <- toupper; list(look('shout', own())(name), look('shout', above(0))(name)) }",
+        "find <- function(name) { shout <- toupper; list(look('shout', here())(name), look('shout', above(0))(name)) }",
         "label(extdep::find(v)[[1]])",
     );
     assert_success(&fixture.build_with(EXTERNAL), "build");
@@ -138,4 +138,14 @@ fn an_external_binding_created_when_its_package_loads_blocks() {
         stderr.contains("External `extdep::find` may observe its caller frame"),
         "{stderr}"
     );
+}
+
+#[test]
+fn an_external_generic_whose_methods_never_reach_the_caller_builds() {
+    let fixture = fixture(
+        "find <- function(name) UseMethod('find')\nfind.default <- function(name) toupper(name)",
+        "label(base::identity(extdep::find(v)))",
+    );
+    assert_success(&fixture.build_with(EXTERNAL), "build");
+    fixture.assert_behavior("stopifnot(identical(linkroot::use('a'), '<A>'))");
 }

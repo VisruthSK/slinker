@@ -248,7 +248,10 @@ impl<P: PackageProvider> AnalyzerState<P> {
     pub(super) fn finalize_external_callers(&self) -> Result<()> {
         let external = self.external.lock().clone();
         let loaded = self.with_imports(external, |package| !self.packages.is_platform(package))?;
-        *self.method_providers.lock() = loaded;
+        *self.method_providers.lock() = loaded
+            .into_iter()
+            .filter(|package| !self.packages.is_platform(*package))
+            .collect();
         self.external_frame_reach.lock().clear();
         let FrameUses { uses, calls } = std::mem::take(&mut *self.frame_uses.lock());
         let calls = FrameUses {
@@ -384,28 +387,28 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 ..FunctionFacts::default()
             });
         };
-        let mut facts = FunctionFacts {
-            unchanged: parsed
+        let unchanged = || {
+            parsed
                 .expressions
                 .iter()
-                .flat_map(|expression| {
-                    expression
-                        .parameters
-                        .iter()
-                        .filter(|name| expression.fixed_names.contains(name))
-                        .cloned()
-                })
+                .flat_map(|expression| &expression.unchanged_parameters)
+        };
+        let mut facts = FunctionFacts {
+            unchanged: unchanged()
+                .map(|parameter| parameter.name.clone())
                 .collect(),
             formals: parsed
                 .expressions
                 .iter()
                 .flat_map(|expression| expression.parameters.iter().cloned())
                 .collect(),
-            counts: parsed
-                .expressions
-                .iter()
-                .flat_map(|expression| &expression.counted_defaults)
-                .map(|default| (default.name.clone(), i64::from(default.count)))
+            counts: unchanged()
+                .filter_map(|parameter| {
+                    Some((
+                        parameter.name.clone(),
+                        i64::from(parameter.counted_default?),
+                    ))
+                })
                 .collect(),
             uses: Vec::new(),
         };
@@ -640,6 +643,9 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     }
                     ImportSpec::All { .. } => continue,
                 };
+                if provider.as_str() == "base" {
+                    continue;
+                }
                 let Some(provider) = self.packages.resolve(provider)? else {
                     continue;
                 };
