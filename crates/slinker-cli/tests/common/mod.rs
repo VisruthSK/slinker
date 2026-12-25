@@ -227,6 +227,10 @@ impl LinkedFixture {
         library
     }
 
+    pub fn build_library(&self) -> PathBuf {
+        self.library("build", &[&self.linked])
+    }
+
     pub fn output(&self) -> PathBuf {
         self.directory.path().join("generated")
     }
@@ -236,7 +240,7 @@ impl LinkedFixture {
     }
 
     pub fn build_with(&self, options: &[&str]) -> Output {
-        let library = self.library("build", &[&self.linked]);
+        let library = self.build_library();
         let output = self.output();
         let mut arguments = vec![
             "build".as_ref(),
