@@ -124,6 +124,7 @@ impl<'a> Environments<'a> {
             }
             flows.passed.extend(environments.passed_by(expression));
             flows.handed.extend(environments.handed_by(expression));
+            flows.handed.extend(environments.stored_by(expression));
         }
         for (parameter, value) in &environments.defaults {
             for part in [ValuePart::Whole, ValuePart::Member] {
@@ -140,6 +141,12 @@ impl<'a> Environments<'a> {
         if let Some(body) = outer.and_then(|function| function.body().ok()) {
             flows.returned = environments.of_result(&body, ValuePart::Whole);
             flows.returned_members = environments.of_result(&body, ValuePart::Member);
+            if flows.returned.is_own || flows.returned_members.is_own {
+                flows.handed.push(EnvironmentOrigins {
+                    is_own: true,
+                    ..EnvironmentOrigins::default()
+                });
+            }
         }
         flows
             .written
@@ -596,8 +603,33 @@ impl<'a> Environments<'a> {
         }
         let mut origins = EnvironmentOrigins::default();
         for value in argument_values(call) {
-            origins.extend(self.of_part(&value, ValuePart::Whole));
-            origins.extend(self.of_part(&value, ValuePart::Member));
+            origins.extend(self.of_value(&value));
+        }
+        (!origins.is_empty()).then_some(origins)
+    }
+
+    fn of_value(&self, value: &AnyRExpression) -> EnvironmentOrigins {
+        let mut origins = self.of_part(value, ValuePart::Whole);
+        origins.extend(self.of_part(value, ValuePart::Member));
+        origins
+    }
+
+    fn stored_by(&self, expression: &AnyRExpression) -> Option<EnvironmentOrigins> {
+        let mut origins = EnvironmentOrigins::default();
+        let is_placed =
+            replacement_target(expression).is_some_and(|target| replaced_object(&target).is_some());
+        if is_placed || assigns_outside_the_frame(expression) {
+            origins.extend(self.of_value(&replacement_value(expression)?));
+        } else if let AnyRExpression::RCall(call) = expression
+            && let Some(site) = self.calls.spanning(ast_span(expression))
+            && is_base_call(self.context, site)
+        {
+            let stored = stored_arguments(site);
+            for value in argument_values(call) {
+                if stored.contains(&Some(ast_span(&value))) {
+                    origins.extend(self.of_value(&value));
+                }
+            }
         }
         (!origins.is_empty()).then_some(origins)
     }
@@ -993,6 +1025,38 @@ fn parameter_names(function: &RFunctionDefinition) -> Vec<String> {
         .collect()
 }
 
+fn assigns_outside_the_frame(expression: &AnyRExpression) -> bool {
+    matches!(
+        expression,
+        AnyRExpression::RBinaryExpression(assignment)
+            if assignment
+                .operator()
+                .is_ok_and(|operator| matches!(operator.text_trimmed(), "<<-" | "->>"))
+    )
+}
+
+fn stored_arguments(call: &CallSite) -> Vec<Option<TextRange>> {
+    let (formals, stored): (&[&str], &str) = match call.callee.as_str() {
+        "assign" => (
+            &["x", "value", "pos", "envir", "inherits", "immediate"],
+            "value",
+        ),
+        "delayedAssign" => (&["x", "value", "eval.env", "assign.env"], "value"),
+        "list2env" => (&["x", "envir", "parent"], "x"),
+        "options" | "reg.finalizer" => {
+            return call
+                .arguments
+                .iter()
+                .map(|argument| argument.span)
+                .collect();
+        }
+        _ => return Vec::new(),
+    };
+    matched_arguments(call, formals, &[stored])
+        .map(|argument| argument.span)
+        .collect()
+}
+
 fn environment_arguments(call: &CallSite) -> impl Iterator<Item = &CallArgument> {
     let (formals, environments): (&[&str], &[&str]) = match call.callee.as_str() {
         "assign" => (
@@ -1022,6 +1086,14 @@ fn environment_arguments(call: &CallSite) -> impl Iterator<Item = &CallArgument>
         ),
         _ => (&[], &[]),
     };
+    matched_arguments(call, formals, environments)
+}
+
+fn matched_arguments<'a>(
+    call: &'a CallSite,
+    formals: &'static [&'static str],
+    wanted: &[&'static str],
+) -> impl Iterator<Item = &'a CallArgument> {
     let matched = oak_semantic::arguments::match_arguments(
         call.arguments
             .iter()
@@ -1030,7 +1102,7 @@ fn environment_arguments(call: &CallSite) -> impl Iterator<Item = &CallArgument>
         oak_semantic::arguments::MatchScope::Signature,
     )
     .ok();
-    environments.iter().filter_map(move |environment| {
+    wanted.iter().filter_map(move |environment| {
         let formal = formals.iter().position(|formal| formal == environment)?;
         call.arguments.get(matched.as_ref()?.argument(formal)?)
     })

@@ -217,6 +217,22 @@ fn a_frame_handed_to_unknown_code_keeps_the_namespace_bindings_it_can_uncover() 
 }
 
 #[test]
+fn a_stored_or_returned_frame_keeps_the_namespace_bindings_it_can_uncover() {
+    let programs = [
+        "run0 <- function() { fn <- function(x) 'local'; store$x <- environment(); change(); fn(1) }",
+        "run1 <- function() { fn <- function(x) 'local'; assign('x', environment(), envir = store); change(); fn(1) }",
+        "keep2 <- function(where, frame) where$x <- frame\nchange2 <- function(where) { frame <- where$x; frame$fn <- 'hidden' }\nrun2 <- function() { fn <- function(x) 'local'; where <- new.env(); keep2(where, environment()); change2(where); fn(1) }",
+        "make3 <- function() { fn <- function(x) 'local'; list(self = environment(), call = function() fn(1)) }\nrun3 <- function() { made <- make3(); made$self$fn <- 'hidden'; made$call() }",
+    ];
+    let fixture = fixture(&format!(
+        "fn <- function(x) 'namespace'\nstore <- new.env()\nchange <- function() store$x$fn <- 'hidden'\n{}\nrun <- function() c(run0(), run1(), run2(), run3())\n",
+        programs.join("\n")
+    ));
+    assert_success(&fixture.build(), "build stored frames");
+    fixture.assert_behavior("stopifnot(identical(linkroot::use(), rep('namespace', 4)))");
+}
+
+#[test]
 fn a_frame_that_passes_through_a_base_function_is_followed() {
     for frame in [
         "{ me <- environment(); mget('me')[[1]] }",
