@@ -474,7 +474,8 @@ impl<P: PackageProvider> AnalyzerState<P> {
             if let EnvironmentLabel::Namespace(name) = environment
                 && name != "base"
                 && self
-                    .known_package(name)
+                    .packages
+                    .resolve(name)?
                     .is_some_and(|package| !self.packages.is_external(package))
             {
                 self.diagnostic(
@@ -634,7 +635,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
             }
             self.process_calls(site, parsed, expression)?;
             self.process_declared_callable_calls(site, parsed, expression)?;
-            self.process_namespace_info_reads(site, expression);
+            self.process_namespace_info_reads(site, expression)?;
             self.process_namespace_uses(site, parsed, expression);
             self.process_effects(site, expression)?;
         }
@@ -1155,7 +1156,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     ReferenceUse::Unrecorded
                 },
             )?;
-            let resolved = match self.known_package(&reference.package) {
+            let resolved = match self.packages.resolve(&reference.package)? {
                 Some(package) if !self.packages.is_external(package) => None,
                 _ if reference.package.as_str() == "base" => {
                     Some(Resolution::Static(BindingTarget::Base))
@@ -1177,11 +1178,12 @@ impl<P: PackageProvider> AnalyzerState<P> {
             let platform_value = match reference.package.as_str() {
                 "base" => Some(BindingTarget::Base),
                 "methods" | "stats" | "utils" => {
-                    self.known_package(&reference.package)
-                        .map(|package| BindingTarget::External {
+                    self.packages.resolve(&reference.package)?.map(|package| {
+                        BindingTarget::External {
                             package,
                             binding: reference.symbol.as_str().into(),
-                        })
+                        }
+                    })
                 }
                 _ => None,
             };
@@ -1195,7 +1197,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     &reference.span.in_source(site.source),
                 );
             }
-            if let Some(foreign) = self.known_package(&reference.package)
+            if let Some(foreign) = self.packages.resolve(&reference.package)?
                 && !expression
                     .calls
                     .starting_at(reference.span.start)
@@ -1252,7 +1254,11 @@ impl<P: PackageProvider> AnalyzerState<P> {
         Ok(())
     }
 
-    fn process_namespace_info_reads(&self, site: ParsedSite<'_>, expression: &ParsedExpression) {
+    fn process_namespace_info_reads(
+        &self,
+        site: ParsedSite<'_>,
+        expression: &ParsedExpression,
+    ) -> Result<()> {
         for read in &expression.namespace_info_reads {
             if reproduces_namespace_info(read.field.as_deref()) {
                 continue;
@@ -1262,7 +1268,8 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 NamespaceInfoReceiver::Lexical => {}
                 NamespaceInfoReceiver::Namespace(name) => {
                     let linked = self
-                        .known_package(name)
+                        .packages
+                        .resolve(name)?
                         .is_some_and(|package| self.packages.role(package) == PackageRole::Linked);
                     if linked {
                         self.diagnostic(
@@ -1288,6 +1295,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 }
             }
         }
+        Ok(())
     }
 
     fn process_namespace_uses(

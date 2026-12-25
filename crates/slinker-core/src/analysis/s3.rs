@@ -6,7 +6,6 @@ use super::state::{AnalyzerState, ParsedSite};
 use crate::analysis::{EdgeKind, Need, NodeId, RejectCode, UnidentifiedCall};
 use crate::metadata::required_runtime_relations;
 use crate::package::EnvironmentLabel;
-use crate::package::PackageAvailability;
 use crate::package::PackageImage;
 use crate::package::{
     BindingName, ClassName, DispatchCallee, DispatchObservation, GenericName, ImportSpec,
@@ -1149,13 +1148,5 @@ impl DispatchOwner {
                 binding,
             },
         }
-    }
-}
-
-impl<P: PackageProvider> AnalyzerState<P> {
-    pub(super) fn known_package(&self, name: &str) -> Option<PackageId> {
-        self.packages
-            .availability(name)
-            .and_then(PackageAvailability::package)
     }
 }

@@ -46,7 +46,8 @@ impl<P: PackageProvider> AnalyzerState<P> {
         match matched_static_arg(call, &["ns", "which"], "ns") {
             Some(StaticArg::String(name)) => {
                 if self
-                    .known_package(name)
+                    .packages
+                    .resolve(name)?
                     .is_some_and(|package| self.packages.role(package) == PackageRole::Linked)
                 {
                     self.diagnostic(
@@ -297,7 +298,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
         }
         let queries = std::mem::take(&mut self.reflection.lock().loaded_queries);
         for query in queries {
-            let Some(package) = self.known_package(&query.name) else {
+            let Some(package) = self.packages.resolve(&query.name)? else {
                 continue;
             };
             if self.packages.role(package) != PackageRole::Linked {
@@ -445,7 +446,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     call,
                     &["x", "ns", "pos", "envir"],
                     ("ns", "x"),
-                );
+                )?;
                 self.namespace_argument(caller, call, &["x", "ns", "pos", "envir"], "ns")
             }
             "assignInNamespace" => {
@@ -821,22 +822,22 @@ impl<P: PackageProvider> AnalyzerState<P> {
         call: &CallSite,
         formals: &[&str],
         (namespace, name): (&str, &str),
-    ) {
+    ) -> Result<()> {
         let (Some(StaticArg::String(namespace)), Some(StaticArg::String(name))) = (
             matched_static_arg(call, formals, namespace),
             matched_static_arg(call, formals, name),
         ) else {
-            return;
+            return Ok(());
         };
         let target = if namespace == "base" {
             BindingTarget::Base
-        } else if let Some(package) = self.known_package(namespace) {
+        } else if let Some(package) = self.packages.resolve(namespace)? {
             BindingTarget::External {
                 package,
                 binding: name.as_str().into(),
             }
         } else {
-            return;
+            return Ok(());
         };
         self.evaluator_value(
             caller.node,
@@ -846,6 +847,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
             name,
             &call.span.in_source(caller.source),
         );
+        Ok(())
     }
 
     pub(super) fn retain_reflective_name(
@@ -1247,7 +1249,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 self.namespace_info_query(caller, call)?;
             }
             "getExportedValue" => {
-                self.fetched_platform_value(caller, call, &["ns", "name"], ("ns", "name"));
+                self.fetched_platform_value(caller, call, &["ns", "name"], ("ns", "name"))?;
                 self.namespace_argument(caller, call, &["ns", "name"], "ns")?;
             }
             "getNamespaceExports" | "getNamespaceName" | "getNamespaceVersion" => {

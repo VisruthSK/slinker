@@ -319,9 +319,11 @@ impl<P: PackageProvider> AnalyzerState<P> {
             Some(classes) => classes.into_iter().map(ClassSource::Class).collect(),
             None => vec![ClassSource::Unknown(call.callee.clone())],
         };
-        let own_namespace = |name: &str| {
-            self.known_package(name)
-                .is_some_and(|package| !self.packages.is_external(package))
+        let own_namespace = |name: &str| -> Result<bool> {
+            Ok(self
+                .packages
+                .resolve(name)?
+                .is_some_and(|package| !self.packages.is_external(package)))
         };
         if let Some(applier) = APPLIERS.iter().find(|applier| call.callee == applier.name) {
             let applies_a_function = matched_arg_index(call, applier.formals, applier.function)
@@ -399,7 +401,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
             "registerS3method" => Vec::new(),
             "asNamespace" | "getNamespace" => match call.static_arg(0) {
                 Some(StaticArg::String(name))
-                    if call.arguments.len() == 1 && own_namespace(name) =>
+                    if call.arguments.len() == 1 && own_namespace(name)? =>
                 {
                     Vec::new()
                 }
