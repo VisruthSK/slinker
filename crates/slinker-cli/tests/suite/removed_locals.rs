@@ -133,7 +133,7 @@ fn a_helper_may_change_an_environment_that_is_not_a_frame() {
         r#"
 put <- function(store, value) store$value <- value
 label <- function(frame, parts) { parts$label <- class(frame); parts$label }
-make <- function() { self <- environment(); self$count <- 1; self }
+make <- function() { self <- environment(); self$count <- 1; return(self) }
 run <- function() {
   store <- new.env()
   put(store, 2)

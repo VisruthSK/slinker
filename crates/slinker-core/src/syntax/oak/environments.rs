@@ -413,7 +413,11 @@ impl<'a> Environments<'a> {
             return None;
         };
         let function = call.function().ok()?;
-        if self.calls.spanning(ast_span(expression)).is_some() || is_function_literal(&function) {
+        let is_named = matches!(
+            function,
+            AnyRExpression::RIdentifier(_) | AnyRExpression::RNamespaceExpression(_)
+        );
+        if is_named || is_function_literal(&function) {
             return None;
         }
         let mut origins = EnvironmentOrigins::default();
