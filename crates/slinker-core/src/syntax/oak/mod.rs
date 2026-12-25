@@ -11,6 +11,7 @@ use crate::syntax::source::{SourceId, TextRange};
 use air_r_parser::{RParserOptions, parse};
 use air_r_syntax::{AnyRExpression, RCall, RRoot};
 use biome_rowan::{AstNode, AstSeparatedList};
+use local_callers::functions_passed_to_parameter;
 use oak_semantic::build_index;
 use oak_semantic::semantic_index::{
     CallKind, DefinitionKind, ScopeId, ScopeKind, SemanticDiagnostic, SemanticIndex, SymbolFlags,
@@ -31,6 +32,7 @@ mod contradictions;
 mod declarations;
 mod enclosures;
 mod guards;
+mod local_callers;
 mod namespace;
 mod options;
 mod proofs;
@@ -1081,9 +1083,10 @@ fn call_arguments(
                     .and_then(|name| census::argument_name(&name))
                     .map(Atom::from),
                 span: value.as_ref().map(ast_span),
-                functions: value
-                    .as_ref()
-                    .and_then(|value| function_origins(&values.of(value))),
+                functions: value.as_ref().and_then(|value| {
+                    function_origins(&values.of(value))
+                        .or_else(|| functions_passed_to_parameter(index, value))
+                }),
                 is_function_literal: matches!(
                     value,
                     Some(

@@ -180,3 +180,34 @@ fn a_wrapper_accepts_functions_when_every_caller_passes_one() {
         "not every caller of `each",
     );
 }
+
+#[test]
+fn a_local_wrapper_accepts_functions_when_every_call_passes_one() {
+    let known = fixture(
+        r#"{
+            each <- function(x, f, ...) unlist(lapply(x, f, ...))
+            twice <- function(x, g) each(each(x, g), g)
+            c(each("a", helper), each("b", f = function(x) x), each("c", base::toupper), twice("d", other))
+        }"#,
+    );
+    assert_success(&known.build(), "build a local wrapper with known callers");
+    known.assert_behavior(
+        "library(linkroot); stopifnot(identical(use(TRUE), c('helped a', 'b', 'C', 'other other d')))",
+    );
+    assert_each_blocks(
+        &[
+            "{ each <- function(x, f) lapply(x, f); each('a', given) }",
+            "{ each <- function(x, f) lapply(x, f); each('a', 'helper') }",
+            "{ each <- function(x, f) lapply(x, f); each('a', helper); each }",
+            "{ each <- function(x, f) lapply(x, f); each('a', helper); do.call('each', list('a', given)) }",
+            "{ each <- function(x, f = given) lapply(x, f); each('a', helper); each('a') }",
+            "{ each <- function(x, f) { f <- given; lapply(x, f) }; each('a', helper) }",
+            "{ each <- function(x, f) { if (length(x) > 1) Recall('a', given); lapply(x, f) }; each('a', helper) }",
+            "{ each <- function(x, f) lapply(x, f); chosen <- helper; result <- each('a', chosen); chosen <- given; result }",
+            "{ each <- function(x, f) lapply(x, f); each <- function(x, f) lapply(x, f); each('a', given) }",
+            "{ each <- function(x, ...) (function(f, ...) lapply(x, f))(...); each('a', given) }",
+        ],
+        |_| String::new(),
+        "lapply() ",
+    );
+}
