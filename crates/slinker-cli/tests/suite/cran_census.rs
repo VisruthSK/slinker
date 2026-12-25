@@ -18,6 +18,10 @@ const SAMPLE: &[Sampled] = &[
     cran("islandcodes", Reason::Links),
     cran("rslurm", Reason::Blocks),
     cran("represtools", Reason::Blocks),
+    cran("numDeriv", Reason::FewBlockers),
+    cran("labeling", Reason::FewBlockers),
+    cran("DBI", Reason::FewBlockers),
+    cran("whisker", Reason::FewBlockers),
     cran("config", Reason::Popular),
     cran("forcats", Reason::Popular),
     cran("here", Reason::Popular),
@@ -48,6 +52,7 @@ const fn cran(package: &'static str, reason: Reason) -> Sampled {
 enum Reason {
     Links,
     Blocks,
+    FewBlockers,
     Popular,
     FailingControl,
 }
@@ -57,6 +62,7 @@ impl Reason {
         match self {
             Self::Links => "known to link",
             Self::Blocks => "known to block",
+            Self::FewBlockers => "few or no known blockers",
             Self::Popular => "widely used",
             Self::FailingControl => "authored control, not on CRAN",
         }
