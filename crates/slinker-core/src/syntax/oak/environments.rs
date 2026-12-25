@@ -3,9 +3,9 @@ use super::enclosures::{modified_name, replaced_object, replacement_target, repl
 use super::{OakParseContext, ast_span, is_base_call, outer_function};
 use crate::package::Atom;
 use crate::syntax::facts::{
-    CallArgument, CallSite, CalleeKind, Calls, EnvironmentFlows, EnvironmentOrigins,
-    HandedEnvironment, PassedEnvironment, SemanticIssue, SemanticIssueKind, ValuePart,
-    WrittenEnvironment,
+    CallArgument, CallSite, CalleeKind, Calls, DefaultEnvironment, EnvironmentFlows,
+    EnvironmentOrigins, HandedEnvironment, PassedEnvironment, SemanticIssue, SemanticIssueKind,
+    ValuePart, WrittenEnvironment,
 };
 use air_r_syntax::{AnyRExpression, RArgument, RCall, RFunctionDefinition};
 use biome_rowan::{AstNode, AstSeparatedList};
@@ -16,6 +16,7 @@ pub(super) struct Environments<'a> {
     context: &'a OakParseContext,
     assigned: BTreeMap<String, Vec<Assigned>>,
     parameters: BTreeSet<String>,
+    defaults: BTreeMap<String, AnyRExpression>,
     nested_parameters: BTreeSet<String>,
     passed_to_nested: EnvironmentOrigins,
     members_passed_to_nested: EnvironmentOrigins,
@@ -47,11 +48,22 @@ impl<'a> Environments<'a> {
             context,
             assigned: BTreeMap::new(),
             parameters: BTreeSet::new(),
+            defaults: BTreeMap::new(),
             nested_parameters: BTreeSet::new(),
             passed_to_nested: EnvironmentOrigins::default(),
             members_passed_to_nested: EnvironmentOrigins::default(),
         };
-        for (name, assigned) in expressions.iter().flat_map(assignments) {
+        let is_outer = |expression: &AnyRExpression| matches!(expression, AnyRExpression::RFunctionDefinition(function) if outer.as_ref() == Some(function));
+        environments.defaults = expressions
+            .iter()
+            .filter(|expression| is_outer(expression))
+            .flat_map(names_with_values)
+            .collect();
+        for (name, assigned) in expressions
+            .iter()
+            .filter(|expression| !is_outer(expression))
+            .flat_map(assignments)
+        {
             environments
                 .assigned
                 .entry(name)
@@ -88,6 +100,18 @@ impl<'a> Environments<'a> {
             }
             flows.passed.extend(environments.passed_by(expression));
             flows.handed.extend(environments.handed_by(expression));
+        }
+        for (parameter, value) in &environments.defaults {
+            for part in [ValuePart::Whole, ValuePart::Member] {
+                let origins = environments.of_part(value, part);
+                if !origins.is_empty() {
+                    flows.defaults.push(DefaultEnvironment {
+                        parameter: Atom::from(parameter.as_str()),
+                        part,
+                        origins,
+                    });
+                }
+            }
         }
         if let Some(body) = outer.and_then(|function| function.body().ok()) {
             flows.returned = environments.of_result(&body, ValuePart::Whole);
@@ -252,6 +276,11 @@ impl<'a> Environments<'a> {
                 ValuePart::Whole => self.passed_to_nested.clone(),
                 ValuePart::Member => self.members_passed_to_nested.clone(),
             });
+        }
+        if let Some(default) = self.defaults.get(&name) {
+            let mut used = EnvironmentOrigins::default();
+            self.trace(default, part, visited, &mut used);
+            origins.is_own |= used.is_own;
         }
         if self.parameters.contains(&name) {
             origins.add_parameter(Atom::from(name), part);

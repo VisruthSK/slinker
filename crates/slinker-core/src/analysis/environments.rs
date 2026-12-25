@@ -1,4 +1,5 @@
 use super::arguments::{MatchScope, match_arguments};
+use super::invocation::InvocationModel;
 use super::reflection::ProcessObservation;
 use super::s3::{CallableId, callable_target};
 use super::state::{AnalyzerState, ParsedSite};
@@ -23,6 +24,7 @@ struct FunctionEnvironments {
     formals: Vec<String>,
     written: Vec<Write>,
     passed: Vec<Pass>,
+    defaults: Vec<DefaultValue>,
     returned: Sources,
     returned_members: Sources,
 }
@@ -38,6 +40,12 @@ struct Write {
 enum WriteKind {
     Performed,
     LeftToAnUnidentifiedFunction,
+}
+
+struct DefaultValue {
+    parameter: String,
+    part: ValuePart,
+    sources: Sources,
 }
 
 struct Pass {
@@ -155,7 +163,12 @@ impl FunctionEnvironments {
 impl Pass {
     fn received_by<'a>(&self, formals: &'a [String]) -> Vec<&'a String> {
         if self.has_dots {
-            return formals.iter().collect();
+            let named = self.names[self.argument].as_deref().and_then(|name| {
+                formals
+                    .iter()
+                    .find(|formal| *formal == name && *formal != "...")
+            });
+            return named.map_or_else(|| formals.iter().collect(), |formal| vec![formal]);
         }
         match match_arguments(
             self.names.iter().map(|name| name.as_deref()),
@@ -175,6 +188,16 @@ impl Pass {
 }
 
 impl EnvironmentModel {
+    fn drop_unused_defaults(&mut self, invocations: &InvocationModel) {
+        for function in &mut self.functions {
+            let callable = function.callable();
+            let formals = &function.formals;
+            function.defaults.retain(|default| {
+                invocations.may_use_default(&callable, formals, &default.parameter)
+            });
+        }
+    }
+
     fn reached(&self, methods: &HashMap<CallableId, Vec<CallableId>>) -> Reached {
         let mut reached = Reached::default();
         let by_callable =
@@ -200,6 +223,11 @@ impl EnvironmentModel {
                 ] {
                     let returned = reached.of(&callable, sources);
                     changed |= widen(&mut reached.results, (callable.clone(), part), returned);
+                }
+                for default in &function.defaults {
+                    let reach = reached.of(&callable, &default.sources);
+                    let parameter = (callable.clone(), default.parameter.clone(), default.part);
+                    changed |= widen(&mut reached.parameters, parameter, reach);
                 }
                 for pass in &function.passed {
                     let reach = reached.of(&callable, &pass.sources);
@@ -310,6 +338,14 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 sources,
             });
         }
+        let mut defaults = Vec::new();
+        for default in &flows.defaults {
+            defaults.push(DefaultValue {
+                parameter: default.parameter.as_str().to_owned(),
+                part: default.part,
+                sources: self.environment_sources(site, expression, &default.origins)?,
+            });
+        }
         let is_binding = self.need_node(&Need::Binding {
             package: site.package,
             binding: site.binding.into(),
@@ -329,6 +365,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
         if !dispatches
             && written.is_empty()
             && passed.is_empty()
+            && defaults.is_empty()
             && returned.is_empty()
             && returned_members.is_empty()
         {
@@ -348,6 +385,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     .collect(),
                 written,
                 passed,
+                defaults,
                 returned,
                 returned_members,
             });
@@ -385,7 +423,8 @@ impl<P: PackageProvider> AnalyzerState<P> {
     }
 
     pub(super) fn settle_environment_writes(&self) {
-        let model = std::mem::take(&mut *self.environments.lock());
+        let mut model = std::mem::take(&mut *self.environments.lock());
+        model.drop_unused_defaults(&self.invocations.lock());
         let methods = self.s3.lock().methods_run_by_callables();
         let reached = model.reached(&methods);
         for function in &model.functions {

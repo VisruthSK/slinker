@@ -276,3 +276,27 @@ run <- function() c(named(), framed(), applied(), held(), nested(), other())
     fixture
         .assert_behavior("stopifnot(identical(linkroot::use(), c(rep('namespace', 5), 'local')))");
 }
+
+#[test]
+fn a_frame_default_that_no_caller_uses_builds() {
+    let linked = |call: &str| {
+        fixture(&format!(
+            "render <- function(change, data = parent.frame()) change(data)\nset <- function(..., .in = parent.frame()) {{ parts <- list(...); parts$where <- class(.in); parts }}\nkeep <- function(...) set(..., .in = parent.frame())\nrun <- function() {{ value <- 2; list(keep(a = 1), {call}) }}\n"
+        ))
+    };
+    let given = linked("render(function(data) data$value, list(value = 1))");
+    assert_success(&given.build(), "build a default that is always replaced");
+    given.assert_behavior(
+        "stopifnot(identical(linkroot::use(), list(list(a = 1, where = 'environment'), 1)))",
+    );
+    let result = linked("render(function(data) data$value)").build();
+    assert!(
+        !result.status.success(),
+        "a used frame default was accepted"
+    );
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(
+        stderr.contains("to a function slinker cannot identify"),
+        "{stderr}"
+    );
+}

@@ -192,8 +192,6 @@ The private copies still share session-wide registries that are not keyed by pac
 
 A generated package also differs from the original in these ways, which slinker does not detect either:
 
-- A rewritten `pkg::f(x)` call shows the lookup in the private runtime instead of `pkg::f` in `sys.call()`, `conditionCall()`, error messages, `traceback()` and printed functions.
-- The generated package's `DESCRIPTION` no longer lists its Linked packages in `Imports` or `Suggests`, and its installed folder has an extra `slinker` directory. Code that reads its own `DESCRIPTION` or lists its own files sees this.
 - Unloading and reloading the Root starts its Linked packages again: their state is reset and their load hooks run again. In the original, a dependency stays loaded and keeps its state. The same happens when loading the Root fails and is tried again.
 - A hook a user sets for a Linked package, as in `setHook(packageEvent("dep", "onLoad"), f)`, never runs for the Linked copy.
 - R's warning that one import replaces another ("replacing previous import") does not appear for a Linked package. The import that wins is the same.
