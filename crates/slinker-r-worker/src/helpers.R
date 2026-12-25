@@ -715,6 +715,9 @@ invisible(loadNamespace("tools", lib.loc = R.home("library")))
   set_members
 ) {
   environment <- .slinker_data_objects(root, objects)
+  for (name in objects) {
+    force(environment[[name]])
+  }
   directory <- tempfile("slinker-data-library")
   dir.create(directory)
   on.exit(unlink(directory, recursive = TRUE), add = TRUE)
