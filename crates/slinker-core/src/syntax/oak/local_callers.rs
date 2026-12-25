@@ -1,7 +1,7 @@
 use super::census::{argument_name, node_name, parameter_name};
 use super::declarations::callable_name;
 use crate::syntax::facts::{CallableName, FunctionOrigin};
-use air_r_syntax::{AnyRExpression, RCall, RFunctionDefinition, RSyntaxNode};
+use air_r_syntax::{AnyRExpression, RArgument, RCall, RFunctionDefinition, RSyntaxNode};
 use biome_rowan::{AstNode, AstSeparatedList, TextRange};
 use oak_semantic::arguments::{MatchScope, match_arguments};
 use oak_semantic::semantic_index::{DefinitionKind, ScopeId, ScopeKind, SemanticIndex};
@@ -71,7 +71,7 @@ impl LocalCallers<'_> {
         if !self.index.use_is_bound(scope, use_id) {
             return None;
         }
-        let mut definitions = self.index.reaching_definitions(scope, use_id).into_iter();
+        let mut definitions = self.index.reaching_definitions(scope, use_id);
         let (owner, definition) = definitions.next()?;
         if definitions.next().is_some()
             || !matches!(
@@ -109,7 +109,7 @@ impl LocalCallers<'_> {
                 .collect::<Option<Vec<_>>>()?;
             let values = arguments
                 .iter()
-                .map(|argument| argument.value())
+                .map(RArgument::value)
                 .collect::<Option<Vec<_>>>()?;
             if values
                 .iter()
