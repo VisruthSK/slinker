@@ -144,7 +144,7 @@ fn package_index() -> PackageIndex {
             registration: None,
             symbols: Vec::new(),
             library: NativeLibrary::Missing,
-            safety: NativeSafety::Unanalyzed,
+            safety: NativeSafety::Unproven(Vec::new()),
         }],
         lifecycle: LifecycleMetadata::default(),
         binding_names: BindingNames::default(),

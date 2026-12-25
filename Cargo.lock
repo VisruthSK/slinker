@@ -1561,6 +1561,7 @@ dependencies = [
  "dunce",
  "oak_core",
  "oak_semantic",
+ "object",
  "r-description-parser",
  "r-metadata",
  "rayon",

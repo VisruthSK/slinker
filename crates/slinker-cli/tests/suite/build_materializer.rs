@@ -1,4 +1,6 @@
-use crate::common::{assert_success, discover_r_home, install_package, install_packages, run_r};
+use crate::common::{
+    assert_success, build_native, discover_r_home, install_package, install_packages, run_r,
+};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -1492,7 +1494,7 @@ fn computed_native_selector_blocks_even_with_one_audited_dll() {
     );
 
     let output = fixture.path().join("generated");
-    let build = |summaries: Option<&Path>| {
+    let build = || {
         let mut command = Command::new(env!("CARGO_BIN_EXE_slinker"));
         command
             .arg("build")
@@ -1500,25 +1502,10 @@ fn computed_native_selector_blocks_even_with_one_audited_dll() {
             .arg("--lib")
             .arg(&library)
             .arg("--output")
-            .arg(&output)
-            .env_remove("SLINKER_NATIVE_SUMMARIES");
-        if let Some(summaries) = summaries {
-            command.env("SLINKER_NATIVE_SUMMARIES", summaries);
-        }
-        command.output().unwrap()
+            .arg(&output);
+        command
     };
-    let unaudited = build(None);
-    assert!(!unaudited.status.success());
-    let stderr = String::from_utf8_lossy(&unaudited.stderr);
-    let key = "package `counterdep` version `1.0.0` image `";
-    let fingerprint = stderr
-        .find(key)
-        .map(|start| &stderr[start + key.len()..])
-        .and_then(|rest| rest.split('`').next())
-        .unwrap_or_else(|| panic!("native audit key missing: {stderr}"));
-    let summaries = fixture.path().join("summaries.json");
-    fs::write(&summaries, format!(r#"{{"schema":1,"packages":[{{"package":"counterdep","version":"1.0.0","origin":"installed","image_fingerprint":"{fingerprint}","components":[{{"component":"counterdep","safety":"safe"}}]}}]}}"#)).unwrap();
-    let result = build(Some(&summaries));
+    let result = build_native(build, "counterdep", &fixture.path().join("summaries.json"));
     let stderr = String::from_utf8_lossy(&result.stderr);
     assert!(
         !result.status.success(),
@@ -1560,39 +1547,24 @@ fn linked_native_lookups_by_name_reach_their_own_dll_copy() {
         "ticks <- function() c(by_name(), by_symbol(), by_name())\n",
     );
     let output = fixture.path().join("generated-nativeroot");
-    let build = |summaries: Option<&Path>| {
+    let build = || {
         let mut command = Command::new(env!("CARGO_BIN_EXE_slinker"));
         command
             .args(["build", "--lib"])
             .arg(&build_library)
             .arg("--output")
             .arg(&output)
-            .arg(&root_source)
-            .env_remove("SLINKER_NATIVE_SUMMARIES");
-        if let Some(summaries) = summaries {
-            command.env("SLINKER_NATIVE_SUMMARIES", summaries);
-        }
-        command.output().expect("run native build")
+            .arg(&root_source);
+        command
     };
-    let unaudited = build(None);
-    let stderr = String::from_utf8_lossy(&unaudited.stderr);
-    assert!(!unaudited.status.success(), "{stderr}");
-    assert!(!output.exists());
-    let key = "package `tinyc` version `1.0.0` image `";
-    let fingerprint = stderr
-        .find(key)
-        .map(|start| &stderr[start + key.len()..])
-        .and_then(|rest| rest.split('`').next())
-        .unwrap_or_else(|| panic!("UnknownNativeEffects names the manifest key: {stderr}"));
-    let summaries = fixture.path().join("native-summaries.json");
-    fs::write(
-        &summaries,
-        format!(
-            r#"{{"schema": 1, "packages": [{{"package": "tinyc", "version": "1.0.0", "origin": "installed", "image_fingerprint": "{fingerprint}", "components": [{{"component": "tinyc", "safety": "safe"}}]}}]}}"#
+    assert_success(
+        &build_native(
+            build,
+            "tinyc",
+            &fixture.path().join("native-summaries.json"),
         ),
-    )
-    .expect("audited native summary: tinyc.c makes no R callbacks");
-    assert_success(&build(Some(&summaries)), "slinker build native fixture");
+        "slinker build native fixture",
+    );
 
     let behavior = "library(nativeroot); stopifnot(identical(ticks(), 1:3), isTRUE(same_copy()), identical(loaded_libraries(), structure('tinyc', names = '')))";
     let original = fixture.path().join("original");

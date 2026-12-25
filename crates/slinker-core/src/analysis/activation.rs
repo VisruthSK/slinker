@@ -334,7 +334,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
             }
 
             match &native.safety {
-                NativeSafety::Unanalyzed => {
+                NativeSafety::Unproven(obstacles) => {
                     let identity = self.packages.identity(id);
                     let audit = match self.packages.native_source_fingerprint(id) {
                         Some(source) => {
@@ -346,8 +346,12 @@ impl<P: PackageProvider> AnalyzerState<P> {
                         }
                         None => format!("image `{}`", identity.image_fingerprint),
                     };
+                    let reasons = obstacles
+                        .iter()
+                        .map(|obstacle| format!("; {obstacle}"))
+                        .collect::<String>();
                     let message = format!(
-                        "native component `{component}` has unanalyzed C-to-R callbacks; an audited SLINKER_NATIVE_SUMMARIES entry for package `{}` version `{}` {audit} makes it analyzable",
+                        "native component `{component}` has unanalyzed C-to-R callbacks{reasons}; an audited SLINKER_NATIVE_SUMMARIES entry for package `{}` version `{}` {audit} makes it analyzable",
                         identity.name, identity.version
                     );
                     self.diagnostic(
