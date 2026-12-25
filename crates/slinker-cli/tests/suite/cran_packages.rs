@@ -67,9 +67,9 @@ fn islandcodes_links_countrycode() {
 }
 
 #[test]
-fn fauxpas_links_whisker() {
+fn httpconditions_links_whisker() {
     LinkedSuite {
-        package: "fauxpas",
+        package: "httpconditions",
         linked: &["whisker"],
         checks: &[Check::Testthat],
     }
@@ -410,7 +410,8 @@ impl LinkedSuite<'_> {
         let cache = cache(self.package);
         let external = cache.join("external");
         let provisioned = Provisioned {
-            source: cache.join("source").join(self.package),
+            source: fixture(self.package)
+                .unwrap_or_else(|| cache.join("source").join(self.package)),
             dependencies: cache.join("dependencies"),
             runtime: cache.join("runtime"),
             testing: cache.join("testing"),
@@ -426,6 +427,11 @@ impl LinkedSuite<'_> {
                   options(repos = c(CRAN = "https://cloud.r-project.org"))
                 }}
                 db <- available.packages()
+                if (file.exists(file.path({source}, "DESCRIPTION")) && !package %in% rownames(db)) {{
+                  local <- read.dcf(file.path({source}, "DESCRIPTION"), fields = colnames(db))
+                  rownames(local) <- package
+                  db <- rbind(db, local)
+                }}
                 base <- c(rownames(installed.packages(priority = "base")), "R")
                 fields <- c("Depends", "Imports", "LinkingTo")
                 closure <- function(packages) {{
@@ -491,6 +497,13 @@ fn cache(package: &str) -> PathBuf {
     Path::new(env!("CARGO_TARGET_TMPDIR"))
         .join("cran")
         .join(package)
+}
+
+fn fixture(package: &str) -> Option<PathBuf> {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(package);
+    source.is_dir().then_some(source)
 }
 
 fn self_tests(source: &Path) -> PathBuf {
