@@ -18,7 +18,7 @@ Slinker's schemas, worker protocol, and fingerprint formats remain at version 1 
 
 `slinker_core::verify` builds a package and compares its own tests on the original and the generated package. `verify::verify` returns a `Report` only when all three states were compared; every other outcome is a `VerifyError`, so a run that proved nothing cannot be read as a pass. The CRAN tests use the same functions.
 
-The source is frozen once, and the packages it needs are copied from the selected libraries into a staged library. The build sees only that copy. Afterwards the staged packages are split into the ones the generated `DESCRIPTION` no longer needs and the rest, and the path the build used is gone. A staged package that needs a removed one counts as removed too, because it cannot load without it.
+The source is frozen once, and the packages it needs are copied from the selected libraries into a staged library. The build sees only that copy. Afterwards the staged packages are split into the ones the generated `DESCRIPTION` no longer needs and the rest, and the path the build used is gone. Optional packages chosen with `--external` or `--link` are staged as well, and a `--link` one is among the removed. A staged package that needs a removed one counts as removed too, because it cannot load without it.
 
 | State | Original | Generated |
 | --- | --- | --- |
