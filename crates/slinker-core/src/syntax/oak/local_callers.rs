@@ -182,17 +182,22 @@ impl LocalCallers<'_> {
             .filter_map(AnyRExpression::cast)
             .filter_map(|expression| node_name(&expression))
             .any(|read| READS_OWN_CALL.contains(&read.as_str()));
-        let named_in_text = self
+        let named_elsewhere = self
             .root
             .descendants()
             .filter_map(AnyRExpression::cast)
-            .any(|value| {
-                matches!(value, AnyRExpression::AnyRValue(_))
-                    && node_name(&value).as_deref() == Some(name)
+            .any(|expression| match &expression {
+                AnyRExpression::AnyRValue(_) => {
+                    node_name(&expression).is_some_and(|text| text.contains(name))
+                }
+                AnyRExpression::RExtractExpression(extract) => extract
+                    .right()
+                    .is_ok_and(|member| node_name(&member).as_deref() == Some(name)),
+                _ => false,
             });
         if self.definitions_named(parent, name) != 1
             || reads_own_call
-            || named_in_text
+            || named_elsewhere
             || self
                 .index
                 .quoted_names()

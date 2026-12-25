@@ -200,6 +200,8 @@ fn a_local_wrapper_accepts_functions_when_every_call_passes_one() {
             "{ each <- function(x, f) lapply(x, f); each('a', 'helper') }",
             "{ each <- function(x, f) lapply(x, f); each('a', helper); each }",
             "{ each <- function(x, f) lapply(x, f); each('a', helper); do.call('each', list('a', given)) }",
+            "{ each <- function(x, f) lapply(x, f); each('a', helper); environment()$each('a', given) }",
+            "{ each <- function(x, f) lapply(x, f); each('a', helper); text <- 'each(1, given)'; text }",
             "{ each <- function(x, f = given) lapply(x, f); each('a', helper); each('a') }",
             "{ each <- function(x, f) { f <- given; lapply(x, f) }; each('a', helper) }",
             "{ each <- function(x, f) { if (length(x) > 1) Recall('a', given); lapply(x, f) }; each('a', helper) }",
