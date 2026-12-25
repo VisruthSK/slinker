@@ -18,11 +18,11 @@ stopifnot(
   c("sum", "length", "is.character", "cumsum", "c", "[", "+", "pi", "T", "F") %in% special
 )
 
-blocked <- c("for", "while", "repeat", "if", "return", "{", "::", ":::", "<<-")
-tested_alone <- c("<-", "function", "(", "=", "lazyLoadDBfetch")
+blocked <- c("for", "while", "repeat", "if", "return", "{", "::", ":::", "<<-", "(")
+tested_alone <- c("<-", "function", "=")
 loader <- parse(file.path(R.home("share"), "R", "nspackloader.R"))
-used_by_loader <- c(all.names(loader), all.names(body(local)))
-unusable <- setdiff(intersect(special, c(used_by_loader, "lazyLoadDBfetch")), blocked)
+used_by_loader <- c(all.names(loader), "quote")
+unusable <- setdiff(intersect(special, used_by_loader), blocked)
 writeLines(unusable, file.path(folder, "unusable"))
 writeLines(blocked, file.path(folder, "blocked"))
 special <- setdiff(special, c(blocked, tested_alone, if (imported) used_by_loader))
@@ -44,7 +44,7 @@ constant <- special %in% constants
 call <- sprintf("%s(%s)", quoted(special), vapply(special, arguments, ""))
 use <- ifelse(constant, quoted(special), call)
 mapped <- ifelse(constant, "sapply(%1$s, identity)", "sapply(1, %1$s)")
-invoked <- ifelse(constant, "do.call(identity, pairlist(%1$s))", "do.call(%1$s, alist(1))")
+invoked <- ifelse(constant, "do.call(identity, alist(%1$s))", "do.call(%1$s, alist(1))")
 code <- paste0(
   "use", seq_along(special), " <- function(x = ", use, ") pairlist(",
   "called = ", use,
@@ -54,7 +54,7 @@ code <- paste0(
   ", defaulted = x",
   ", nested = Reduce(function(a, b) ", use, ", 1:2))"
 )
-code <- c(code, paste0("tested <- function() ", paste(deparse(special), collapse = "\n")))
+code <- c(code, paste0("tested <- function() ", text(paste(special, collapse = "\n"))))
 
 value <- if (stored) "structure(function(...) \"own\", stored = TRUE)" else "function(...) \"own\""
 definitions <- sprintf("%s <- %s", quoted(special), ifelse(constant, "\"own\"", value))

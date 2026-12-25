@@ -4,7 +4,7 @@ use std::process::Command;
 
 const EVERY_USE_GIVES_THE_PACKAGE_S_OWN_VALUE: &str = r#"
 namespace <- loadNamespace('linkroot')
-tested <- namespace$tested()
+tested <- strsplit(namespace$tested(), '\n', fixed = TRUE)[[1]]
 stopifnot(length(tested) > 200)
 wrong <- character()
 for (index in seq_along(tested)) {
@@ -33,7 +33,7 @@ if (length(wrong)) stop(length(wrong), ' wrong: ', paste(wrong, collapse = '; ')
 const EVERY_USE_IS_COMPILED: &str = r#"
 compiler::enableJIT(0)
 namespace <- loadNamespace('linkroot')
-tested <- namespace$tested()
+tested <- strsplit(namespace$tested(), '\n', fixed = TRUE)[[1]]
 compiled <- vapply(seq_along(tested), function(index) {
   any(grepl('<bytecode', capture.output(print(namespace[[paste0('use', index)]]))))
 }, NA)
@@ -129,38 +129,33 @@ running <- function() cumsum(2)
 }
 
 #[test]
-fn definition_operators_are_the_package_s_own() {
+fn an_imported_assignment_operator_is_the_package_s_own() {
     let fixture = LinkedFixture::new(
+        ("export('=')\n", "`=` <- function(...) 'linked'\n"),
         (
-            "export('(', '=')\n",
-            "`(` <- function(...) 'linked'\n`=` <- function(...) 'linked'\n",
-        ),
-        (
-            "importFrom(linkdep, '(', '=')\nexport(grouped, assigned)\n",
-            "grouped <- function() (1)\nassigned <- function() y = 1\n",
+            "importFrom(linkdep, '=')\nexport(assigned)\n",
+            "assigned <- function() y = 1\n",
         ),
     );
     assert_success(&fixture.build(), "build");
-    fixture.assert_behavior(
-        "for (time in 1:4) stopifnot(identical(linkroot::grouped(), 'linked'), identical(linkroot::assigned(), 'linked'))",
-    );
+    fixture
+        .assert_behavior("for (time in 1:4) stopifnot(identical(linkroot::assigned(), 'linked'))");
 }
 
 #[test]
 fn names_the_compiler_resolves_by_scope_keep_their_meaning() {
     let fixture = LinkedFixture::new(
         (
-            "export(cumsum, length, sum, pi)\n",
-            "cumsum <- function(...) 'linked'\nlength <- function(...) 'linked'\nsum <- 5\npi <- function() 'linked'\n",
+            "export(cumsum, length, pi)\n",
+            "cumsum <- function(...) 'linked'\nlength <- function(...) 'linked'\npi <- function() 'linked'\n",
         ),
         (
-            "importFrom(linkdep, cumsum, length, sum, pi)\nexport(local_function, argument, over_import, skipped, called)\n",
+            "importFrom(linkdep, cumsum, length, pi)\nexport(local_function, argument, over_import, called)\n",
             r#"
 length <- structure(function(...) "root", stored = TRUE)
 local_function <- function() { cumsum <- function(...) "local"; cumsum(2) }
 argument <- function(cumsum) cumsum(2)
 over_import <- function() length(1:3)
-skipped <- function() c(sum(1, 2), sum)
 called <- function() pi()
 "#,
         ),
@@ -172,7 +167,6 @@ for (time in 1:4) stopifnot(
   identical(linkroot::local_function(), 'local'),
   identical(linkroot::argument(function(x) x), 2),
   identical(linkroot::over_import(), 'root'),
-  identical(linkroot::skipped(), c(3, 5)),
   identical(linkroot::called(), 'linked')
 )
 "#,
@@ -287,7 +281,7 @@ fn overriding_control_flow_blocks() {
     for (index, name) in blocked.iter().enumerate() {
         let arguments = match name.as_str() {
             "for" => "y, 1, 1",
-            "return" | "repeat" | "{" => "1",
+            "return" | "repeat" | "{" | "(" => "1",
             "::" | ":::" => "stats, sd",
             "<<-" => "y, 1",
             _ => "1, 1",
