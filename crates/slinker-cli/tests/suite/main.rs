@@ -5,6 +5,7 @@ mod analysis_determinism;
 mod base_classes;
 mod build_materializer;
 mod cli;
+mod complex_constants;
 mod cran_packages;
 mod declared_classes;
 mod delayed_bindings;

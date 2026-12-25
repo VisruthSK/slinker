@@ -11,6 +11,7 @@ use crate::syntax::source::{SourceId, TextRange};
 use air_r_parser::{RParserOptions, parse};
 use air_r_syntax::{AnyRExpression, RCall, RRoot};
 use biome_rowan::{AstNode, AstSeparatedList};
+use local_callers::resolve_functions_passed_to_parameters;
 use oak_semantic::build_index;
 use oak_semantic::semantic_index::{
     CallKind, DefinitionKind, ScopeId, ScopeKind, SemanticDiagnostic, SemanticIndex, SymbolFlags,
@@ -31,6 +32,7 @@ mod contradictions;
 mod declarations;
 mod enclosures;
 mod guards;
+mod local_callers;
 mod namespace;
 mod options;
 mod proofs;
@@ -454,6 +456,7 @@ fn translate_index(
         &package_refs,
         &effects,
     );
+    resolve_functions_passed_to_parameters(index, root.syntax(), &fixed_names, &mut calls);
     let pinned_defaults = pinned_defaults(root, &fixed_names);
     Ok(ParsedRFile {
         source,
