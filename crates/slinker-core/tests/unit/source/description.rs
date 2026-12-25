@@ -6,7 +6,7 @@ fn relation(value: &str) -> Relation {
 
 #[test]
 fn linked_dependencies_leave_and_external_contracts_replace_imports() {
-    let source = "Package: root\nVersion: 1.0.0\nImports:\n    linked,\n    dplyr (>= 1.0.0)\nSuggests: linked, testthat\nCollate: 'b.R' 'a.R'\nRepository: CRAN\nLicense: MIT\n";
+    let source = "Package: root\nVersion: 1.0.0\nImports:\n    linked,\n    dplyr (>= 1.0.0)\nSuggests: linked, testthat\nEnhances: other, linked\nCollate: 'b.R' 'a.R'\nRepository: CRAN\nLicense: MIT\n";
 
     let generated = generated_description(
         source,
@@ -20,6 +20,8 @@ fn linked_dependencies_leave_and_external_contracts_replace_imports() {
     let suggests = relations(&parsed, RelationField::Suggests).expect("suggests");
     assert_eq!(imports, [relation("dplyr (>= 1.1.0)")]);
     assert_eq!(suggests, [relation("testthat")]);
+    let enhances = relations(&parsed, RelationField::Enhances).expect("enhances");
+    assert_eq!(enhances, [relation("other")]);
     assert!(parsed.field("Collate").is_none());
     assert!(parsed.field("Repository").is_none());
     assert!(generated.contains("License: MIT"));

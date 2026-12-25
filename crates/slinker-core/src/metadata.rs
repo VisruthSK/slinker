@@ -150,6 +150,7 @@ pub enum RelationField {
     Depends,
     LinkingTo,
     Suggests,
+    Enhances,
 }
 
 impl RelationField {
@@ -159,6 +160,7 @@ impl RelationField {
             Self::Depends => "Depends",
             Self::LinkingTo => "LinkingTo",
             Self::Suggests => "Suggests",
+            Self::Enhances => "Enhances",
         }
     }
 }
@@ -172,6 +174,7 @@ pub fn relations(
         RelationField::Depends => description.depends_parsed(),
         RelationField::LinkingTo => description.linking_to_parsed(),
         RelationField::Suggests => description.suggests_parsed(),
+        RelationField::Enhances => description.enhances_parsed(),
     };
 
     if let Some(issue) = parsed.issues().first() {
@@ -191,6 +194,12 @@ pub(crate) fn required_runtime_relations(
     let mut required = relations(description, RelationField::Imports)?;
     required.extend(relations(description, RelationField::Depends)?);
     Ok(required)
+}
+
+pub(crate) fn optional_relations(description: &Description) -> Result<Vec<Relation>, String> {
+    let mut optional = relations(description, RelationField::Suggests)?;
+    optional.extend(relations(description, RelationField::Enhances)?);
+    Ok(optional)
 }
 
 #[cfg(test)]

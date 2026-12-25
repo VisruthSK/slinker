@@ -286,6 +286,55 @@ fn unselected_optional_availability_varies_in_the_original_and_blocks_the_build(
 }
 
 #[test]
+fn an_enhanced_package_is_left_to_the_installed_library() {
+    let r_home = discover_r_home();
+    let scratch = tempfile::tempdir().expect("fixture tempdir");
+    let fixture = optional_fixture(
+        scratch.path(),
+        "Enhances: optpkg\n",
+        "mode <- function() tryCatch(optpkg::marker(), error = function(e) 'absent')\n",
+    );
+    let linked = [fixture.dependency.as_path(), &fixture.optional];
+    let build = library_with(&r_home, scratch.path(), &linked);
+    let output = scratch.path().join("generated-optroot");
+    let result = build_optional_root(&fixture, &build, &output, &[]);
+    assert_success(&result, "slinker build with an Enhances entry");
+    let absent = "stopifnot(identical(optroot::go(), 'absent'))";
+    let present = "stopifnot(identical(optroot::go(), 'opt-ran'))";
+    let loaded = format!("loadNamespace('optpkg'); loadNamespace('optdep'); {present}");
+    for root in [&fixture.root, &output] {
+        let without = library_with(&r_home, scratch.path(), &[&fixture.dependency, root]);
+        let with = library_with(&r_home, scratch.path(), &[linked[0], linked[1], root]);
+        run_r(&r_home, &without, absent);
+        run_r(&r_home, &with, present);
+        run_r(&r_home, &with, &loaded);
+    }
+    let alone = library_with(&r_home, scratch.path(), &[&output]);
+    run_r(&r_home, &alone, absent);
+
+    let guarded = scratch.path().join("guarded");
+    fs::create_dir(&guarded).expect("guarded fixture");
+    let guarded_fixture = optional_fixture(
+        &guarded,
+        "Enhances: optpkg\n",
+        "mode <- function() if (requireNamespace('optpkg', quietly = TRUE)) optpkg::marker()\n",
+    );
+    let build = library_with(
+        &r_home,
+        &guarded,
+        &[&guarded_fixture.dependency, &guarded_fixture.optional],
+    );
+    let output = guarded.join("generated-optroot");
+    let result = build_optional_root(&guarded_fixture, &build, &output, &[]);
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(!result.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("unselected optional package `optpkg`"),
+        "{stderr}"
+    );
+}
+
+#[test]
 fn external_optional_package_builds_and_matches_the_original() {
     let r_home = discover_r_home();
     let scratch = tempfile::tempdir().expect("fixture tempdir");

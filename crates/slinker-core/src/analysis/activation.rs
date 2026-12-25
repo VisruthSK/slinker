@@ -47,7 +47,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
 
         for registration in &index.s3 {
             if let Some(package_name) = registration.generic.package.as_deref()
-                && self.package_is_suggested_only(id, package_name)?
+                && self.package_is_optional_only(id, package_name)?
                 && !self.optional_package_selected(package_name)
             {
                 let package = self.loaded(id)?;

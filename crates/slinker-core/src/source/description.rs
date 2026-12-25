@@ -35,10 +35,17 @@ pub fn generated_description(
             Err(error) => problems.push(error),
         }
     }
-    let suggests = relations(&original, RelationField::Suggests).unwrap_or_else(|error| {
-        problems.push(error);
-        Vec::new()
-    });
+    let mut unlinked = |field| {
+        let mut kept = relations(&original, field).unwrap_or_else(|error| {
+            problems.push(error);
+            Vec::new()
+        });
+        let declared = kept.len();
+        kept.retain(|relation| !linked(relation.package()));
+        (kept.len() < declared).then_some(kept)
+    };
+    let suggests = unlinked(RelationField::Suggests);
+    let enhances = unlinked(RelationField::Enhances);
     if !problems.is_empty() {
         return Err(problems);
     }
@@ -47,13 +54,14 @@ pub fn generated_description(
     let mut description = original
         .set_imports(imports)
         .map_err(|error| failed(&error))?;
-    if suggests.iter().any(|relation| linked(relation.package())) {
+    if let Some(suggests) = suggests {
         description = description
-            .set_suggests(
-                suggests
-                    .iter()
-                    .filter(|relation| !linked(relation.package())),
-            )
+            .set_suggests(&suggests)
+            .map_err(|error| failed(&error))?;
+    }
+    if let Some(enhances) = enhances {
+        description = description
+            .set_enhances(&enhances)
             .map_err(|error| failed(&error))?;
     }
     for field in ARTIFACT_FIELDS {

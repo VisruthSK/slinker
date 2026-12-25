@@ -513,6 +513,7 @@ impl PackageStore {
             RelationField::Depends,
             RelationField::LinkingTo,
             RelationField::Suggests,
+            RelationField::Enhances,
         ] {
             packages.extend(
                 relations(&index.description, field)

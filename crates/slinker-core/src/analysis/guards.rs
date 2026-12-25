@@ -1,7 +1,7 @@
 use super::data_scripts::R_PACKAGES;
 use super::state::{AnalyzerState, Caller, ParsedSite};
 use crate::analysis::RejectCode;
-use crate::metadata::{RelationField, relations, required_runtime_relations};
+use crate::metadata::{optional_relations, required_runtime_relations};
 use crate::package::{ImportSpec, PackageId, PackageImage, PackageName, PackageProvider};
 use crate::profile::{self, Probe};
 use crate::syntax::{PackageGuard, Span};
@@ -57,7 +57,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
             Some(binding),
             RejectCode::OptionalAvailability,
             format!(
-                "reachable code depends on whether unselected optional package `{optional}` is installed; `{}` lists it only in Suggests, so the build cannot fix either answer (select it with --link or --external)",
+                "reachable code depends on whether unselected optional package `{optional}` is installed; `{}` lists it only as optional, so the build cannot fix either answer (select it with --link or --external)",
                 self.packages.name(current)
             ),
             Some(span.clone()),
@@ -94,7 +94,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
             if self.optional_package_selected(package) {
                 continue;
             }
-            if self.package_is_suggested_only(owner, package)? {
+            if self.package_is_optional_only(owner, package)? {
                 return Ok(GuardVerdict::PrunedByUnselectedOptional(package.clone()));
             }
             let imported = image.index.imports.iter().any(|import| match import {
@@ -140,17 +140,17 @@ impl<P: PackageProvider> AnalyzerState<P> {
     ) -> Result<Option<PackageId>> {
         if !R_PACKAGES.contains(&name)
             && !self.optional_package_selected(name)
-            && self.package_is_suggested_only(owner, name)?
+            && self.package_is_optional_only(owner, name)?
         {
             return Ok(None);
         }
         self.packages.resolve(name)
     }
 
-    pub(super) fn package_is_suggested_only(&self, package: PackageId, name: &str) -> Result<bool> {
+    pub(super) fn package_is_optional_only(&self, package: PackageId, name: &str) -> Result<bool> {
         Ok(self
             .declared_dependencies(package)?
-            .suggested_only
+            .optional_only
             .contains(name))
     }
 
@@ -180,7 +180,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
             {
                 required.insert(dependency.package().to_owned());
             }
-            let suggested_only = relations(&index.description, RelationField::Suggests)
+            let optional_only = optional_relations(&index.description)
                 .map_err(Error::Analysis)?
                 .into_iter()
                 .filter_map(|dependency| {
@@ -190,7 +190,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 .collect::<HashSet<_>>();
             let declared = Arc::new(DeclaredDependencies {
                 required,
-                suggested_only,
+                optional_only,
             });
             self.declared_dependencies
                 .lock()
@@ -209,5 +209,5 @@ pub(super) enum GuardVerdict {
 
 pub(super) struct DeclaredDependencies {
     required: HashSet<String>,
-    suggested_only: HashSet<String>,
+    optional_only: HashSet<String>,
 }

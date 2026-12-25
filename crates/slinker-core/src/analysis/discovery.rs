@@ -24,7 +24,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
         if reference.package == "base" {
             return Ok(());
         }
-        if self.package_is_suggested_only(current, &reference.package)?
+        if self.package_is_optional_only(current, &reference.package)?
             && !self.optional_package_selected(&reference.package)
         {
             return Ok(());
@@ -382,7 +382,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
         if self.is_root(current) && name == self.packages.name(current) {
             return Ok(None);
         }
-        if self.package_is_suggested_only(current, name)? && !self.optional_package_selected(name) {
+        if self.package_is_optional_only(current, name)? && !self.optional_package_selected(name) {
             return Ok(None);
         }
         let Some(foreign) = self.packages.resolve(name)? else {
@@ -481,7 +481,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
             });
         }
         let selected = self.optional_package_selected(name);
-        if !selected && self.package_is_suggested_only(current, name)? {
+        if !selected && self.package_is_optional_only(current, name)? {
             return Ok(Discovered::Optional);
         }
         let Some(target) = self.packages.resolve(name)? else {
