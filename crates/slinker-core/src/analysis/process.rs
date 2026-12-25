@@ -1141,7 +1141,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     ReferenceUse::Unrecorded
                 },
             )?;
-            let resolved = match self.packages.resolve(&reference.package)? {
+            let resolved = match self.program_package(site.package, &reference.package)? {
                 Some(package) if !self.packages.is_external(package) => None,
                 _ if reference.package.as_str() == "base" => {
                     Some(Resolution::Static(BindingTarget::Base))

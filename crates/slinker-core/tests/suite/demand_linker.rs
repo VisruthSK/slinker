@@ -696,6 +696,49 @@ fn root_keeps_every_binding_while_dependencies_keep_only_reached_ones() {
 }
 
 #[test]
+fn an_installed_unselected_optional_package_changes_nothing() {
+    for body in [
+        "f <- function() foo::bar()",
+        "f <- function() asNamespace(\"foo\")$bar()",
+        "f <- function() { ns <- asNamespace(\"foo\"); ns$bar() }",
+        "f <- function() get(\"bar\", envir = asNamespace(\"foo\"))()",
+        "f <- function() asNamespace(\"foo\")$.__NAMESPACE__.$exports",
+        "f <- function() isNamespaceLoaded(\"foo\")",
+    ] {
+        let root = || {
+            PackageFixture::new("root", &[("f", Some(body))])
+                .exports(export("f"))
+                .description("Suggests: foo\n")
+                .build()
+        };
+        let foo = PackageFixture::new(
+            "foo",
+            &[
+                ("bar", Some("bar <- function() hidden()")),
+                ("hidden", Some("hidden <- function() eval(1)")),
+            ],
+        )
+        .exports(export("bar"))
+        .build();
+        let absent = analyze_images(vec![root()]);
+        let installed = analyze_images(vec![root(), foo]);
+        assert_eq!(
+            format!("{:?}", absent.blockers()),
+            format!("{:?}", installed.blockers()),
+            "{body}"
+        );
+        assert!(
+            !installed
+                .provenance()
+                .nodes()
+                .iter()
+                .any(|node| node.package == "foo"),
+            "{body}"
+        );
+    }
+}
+
+#[test]
 fn closure_private_environment_is_inventory_not_a_root_set() {
     let mut root = PackageFixture::new("root", &[("public", Some("public <- function() 1"))])
         .exports(export("public"))

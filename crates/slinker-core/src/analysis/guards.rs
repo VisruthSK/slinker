@@ -132,6 +132,20 @@ impl<P: PackageProvider> AnalyzerState<P> {
         self.linked_packages.contains(name) || self.explicit_external_packages.contains(name)
     }
 
+    pub(super) fn program_package(
+        &self,
+        owner: PackageId,
+        name: &str,
+    ) -> Result<Option<PackageId>> {
+        let Some(package) = self.packages.resolve(name)? else {
+            return Ok(None);
+        };
+        let is_optional = !self.packages.is_external(package)
+            && !self.optional_package_selected(name)
+            && self.package_is_suggested_only(owner, name)?;
+        Ok((!is_optional).then_some(package))
+    }
+
     pub(super) fn package_is_suggested_only(&self, package: PackageId, name: &str) -> Result<bool> {
         Ok(self
             .declared_dependencies(package)?
