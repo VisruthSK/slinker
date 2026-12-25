@@ -4,7 +4,9 @@ use crate::worker::client::WorkerClient;
 use std::collections::BTreeSet;
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+
+const FIND_LIBRARIES: &str = include_str!("find_libraries.R");
 
 /// Executable implementing slinker's `__r-worker` protocol.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -40,7 +42,6 @@ pub(crate) fn select_libraries<'a>(
     r_home: &Path,
     libraries: impl IntoIterator<Item = &'a Path>,
 ) {
-    let absent = |name: &str| r_home.join("etc").join(name);
     let libraries = libraries
         .into_iter()
         .map(|library| library.to_string_lossy())
@@ -49,10 +50,76 @@ pub(crate) fn select_libraries<'a>(
     command
         .env("R_LIBS", libraries)
         .env("R_LIBS_USER", "NULL")
-        .env("R_ENVIRON_USER", absent("__slinker_no_user_Renviron__"))
-        .env("R_PROFILE_USER", absent("__slinker_no_user_Rprofile__"))
         .env_remove("R_LIBS_SITE")
         .env_remove("R_HOME");
+    exclude_startup_files(command, r_home);
+}
+
+fn exclude_startup_files(command: &mut Command, r_home: &Path) {
+    let absent = |name: &str| r_home.join("etc").join(name);
+    command
+        .env("R_ENVIRON_USER", absent("__slinker_no_user_Renviron__"))
+        .env("R_PROFILE_USER", absent("__slinker_no_user_Rprofile__"));
+}
+
+pub(crate) fn exclude_settings(command: &mut Command, r_home: &Path) {
+    exclude_startup_files(command, r_home);
+    command.env(
+        "R_PROFILE",
+        r_home.join("etc").join("__slinker_no_Rprofile.site__"),
+    );
+    for variable in ["R_LIBS", "R_LIBS_USER", "R_LIBS_SITE"] {
+        command.env_remove(variable);
+    }
+}
+
+fn find_libraries(r_home: &Path, named: &[PathBuf]) -> crate::Result<Vec<PathBuf>> {
+    let failed = |message: String| {
+        Error::Analysis(format!(
+            "could not find R's libraries: {message}{}",
+            if named.is_empty() {
+                "\nR runs the startup profile (`.Rprofile`) here; use `--lib` to name the libraries instead"
+            } else {
+                ""
+            }
+        ))
+    };
+    let io = |source: std::io::Error| failed(source.to_string());
+    let executable = r_executable(r_home)
+        .ok_or_else(|| failed(format!("no executable under {}", r_home.display())))?;
+    let work = tempfile::Builder::new()
+        .prefix("slinker-libraries-")
+        .tempdir()
+        .map_err(io)?;
+    let script = work.path().join("find.R");
+    let found = work.path().join("found.txt");
+    std::fs::write(&script, FIND_LIBRARIES).map_err(io)?;
+    let mut command = Command::new(executable);
+    exclude_startup_files(&mut command, r_home);
+    if named.is_empty() {
+        command.env_remove("R_PROFILE_USER");
+    }
+    for variable in ["R_HOME", "R_LIBS", "R_LIBS_USER", "R_LIBS_SITE"] {
+        command.env_remove(variable);
+    }
+    let output = command
+        .args(["--no-save", "--no-restore", "--no-echo", "-f"])
+        .arg(&script)
+        .arg("--args")
+        .arg(&found)
+        .args(named)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(io)?;
+    let libraries = std::fs::read_to_string(&found).unwrap_or_default();
+    if !output.status.success() || libraries.is_empty() {
+        return Err(failed(format!(
+            "R stopped first ({})\n{}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim_end()
+        )));
+    }
+    Ok(libraries.lines().map(PathBuf::from).collect())
 }
 
 pub fn r_executable(r_home: &Path) -> Option<PathBuf> {
@@ -85,30 +152,56 @@ pub struct TargetEnvironment {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TargetEnvironmentRequest {
     pub r_home: PathBuf,
+    pub ahead: Option<PathBuf>,
     pub libraries: Vec<PathBuf>,
     pub worker_executable: WorkerExecutable,
+}
+
+pub(crate) struct SettledTarget {
+    pub(crate) r_home: PathBuf,
+    pub(crate) libraries: Vec<PathBuf>,
+    worker_executable: WorkerExecutable,
+}
+
+impl SettledTarget {
+    pub(crate) fn capture_worker(
+        &self,
+    ) -> Result<(TargetEnvironment, WorkerClient), TargetEnvironmentError> {
+        WorkerClient::capture_target(
+            self.r_home.clone(),
+            self.libraries.clone(),
+            &self.worker_executable,
+        )
+        .map_err(TargetEnvironmentError)
+    }
 }
 
 impl TargetEnvironmentRequest {
     pub fn new(r_home: impl Into<PathBuf>) -> Self {
         Self {
             r_home: r_home.into(),
+            ahead: None,
             libraries: Vec::new(),
             worker_executable: WorkerExecutable::default(),
         }
     }
 
     pub fn capture(self) -> Result<TargetEnvironment, TargetEnvironmentError> {
-        self.capture_worker().map(|(target, _)| target)
+        self.settle()?.capture_worker().map(|(target, _)| target)
     }
 
-    pub(crate) fn capture_worker(
-        self,
-    ) -> Result<(TargetEnvironment, WorkerClient), TargetEnvironmentError> {
-        let (target, client) =
-            WorkerClient::capture_target(self.r_home, self.libraries, &self.worker_executable)
-                .map_err(TargetEnvironmentError)?;
-        Ok((target, client))
+    pub(crate) fn settle(self) -> Result<SettledTarget, TargetEnvironmentError> {
+        let mut libraries =
+            find_libraries(&self.r_home, &self.libraries).map_err(TargetEnvironmentError)?;
+        if let Some(ahead) = self.ahead {
+            libraries.retain(|library| *library != ahead);
+            libraries.insert(0, ahead);
+        }
+        Ok(SettledTarget {
+            r_home: self.r_home,
+            libraries,
+            worker_executable: self.worker_executable,
+        })
     }
 }
 

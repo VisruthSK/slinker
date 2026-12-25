@@ -99,19 +99,11 @@ impl Session {
     ) -> Result<Self, SessionError> {
         match root {
             RootSpec::Installed(name) => {
-                let libraries = absolute_libraries(universe)?;
-                Self::capture(r_home, name.clone(), libraries, universe.clone())
+                Self::capture(r_home, name.clone(), None, universe.clone())
             }
             RootSpec::InstalledDirectory(directory) => {
                 let (parent, name) = installed_directory(directory)?;
-                let libraries = std::iter::once(parent.clone())
-                    .chain(
-                        absolute_libraries(universe)?
-                            .into_iter()
-                            .filter(|library| *library != parent),
-                    )
-                    .collect();
-                Self::capture(r_home, name, libraries, universe.clone())
+                Self::capture(r_home, name, Some(parent), universe.clone())
             }
             RootSpec::Source(path) => {
                 let SourceSession {
@@ -127,16 +119,17 @@ impl Session {
     fn capture(
         r_home: PathBuf,
         root: PackageName,
-        libraries: Vec<PathBuf>,
+        ahead: Option<PathBuf>,
         options: SessionOptions,
     ) -> Result<Self, SessionError> {
         let mut request = TargetEnvironmentRequest::new(r_home);
-        request.libraries = libraries;
+        request.ahead = ahead;
+        request.libraries = absolute_libraries(&options)?;
         request.worker_executable = options.worker_executable.clone();
         let native_summaries = Arc::new(NativeSummaryManifest::load(
             options.native_summaries.as_deref(),
         )?);
-        let (_, client) = request.capture_worker()?;
+        let (_, client) = request.settle()?.capture_worker()?;
         Ok(Self {
             workers: WorkerService::primed(options.threads.get(), client),
             root,
@@ -235,8 +228,18 @@ impl SourceSession {
         let mut request = TargetEnvironmentRequest::new(r_home);
         request.libraries = absolute_libraries(universe)?;
         request.worker_executable = universe.worker_executable.clone();
-        let (target, client) = request.capture_worker()?;
-        let snapshot = SourcePackageSnapshot::capture(path, &target.r_home, &target.libraries)?;
+        let settled = request.settle()?;
+        let (captured, snapshot) = std::thread::scope(|scope| {
+            let worker = scope.spawn(|| settled.capture_worker());
+            let snapshot =
+                SourcePackageSnapshot::capture(path, &settled.r_home, &settled.libraries);
+            let captured = worker
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+            (captured, snapshot)
+        });
+        let (_, client) = captured?;
+        let snapshot = snapshot?;
         Ok(PreparedSource {
             snapshot,
             options: universe.clone(),

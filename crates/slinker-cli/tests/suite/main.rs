@@ -39,5 +39,6 @@ mod resolved_calls;
 mod s4;
 mod soundness;
 mod source_ownership;
+mod startup_profile;
 mod unreproduced_code;
 mod verify;

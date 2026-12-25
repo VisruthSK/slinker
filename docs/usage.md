@@ -101,7 +101,7 @@ The human report lists package roles as a tree. Each package appears once, under
 
 A value with no path separator, other than `.` and `..`, is a package name.
 
-slinker never installs, rebuilds, or downloads packages outside staging the source root into a private library. `--lib` is repeatable and ordered; the first installed occurrence wins, matching R library precedence.
+slinker never installs, rebuilds, or downloads packages outside staging the source root into a private library. `--lib` is repeatable and ordered; the first installed occurrence wins, matching R library precedence. Without `--lib`, slinker starts R once in the current directory, as you would, and uses the libraries it reports, so a project's `.Rprofile` (such as renv's) can choose them. Nothing else that the profile does reaches the analysis or the build: they run in R processes that read no startup file. With `--lib`, your `.Rprofile` is not read. If the profile stops or quits R, the build fails and asks for `--lib`.
 
 `Suggests` is not a dependency graph. A package appearing only in `Suggests` contributes no edge and is not inspected merely because it is installed. `Enhances` works the same way.
 
