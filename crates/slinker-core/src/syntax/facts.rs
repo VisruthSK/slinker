@@ -339,6 +339,15 @@ impl Calls {
     ) -> impl Iterator<Item = (&TextRange, &mut Vec<PackageGuard>)> {
         self.0.iter_mut().map(|call| (&call.span, &mut call.guards))
     }
+
+    pub(super) fn unresolved_symbols_mut(&mut self) -> impl Iterator<Item = &mut CallArgument> {
+        self.0
+            .iter_mut()
+            .flat_map(|call| &mut call.arguments)
+            .filter(|argument| {
+                argument.functions.is_none() && matches!(argument.value, Some(StaticArg::Symbol(_)))
+            })
+    }
 }
 
 impl std::ops::Deref for Calls {

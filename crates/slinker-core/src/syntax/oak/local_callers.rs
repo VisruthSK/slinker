@@ -1,10 +1,10 @@
 use super::census::{argument_name, node_name, parameter_name};
 use super::declarations::callable_name;
-use crate::syntax::facts::{CallableName, FunctionOrigin};
+use crate::syntax::facts::{CallableName, Calls, FixedNames, FunctionOrigin};
 use air_r_syntax::{AnyRExpression, RArgument, RCall, RFunctionDefinition, RSyntaxNode};
-use biome_rowan::{AstNode, AstSeparatedList, TextRange};
+use biome_rowan::{AstNode, AstSeparatedList, TextSize};
 use oak_semantic::arguments::{MatchScope, match_arguments};
-use oak_semantic::semantic_index::{DefinitionKind, ScopeId, ScopeKind, SemanticIndex};
+use oak_semantic::semantic_index::{DefinitionKind, ScopeId, ScopeKind, SemanticIndex, UseId};
 use oak_semantic::value_origins::assigned_value;
 use std::collections::HashSet;
 
@@ -16,41 +16,60 @@ const READS_OWN_CALL: &[&str] = &[
     "sys.function",
 ];
 
-pub(super) fn functions_passed_to_parameter(
+pub(super) fn resolve_functions_passed_to_parameters(
     index: &SemanticIndex,
-    value: &AnyRExpression,
-) -> Option<Box<[FunctionOrigin]>> {
-    let root = value.syntax().ancestors().last()?;
-    let mut callers = LocalCallers {
-        index,
-        root,
-        seen: HashSet::new(),
-        functions: Vec::new(),
-    };
-    callers.follow_parameter(value)?;
-    (!callers.functions.is_empty()).then(|| callers.functions.into())
+    root: &RSyntaxNode,
+    fixed_names: &FixedNames,
+    calls: &mut Calls,
+) {
+    for argument in calls.unresolved_symbols_mut() {
+        let Some(read) = argument
+            .span
+            .and_then(|span| u32::try_from(span.start).ok())
+            .and_then(|start| index.use_at(TextSize::from(start)))
+        else {
+            continue;
+        };
+        let mut callers = LocalCallers {
+            index,
+            root,
+            fixed_names,
+            seen: HashSet::new(),
+            functions: Vec::new(),
+        };
+        if callers.follow_parameter(read.0, read.1).is_some() && !callers.functions.is_empty() {
+            argument.functions = Some(callers.functions.into());
+        }
+    }
 }
 
 struct LocalCallers<'a> {
     index: &'a SemanticIndex,
-    root: RSyntaxNode,
+    root: &'a RSyntaxNode,
+    fixed_names: &'a FixedNames,
     seen: HashSet<(ScopeId, String)>,
     functions: Vec<FunctionOrigin>,
 }
 
-impl LocalCallers<'_> {
+impl<'a> LocalCallers<'a> {
     fn follow(&mut self, value: &AnyRExpression) -> Option<()> {
         let function = match value {
             AnyRExpression::RFunctionDefinition(_) => FunctionOrigin::Literal,
             AnyRExpression::RNamespaceExpression(_) => FunctionOrigin::Named(callable_name(value)?),
             AnyRExpression::RIdentifier(_) => {
-                let (_, scope, name) = self.read(value)?;
-                if self.is_defined_around(scope, &name) {
-                    return self.follow_parameter(value);
+                let (scope, use_id, _) = self
+                    .index
+                    .use_at(value.syntax().text_trimmed_range().start())?;
+                let name = self.name_read(scope, use_id);
+                if self.is_defined_around(scope, name) {
+                    return self.follow_parameter(scope, use_id);
+                }
+                if !self.fixed_names.contains(name) {
+                    return None;
                 }
                 FunctionOrigin::Named(CallableName {
                     package: None,
-                    name: name.as_str().into(),
+                    name: name.into(),
                 })
             }
             _ => return None,
@@ -61,14 +80,9 @@ impl LocalCallers<'_> {
         Some(())
     }
 
-    fn follow_parameter(&mut self, value: &AnyRExpression) -> Option<()> {
-        let (range, scope, name) = self.read(value)?;
-        let (_, use_id, _) = self
-            .index
-            .uses_of(&name)
-            .into_iter()
-            .find(|(_, _, read)| read.range() == range)?;
-        if !self.index.use_is_bound(scope, use_id) {
+    fn follow_parameter(&mut self, scope: ScopeId, use_id: UseId) -> Option<()> {
+        let name = self.name_read(scope, use_id);
+        if !self.fixed_names.contains(name) || !self.index.use_is_bound(scope, use_id) {
             return None;
         }
         let mut definitions = self.index.reaching_definitions(scope, use_id);
@@ -78,7 +92,6 @@ impl LocalCallers<'_> {
                 self.index.definitions(owner)[definition].kind(),
                 DefinitionKind::Parameter(_)
             )
-            || self.definitions_named(owner, &name) != 1
         {
             return None;
         }
@@ -86,12 +99,12 @@ impl LocalCallers<'_> {
         if self.index.scope(parent).kind() != ScopeKind::Function {
             return None;
         }
-        if !self.seen.insert((owner, name.clone())) {
+        if !self.seen.insert((owner, name.to_owned())) {
             return Some(());
         }
         let function = self.function_of(owner)?;
         let formals = formals(&function)?;
-        let formal = formals.iter().position(|formal| *formal == name)?;
+        let formal = formals.iter().position(|formal| formal == name)?;
         for call in self.every_call(parent, &function)? {
             let arguments = call
                 .arguments()
@@ -128,30 +141,19 @@ impl LocalCallers<'_> {
         Some(())
     }
 
-    fn read(&self, value: &AnyRExpression) -> Option<(TextRange, ScopeId, String)> {
-        let name = node_name(value)?;
-        let range = value.syntax().text_trimmed_range();
-        let (scope, ..) = self
-            .index
-            .uses_of(&name)
-            .into_iter()
-            .find(|(_, _, read)| read.range() == range)?;
-        Some((range, scope, name))
-    }
-
-    fn definitions_named(&self, scope: ScopeId, name: &str) -> usize {
-        let symbols = self.index.symbols(scope);
-        self.index
-            .definitions(scope)
-            .iter()
-            .filter(|(_, definition)| symbols.symbol(definition.symbol()).name() == name)
-            .count()
+    fn name_read(&self, scope: ScopeId, use_id: UseId) -> &'a str {
+        let symbol = self.index.uses(scope)[use_id].symbol();
+        self.index.symbols(scope).symbol(symbol).name()
     }
 
     fn is_defined_around(&self, scope: ScopeId, name: &str) -> bool {
-        self.index
-            .ancestor_scope_ids(scope)
-            .any(|scope| self.definitions_named(scope, name) != 0)
+        self.index.ancestor_scope_ids(scope).any(|scope| {
+            let symbols = self.index.symbols(scope);
+            self.index
+                .definitions(scope)
+                .iter()
+                .any(|(_, definition)| symbols.symbol(definition.symbol()).name() == name)
+        })
     }
 
     fn function_of(&self, scope: ScopeId) -> Option<RFunctionDefinition> {
@@ -172,7 +174,7 @@ impl LocalCallers<'_> {
                 let DefinitionKind::Assignment(assignment) = definition.kind() else {
                     return None;
                 };
-                let value = assigned_value(&assignment.to_node(&self.root))?;
+                let value = assigned_value(&assignment.to_node(self.root))?;
                 (value.syntax() == function.syntax())
                     .then(|| symbols.symbol(definition.symbol()).name())
             })?;
@@ -195,7 +197,7 @@ impl LocalCallers<'_> {
                     .is_ok_and(|member| node_name(&member).as_deref() == Some(name)),
                 _ => false,
             });
-        if self.definitions_named(parent, name) != 1
+        if !self.fixed_names.contains(name)
             || reads_own_call
             || named_elsewhere
             || self
