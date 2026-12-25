@@ -10,12 +10,17 @@ look <- function(name, env) get(name, envir = env)
 "#;
 
 fn fixture(external: &str, linked: &str) -> LinkedFixture {
+    let namespace = if external.contains("find.default <-") {
+        "export(find)\nS3method(find, default)\n"
+    } else {
+        "export(find)\n"
+    };
     let fixture = LinkedFixture::with_external(
         (
             "export(run)\n",
             &format!("{LABEL}run <- function(v) {linked}\n"),
         ),
-        ("export(find)\n", &format!("{FRAMES}{external}\n")),
+        (namespace, &format!("{FRAMES}{external}\n")),
         (
             "importFrom(linkdep, run)\nexport(use)\n",
             "use <- function(v) run(v)\n",
