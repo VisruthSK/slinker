@@ -6,10 +6,11 @@ use super::enclosures::{modified_name, replaced_object, replacement_target, repl
 use super::{OakParseContext, ast_span, is_base_call, outer_function};
 use crate::package::Atom;
 use crate::syntax::facts::{
-    CallArgument, CallId, CallSite, CalleeKind, Calls, DefaultEnvironment, EnvironmentFlows,
+    CallArgument, CallSite, CalleeKind, Calls, DefaultEnvironment, EnvironmentFlows,
     EnvironmentOrigins, HandedEnvironment, PassedEnvironment, SemanticIssue, SemanticIssueKind,
     StaticArg, ValuePart, WrittenEnvironment,
 };
+use crate::syntax::source::TextRange;
 use air_r_syntax::{AnyRExpression, RArgument, RCall, RFunctionDefinition};
 use biome_rowan::{AstNode, AstSeparatedList};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -40,7 +41,7 @@ enum Place {
 #[derive(Default)]
 struct Visited {
     names: BTreeSet<(String, ValuePart)>,
-    calls: HashSet<(CallId, ValuePart)>,
+    calls: HashSet<(TextRange, ValuePart)>,
 }
 
 impl<'a> Environments<'a> {
@@ -175,7 +176,19 @@ impl<'a> Environments<'a> {
     }
 
     fn of_result(&self, body: &AnyRExpression, part: ValuePart) -> EnvironmentOrigins {
-        let mut origins = self.of_part(body, part);
+        let mut origins = EnvironmentOrigins::default();
+        self.trace_result(body, part, &mut Visited::default(), &mut origins);
+        origins
+    }
+
+    fn trace_result(
+        &self,
+        body: &AnyRExpression,
+        part: ValuePart,
+        visited: &mut Visited,
+        origins: &mut EnvironmentOrigins,
+    ) {
+        self.trace(body, part, visited, origins);
         for call in body.syntax().descendants().filter_map(RCall::cast) {
             let returns = call
                 .function()
@@ -184,11 +197,31 @@ impl<'a> Environments<'a> {
                 .is_some_and(|name| name == "return");
             if returns {
                 for value in argument_values(&call) {
-                    origins.extend(self.of_part(&value, part));
+                    self.trace(&value, part, visited, origins);
                 }
             }
         }
-        origins
+    }
+
+    fn local_functions(&self, callee: &AnyRExpression) -> Vec<RFunctionDefinition> {
+        match callee {
+            AnyRExpression::RFunctionDefinition(function) => vec![function.clone()],
+            AnyRExpression::RParenthesizedExpression(inner) => inner
+                .body()
+                .map(|inner| self.local_functions(&inner))
+                .unwrap_or_default(),
+            _ => node_name(callee)
+                .and_then(|name| self.assigned.get(&name))
+                .into_iter()
+                .flatten()
+                .filter_map(|assigned| match (&assigned.value, assigned.place) {
+                    (AnyRExpression::RFunctionDefinition(function), Place::Whole) => {
+                        Some(function.clone())
+                    }
+                    _ => None,
+                })
+                .collect(),
+        }
     }
 
     fn trace(
@@ -301,6 +334,16 @@ impl<'a> Environments<'a> {
         visited: &mut Visited,
         origins: &mut EnvironmentOrigins,
     ) {
+        if !visited.calls.insert((ast_span(call), part)) {
+            return;
+        }
+        let functions = call
+            .function()
+            .map(|callee| self.local_functions(&callee))
+            .unwrap_or_default();
+        for body in functions.iter().filter_map(|function| function.body().ok()) {
+            self.trace_result(&body, part, visited, origins);
+        }
         let Some(site) = self.calls.spanning(ast_span(call)) else {
             return;
         };
@@ -312,9 +355,6 @@ impl<'a> Environments<'a> {
         }
         if !is_base_call(self.context, site) {
             origins.calls.push((site.id(), part));
-            return;
-        }
-        if !visited.calls.insert((site.id(), part)) {
             return;
         }
         if applies_a_function(&site.callee)
@@ -357,6 +397,25 @@ impl<'a> Environments<'a> {
                 origins.is_caller |=
                     is_nested(call) || !values.first().is_some_and(encloses_in_the_namespace);
             }
+            ("attr", ValuePart::Whole) => {
+                origins.is_caller |= values.iter().skip(1).any(|value| {
+                    static_arg_of(value) == Some(StaticArg::String(".Environment".into()))
+                });
+                if let Some(value) = values.first() {
+                    self.trace(value, ValuePart::Member, visited, origins);
+                }
+            }
+            ("structure", _) => {
+                if let Some(value) = values.first() {
+                    self.trace(value, part, visited, origins);
+                }
+                if part == ValuePart::Member {
+                    for attribute in values.iter().skip(1) {
+                        self.trace(attribute, ValuePart::Whole, visited, origins);
+                        self.trace(attribute, ValuePart::Member, visited, origins);
+                    }
+                }
+            }
             ("as.list", ValuePart::Member) => {
                 for value in &values {
                     self.trace(value, part, visited, origins);
@@ -373,13 +432,6 @@ impl<'a> Environments<'a> {
                     self.trace_name(name, ValuePart::Member, visited, origins);
                 }
             }
-            ("attr", ValuePart::Whole)
-                if values.iter().skip(1).any(|value| {
-                    static_arg_of(value) == Some(StaticArg::String(".Environment".into()))
-                }) =>
-            {
-                origins.is_caller = true;
-            }
             ("eval" | "eval.parent" | "evalq" | "local", _) => {
                 if let Some(value) = values.first() {
                     self.trace(value, part, visited, origins);
@@ -390,7 +442,6 @@ impl<'a> Environments<'a> {
                 | "identity"
                 | "invisible"
                 | "rev"
-                | "structure"
                 | "suppressMessages"
                 | "suppressWarnings"
                 | "switch"
@@ -406,10 +457,12 @@ impl<'a> Environments<'a> {
             }
             ("append" | "as.list" | "c" | "list" | "mget" | "pairlist", ValuePart::Whole) => {}
             (name, _) if returns_a_frame(name) || returns_no_argument(name) => {}
-            _ => {
+            (name, _) => {
                 for value in &values {
                     self.trace(value, ValuePart::Whole, visited, origins);
-                    self.trace(value, ValuePart::Member, visited, origins);
+                    if part == ValuePart::Member || returns_a_member(name) {
+                        self.trace(value, ValuePart::Member, visited, origins);
+                    }
                 }
             }
         }
@@ -639,70 +692,159 @@ fn returns_a_frame(name: &str) -> bool {
     )
 }
 
+fn returns_a_member(name: &str) -> bool {
+    matches!(
+        name,
+        "[[" | "$" | "Find" | "Recall" | "Reduce" | "do.call" | "getElement"
+    )
+}
+
 fn returns_no_argument(name: &str) -> bool {
     name.starts_with("is.")
         || matches!(
             name,
-            "all"
+            "abs"
+                | "all"
                 | "all.equal"
                 | "any"
+                | "anyDuplicated"
                 | "anyNA"
+                | "as.Date"
                 | "as.character"
+                | "as.double"
+                | "as.factor"
                 | "as.integer"
                 | "as.logical"
                 | "as.numeric"
                 | "basename"
+                | "bitwAnd"
                 | "cat"
+                | "ceiling"
+                | "character"
+                | "charmatch"
+                | "chartr"
                 | "class"
+                | "colMeans"
+                | "colSums"
+                | "colnames"
+                | "complete.cases"
+                | "cumsum"
+                | "date"
                 | "deparse"
                 | "deparse1"
+                | "dim"
+                | "dimnames"
                 | "dirname"
+                | "double"
+                | "duplicated"
+                | "enc2utf8"
+                | "encodeString"
+                | "endsWith"
                 | "environmentName"
                 | "exists"
+                | "exp"
+                | "factor"
+                | "file.exists"
                 | "file.path"
+                | "findInterval"
+                | "floor"
+                | "formals"
                 | "format"
+                | "formatC"
+                | "getOption"
+                | "gettextf"
                 | "grepl"
                 | "gsub"
                 | "identical"
                 | "inherits"
+                | "integer"
                 | "isFALSE"
                 | "isTRUE"
                 | "length"
                 | "lengths"
+                | "levels"
+                | "list.files"
+                | "log"
+                | "logical"
                 | "ls"
                 | "make.names"
+                | "make.unique"
                 | "match"
                 | "match.arg"
                 | "match.call"
                 | "match.fun"
+                | "max"
+                | "mean"
                 | "message"
+                | "min"
                 | "missing"
                 | "mode"
                 | "names"
+                | "nargs"
                 | "nchar"
                 | "ncol"
                 | "new.env"
+                | "nlevels"
+                | "noquote"
+                | "normalizePath"
                 | "nrow"
+                | "numeric"
+                | "nzchar"
                 | "objects"
+                | "order"
                 | "paste"
                 | "paste0"
+                | "pmatch"
+                | "pmax"
+                | "pmin"
+                | "prettyNum"
+                | "prod"
                 | "quote"
+                | "range"
+                | "readLines"
+                | "regexpr"
+                | "regmatches"
                 | "rm"
+                | "round"
+                | "rowMeans"
+                | "rowSums"
+                | "rownames"
+                | "seq"
+                | "seq.int"
                 | "seq_along"
                 | "seq_len"
+                | "shQuote"
+                | "signif"
                 | "sprintf"
+                | "sqrt"
                 | "startsWith"
                 | "stop"
+                | "storage.mode"
+                | "strsplit"
+                | "strtoi"
                 | "sub"
                 | "substitute"
+                | "substr"
+                | "substring"
+                | "sum"
                 | "sys.call"
                 | "sys.function"
+                | "system.file"
+                | "tabulate"
+                | "tempfile"
                 | "toString"
                 | "tolower"
                 | "toupper"
+                | "trimws"
+                | "trunc"
                 | "typeof"
                 | "vapply"
+                | "vector"
                 | "warning"
+                | "which"
+                | "which.max"
+                | "which.min"
+                | "xor"
         )
 }
 

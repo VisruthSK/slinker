@@ -398,15 +398,10 @@ impl<P: PackageProvider> AnalyzerState<P> {
         expression: &ParsedExpression,
         origins: &EnvironmentOrigins,
     ) -> Result<Sources> {
-        let mut known = Reach {
-            is_frame: origins.is_caller,
-            is_global: origins.is_global,
-        };
-        let mut parameters = origins.parameters.clone();
+        let mut followed = origins.clone();
         let mut results = Vec::new();
-        let mut producers = origins.calls.clone();
         let mut next = 0;
-        while let Some((producer, part)) = producers.get(next).cloned() {
+        while let Some((producer, part)) = followed.calls.get(next).cloned() {
             next += 1;
             let Some(call) = expression.calls.iter().find(|call| call.id() == producer) else {
                 continue;
@@ -422,25 +417,23 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 results.push((callee, part));
                 continue;
             }
-            let passed = expression
-                .environments
-                .passed
-                .iter()
-                .filter(|pass| pass.call == producer);
+            if hides_its_function(call) {
+                continue;
+            }
+            let passed = expression.environments.passed.iter().filter(|pass| {
+                pass.call == producer && (part == ValuePart::Member || pass.part == part)
+            });
             for pass in passed {
-                known.is_frame |= pass.origins.is_caller || pass.origins.is_own;
-                known.is_global |= pass.origins.is_global;
-                parameters.extend(pass.origins.parameters.iter().cloned());
-                for producer in &pass.origins.calls {
-                    if !producers.contains(producer) {
-                        producers.push(producer.clone());
-                    }
-                }
+                followed.is_caller |= pass.origins.is_own;
+                followed.extend(pass.origins.clone());
             }
         }
         Ok(Sources {
-            known,
-            parameters,
+            known: Reach {
+                is_frame: followed.is_caller,
+                is_global: followed.is_global,
+            },
+            parameters: followed.parameters,
             results,
         })
     }

@@ -490,7 +490,11 @@ impl EnvironmentOrigins {
         for (parameter, part) in other.parameters {
             self.add_parameter(parameter, part);
         }
-        self.calls.extend(other.calls);
+        for call in other.calls {
+            if !self.calls.contains(&call) {
+                self.calls.push(call);
+            }
+        }
     }
 
     pub fn add_parameter(&mut self, parameter: Atom, part: ValuePart) {
