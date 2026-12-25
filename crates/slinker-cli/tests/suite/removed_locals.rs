@@ -206,7 +206,7 @@ fn a_frame_handed_to_unknown_code_keeps_the_namespace_bindings_it_can_uncover() 
         .collect::<Vec<_>>()
         .join(", ");
     let fixture = fixture(&format!(
-        "fn <- function(x) 'namespace'\nput <- function(frame, name) assign('fn', 'hidden', envir = frame)\nput_held <- function(held) assign('fn', 'hidden', envir = held$e)\nchanges <- list(put = put)\npick <- function() put\n{}\nrun <- function() c({calls})\n",
+        "fn <- function(x) 'namespace'\nput <- function(frame) frame$fn <- 'hidden'\nput_held <- function(held) held$e$fn <- 'hidden'\nchanges <- list(put = put)\npick <- function() put\n{}\nrun <- function() c({calls})\n",
         programs.join("\n")
     ));
     assert_success(&fixture.build(), "build frames handed to unknown code");

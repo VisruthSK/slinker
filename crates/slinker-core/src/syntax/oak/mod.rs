@@ -443,7 +443,10 @@ fn translate_index(
     issues.extend(shadowed_namespace_operators(context, index, &declarations));
     issues.extend(declarations.issues);
     issues.extend(removals.issues);
-    let (environments, caller_writes) = Environments::collect(&expressions, &calls, context);
+    let (mut environments, caller_writes) = Environments::collect(&expressions, &calls, context);
+    environments.reads_own_variables = live_uses
+        .iter()
+        .any(|live_use| is_function_local(index, live_use.name, live_use.scope));
     issues.extend(caller_writes);
     issues.extend(contradicted_declarations(
         index,

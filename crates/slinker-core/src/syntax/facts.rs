@@ -425,6 +425,7 @@ impl ParsedExpression {
             fixed_names: self.fixed_names.clone(),
             returned_frame: self.returned_frame.clone(),
             environments: EnvironmentFlows {
+                reads_own_variables: false,
                 written: split(&mut self.environments.written, |fact| within(fact.span)),
                 passed: split(&mut self.environments.passed, |fact| within(fact.call.span)),
                 handed: self.environments.handed.clone(),
@@ -445,6 +446,7 @@ pub struct EnvironmentFlows {
     pub defaults: Vec<DefaultEnvironment>,
     pub returned: EnvironmentOrigins,
     pub returned_members: EnvironmentOrigins,
+    pub reads_own_variables: bool,
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone)]

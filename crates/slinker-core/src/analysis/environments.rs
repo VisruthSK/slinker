@@ -398,7 +398,8 @@ impl<P: PackageProvider> AnalyzerState<P> {
             handed.push(sources);
         }
         for call in &expression.calls {
-            if self.guards_active(site, &call.guards, &call.span.in_source(site.source))?
+            if flows.reads_own_variables
+                && self.guards_active(site, &call.guards, &call.span.in_source(site.source))?
                 && self.lets_external_code_see_its_caller(site, call)?
             {
                 let mut sources = Sources::default();
