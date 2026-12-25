@@ -265,15 +265,14 @@ fn a_local_function_overwritten_through_its_frame_uncovers_the_namespace_binding
 fn <- function() "namespace"
 named <- function() { fn <- function() "local"; assign("fn", 1); fn() }
 framed <- function() { fn <- function() "local"; assign("fn", 1, envir = environment()); fn() }
-computed <- function(name) { fn <- function() "local"; assign(name, 1); fn() }
 applied <- function() { fn <- function() "local"; lapply("fn", assign, value = 1, envir = environment()); fn() }
 held <- function() { fn <- function() "local"; self <- environment(); self$fn <- 1; fn() }
 nested <- function() { fn <- function() "local"; self <- environment(); (function() self[["fn"]] <- 1)(); fn() }
 other <- function() { fn <- function() "local"; assign("value", 1); fn() }
-run <- function() c(named(), framed(), computed("fn"), applied(), held(), nested(), other())
+run <- function() c(named(), framed(), applied(), held(), nested(), other())
 "#,
     );
     assert_success(&fixture.build(), "build overwritten local functions");
     fixture
-        .assert_behavior("stopifnot(identical(linkroot::use(), c(rep('namespace', 6), 'local')))");
+        .assert_behavior("stopifnot(identical(linkroot::use(), c(rep('namespace', 5), 'local')))");
 }

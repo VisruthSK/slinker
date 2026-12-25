@@ -393,7 +393,14 @@ impl<'a> Environments<'a> {
             origins.extend(self.of_part(&value, ValuePart::Member));
         }
         (!origins.is_empty()).then(|| HandedEnvironment {
-            function: function.syntax().text_trimmed().to_string().into(),
+            function: function
+                .syntax()
+                .text_trimmed()
+                .to_string()
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .into(),
             span: ast_span(expression),
             origins,
         })

@@ -322,7 +322,12 @@ impl<P: PackageProvider> AnalyzerState<P> {
         };
         let returned = self.environment_sources(site, expression, returned)?;
         let returned_members = self.environment_sources(site, expression, returned_members)?;
-        if written.is_empty()
+        let dispatches = expression
+            .calls
+            .iter()
+            .any(|call| call.callee == "UseMethod");
+        if !dispatches
+            && written.is_empty()
             && passed.is_empty()
             && returned.is_empty()
             && returned_members.is_empty()
