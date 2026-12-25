@@ -307,7 +307,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 self.observe_external_class_use(
                     package,
                     ClassUse {
-                        node: node,
+                        node,
                         package: id,
                         binding: None,
                         function: Some(binding.clone()),

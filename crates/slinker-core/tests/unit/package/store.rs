@@ -129,6 +129,7 @@ fn malformed_object_observations_do_not_become_package_images() {
 
 fn package_index() -> PackageIndex {
     PackageIndex {
+        s4: Default::default(),
         identity: PackageIdentity {
             name: "fixture".into(),
             version: "1.0.0".parse().expect("version"),
