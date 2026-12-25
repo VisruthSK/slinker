@@ -18,7 +18,7 @@ use crate::ir::ExternalBindingAccess;
 use crate::package::ObjectImage;
 use crate::package::{
     BindingName, EnvironmentLabel, GenericLabel, PackageId, PackageImage, PackageName,
-    PackageProvider, TargetUniverse,
+    PackageProvider, PackageRole, TargetUniverse,
 };
 use crate::profile::{self, Counter, Probe};
 use crate::syntax::{CallSite, NamespaceImports, ParsedRFile, SourceKey, Span};
@@ -43,6 +43,13 @@ pub(super) struct ParsedSite<'a> {
     pub(super) image: &'a PackageImage,
     pub(super) binding: &'a str,
     pub(super) lexical_environment: &'a EnvironmentLabel,
+    pub(super) holder: CodeHolder,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum CodeHolder {
+    Binding,
+    StoredValue,
 }
 
 impl<'a> ParsedSite<'a> {
@@ -83,6 +90,20 @@ pub(super) struct AnalysisOptions {
     pub(super) private_options: BTreeSet<PrivateOption>,
 }
 
+pub(super) struct SettledProgram {
+    linked: HashMap<PackageName, PackageId>,
+}
+
+impl SettledProgram {
+    pub(super) fn linked(&self, name: &str) -> Option<PackageId> {
+        self.linked.get(name).copied()
+    }
+
+    pub(super) fn links_packages(&self) -> bool {
+        !self.linked.is_empty()
+    }
+}
+
 type ShadowBase = (usize, Arc<BTreeSet<BindingName>>);
 
 pub(crate) struct AnalyzerState<P: PackageProvider> {
@@ -109,7 +130,6 @@ pub(crate) struct AnalyzerState<P: PackageProvider> {
     pub(super) relocations: Guarded<RelocationPlan>,
     pub(super) s3: Guarded<S3Model>,
     pub(super) invocations: Guarded<InvocationModel>,
-    pub(super) value_closures: Guarded<HashSet<NodeId>>,
     pub(super) reflection: Guarded<ReflectionFacts>,
     pub(super) dynamic_names: Guarded<DynamicNames>,
     pub(super) dependencies: Guarded<Dependencies>,
@@ -166,7 +186,6 @@ impl<P: PackageProvider> AnalyzerState<P> {
             relocations: Guarded::default(),
             s3: Guarded::default(),
             invocations: Guarded::default(),
-            value_closures: Guarded::default(),
             reflection: Guarded::default(),
             dynamic_names: Guarded::default(),
             dependencies: Guarded::default(),
@@ -252,7 +271,9 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 }
                 self.settle_namespace_mutations()?;
                 self.settle_skipped_values();
-                return self.settle_loaded_queries();
+                let program = self.settled_program();
+                self.settle_linked_reads(&program);
+                return self.settle_loaded_queries(&program);
             }
             for resource in resources {
                 self.literal_resource_access(
@@ -263,6 +284,19 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     &resource.package,
                 )?;
             }
+        }
+    }
+
+    fn settled_program(&self) -> SettledProgram {
+        SettledProgram {
+            linked: self
+                .encountered
+                .lock()
+                .iter()
+                .copied()
+                .filter(|package| self.packages.role(*package) == PackageRole::Linked)
+                .map(|package| (self.packages.name(package), package))
+                .collect(),
         }
     }
 
@@ -704,20 +738,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
 }
 
 impl<P: PackageProvider> AnalyzerState<P> {
-    pub(super) fn namespace_declares(&self, package: PackageId, name: &str) -> bool {
-        self.loaded
-            .read()
-            .expect("loaded packages")
-            .get(&package)
-            .is_some_and(|loaded| loaded.namespace.lock().contains(name))
-    }
-
-    pub(super) fn loaded_packages(&self) -> Vec<PackageId> {
-        self.loaded
-            .read()
-            .expect("loaded packages")
-            .keys()
-            .copied()
-            .collect()
+    pub(super) fn namespace_declares(&self, package: PackageId, name: &str) -> Result<bool> {
+        Ok(self.loaded(package)?.namespace.lock().contains(name))
     }
 }

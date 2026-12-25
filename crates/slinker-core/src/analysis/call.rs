@@ -105,7 +105,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
         } else {
             let target = match call.qualified_package() {
                 Some("base") => Resolution::Static(BindingTarget::Base),
-                Some(name) => match self.known_package(name) {
+                Some(name) => match self.program_package(current, name)? {
                     Some(package) => {
                         let index = self.packages.index(package)?;
                         let (package, binding) = match &call.qualification {

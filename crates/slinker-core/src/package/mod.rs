@@ -33,7 +33,7 @@ pub use store::{
     CanonicalSyntax, DispatchSubject, PackageProvider, PackageResolver, PackageStore,
     SyntaxValidation,
 };
-pub use universe::{DispatchCallee, PackageAvailability, PackageSources, TargetUniverse};
+pub use universe::{DispatchCallee, PackageSources, TargetUniverse};
 
 pub use names::{
     Atom, BindingName, ClassName, ComponentName, DataSetId, DatasetName, EnvironmentLabel,

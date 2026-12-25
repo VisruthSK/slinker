@@ -27,9 +27,7 @@ use crate::package::PackageImage;
 use crate::package::PackageSources;
 use crate::package::reachable_environment_labels;
 use crate::package::{CodeForm, PackageIdentity};
-use crate::package::{
-    EnvironmentLabel, ImportSpec, PackageAvailability, PackageId, PackageName, PackageProvider,
-};
+use crate::package::{EnvironmentLabel, ImportSpec, PackageId, PackageName, PackageProvider};
 use crate::profile::{self, Probe};
 use crate::source::generated_description;
 use crate::syntax::{SourceKey, SourceOrigin, Sources};
@@ -78,7 +76,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 let name = match import {
                     ImportSpec::All { package, .. } | ImportSpec::From { package, .. } => package,
                 };
-                if let Some(package) = self.known_package(name) {
+                if let Some(package) = self.packages.resolve(name)? {
                     pending.push(package);
                 }
             }
@@ -197,10 +195,11 @@ impl<P: PackageProvider> AnalyzerState<P> {
             root,
             self.packages.identity(root),
         );
-        let ordered = retained
+        let mut ordered = retained
             .iter()
             .map(|package| (*package, self.packages.role(*package)))
             .collect::<Vec<_>>();
+        ordered.sort_by_cached_key(|(package, _)| self.packages.name(*package));
         let mut issues = Vec::new();
         let contracts = self.finalize_packages(&mut builder, &ordered, retained, &mut issues)?;
         let mut namespaces = profile::scoped(Probe::FinalizeNamespaces, || {
@@ -300,15 +299,11 @@ impl<P: PackageProvider> AnalyzerState<P> {
             }
         }
         contracts.sort_by(|left, right| left.package.cmp(&right.package));
+        let retained_names = self.names_of(retained);
         let mut unreached = self
             .explicit_external_packages
             .iter()
-            .filter(|name| {
-                self.packages
-                    .availability(name)
-                    .and_then(PackageAvailability::package)
-                    .is_none_or(|package| !retained.contains(&package))
-            })
+            .filter(|name| !retained_names.contains(*name))
             .collect::<Vec<_>>();
         unreached.sort();
         issues.extend(
@@ -559,7 +554,8 @@ impl<P: PackageProvider> AnalyzerState<P> {
                         }
                         None => {
                             let linked =
-                                self.known_package(&imported.package)
+                                self.packages
+                                    .resolve(&imported.package)?
                                     .is_some_and(|package| {
                                         self.packages.role(package) == LinkedPackageRole::Linked
                                     });
@@ -650,7 +646,10 @@ impl<P: PackageProvider> AnalyzerState<P> {
             {
                 continue;
             }
-            let code = self.payload_closure(builder, namespace_ids, origin);
+            let code = match self.packages.resolve(&origin.package)? {
+                Some(package) => self.payload_closure(builder, namespace_ids, origin, package),
+                None => None,
+            };
             if code.is_none() {
                 issues.push(FinalizationIssue::NonRelocatableCode {
                     package: origin.package.clone(),
@@ -790,8 +789,8 @@ impl<P: PackageProvider> AnalyzerState<P> {
         builder: &mut ProgramBuilder,
         namespace_ids: &HashMap<PackageName, FinalizedNamespace>,
         origin: &SourceOrigin,
+        package: PackageId,
     ) -> Option<CodeId> {
-        let package = self.known_package(&origin.package)?;
         let image = self.frozen(package)?.image;
         let (shape, value_start) = {
             let key = (package, origin.key.clone());
@@ -952,6 +951,16 @@ impl<P: PackageProvider> AnalyzerState<P> {
         paths
     }
 
+    fn names_of<'a>(
+        &self,
+        packages: impl IntoIterator<Item = &'a PackageId>,
+    ) -> HashSet<PackageName> {
+        packages
+            .into_iter()
+            .map(|package| self.packages.name(*package))
+            .collect()
+    }
+
     fn root_description(
         &self,
         contracts: &[ExternalPackageContract],
@@ -963,20 +972,12 @@ impl<P: PackageProvider> AnalyzerState<P> {
             .flat_map(|contract| contract.requirements.iter().cloned())
             .collect::<Vec<_>>();
         let source = self.root_description.as_ref()?;
-        generated_description(
-            source,
-            |name| {
-                self.packages
-                    .availability(name)
-                    .and_then(PackageAvailability::package)
-                    .is_some_and(|package| {
-                        retained.contains(&package)
-                            && self.packages.role(package) == LinkedPackageRole::Linked
-                    })
-            },
-            &imports,
-        )
-        .map_or_else(
+        let linked = self.names_of(
+            retained
+                .iter()
+                .filter(|package| self.packages.role(**package) == LinkedPackageRole::Linked),
+        );
+        generated_description(source, |name| linked.contains(name), &imports).map_or_else(
             |problems| {
                 issues.extend(problems.into_iter().map(FinalizationIssue::Description));
                 None
@@ -1120,7 +1121,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 let name = match import {
                     ImportSpec::All { package, .. } | ImportSpec::From { package, .. } => package,
                 };
-                if let Some(target) = state.known_package(name) {
+                if let Some(target) = state.packages.resolve(name)? {
                     visit(state, target, namespaces, seen, pending, order)?;
                 }
             }
@@ -1170,10 +1171,10 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 .iter()
                 .filter_map(|import| match import {
                     ImportSpec::All { package, .. } | ImportSpec::From { package, .. } => {
-                        self.known_package(package)
+                        self.packages.resolve(package).transpose()
                     }
                 })
-                .collect::<BTreeSet<_>>();
+                .collect::<Result<BTreeSet<_>>>()?;
             for external in imported {
                 let is_loaded = self.packages.is_platform(external)
                     || order
@@ -1239,13 +1240,21 @@ impl<P: PackageProvider> AnalyzerState<P> {
         let at_load = {
             let graph = self.graph.lock();
             let dependencies = self.dependencies.lock();
+            let mut packages = HashMap::new();
+            for node in &graph.nodes {
+                if !packages.contains_key(&node.package)
+                    && let Some(package) = self.packages.resolve(&node.package)?
+                {
+                    packages.insert(node.package.clone(), package);
+                }
+            }
             let hooks = graph
                 .nodes
                 .iter()
                 .filter(|node| {
                     matches!(node.kind, NodeKind::Lifecycle { .. })
-                        && self.known_package(&node.package).is_some_and(|package| {
-                            self.packages.role(package) == LinkedPackageRole::Linked
+                        && packages.get(&node.package).is_some_and(|package| {
+                            self.packages.role(*package) == LinkedPackageRole::Linked
                         })
                 })
                 .map(|node| node.id)
@@ -1255,7 +1264,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 let NodeKind::Binding { name } = &node.kind else {
                     return None;
                 };
-                Some((self.known_package(&node.package)?, name.clone()))
+                Some((*packages.get(&node.package)?, name.clone()))
             };
             let reach = dependencies
                 .load_reach(&hooks, binding_of, |sources| outside.classes_from(sources));
@@ -1447,9 +1456,14 @@ impl<P: PackageProvider> AnalyzerState<P> {
     }
 
     fn finalize_unresolved_names(&self) {
-        let mut loaded = self.loaded_packages();
-        loaded.sort_unstable();
-        let unknown_registrations = loaded
+        let analyzed = self
+            .encountered
+            .lock()
+            .iter()
+            .copied()
+            .filter(|package| !self.packages.is_external(*package))
+            .collect::<BTreeSet<_>>();
+        let unknown_registrations = analyzed
             .into_iter()
             .filter_map(|package| self.frozen(package).map(|frozen| (package, frozen.image)))
             .flat_map(|(package, image)| {
