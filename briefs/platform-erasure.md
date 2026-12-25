@@ -28,7 +28,8 @@ text such as `OS.type`, `sysname` and `is_windows`. 110 tests in 15 packages.
 | cli | 13 | openssl | 2 |
 | rmarkdown, xfun | 10 each | fs, sys, withr | 1 each |
 
-How many blockers sit behind these tests has not been measured. Measure that first.
+How many blockers sit behind these tests has not been measured. Measure that first,
+along with how much of the existing pruning of namespace guards can be reused.
 
 ## What R already does
 
@@ -68,15 +69,16 @@ blockers. Its text stays in the function, so `body(f)` and printing do not chang
 - The byte-compiler and `codetools` read both sides. Code that cannot run must still parse and compile.
 - An erased side that assigns a variable still makes that name local in the function.
 
-## Questions for the author
+## Decided
 
-1. Should slinker see through helpers such as `is_windows <- function() .Platform$OS.type == "windows"`?
-   cli, processx and ps test through helpers. Suggested: yes in Linked packages, where nothing
-   outside can replace the helper, and no for helpers the Root defines, because its tests can mock them.
-2. What happens when erased code is reached anyway? Suggested: the same error as for any removed
-   function, naming the platform the package was built for.
-3. An External package only the other platform uses: does it leave the generated `DESCRIPTION`?
-   Suggested: yes when only Linked code asked for it, and no when the Root declares it.
+- Slinker sees through helpers such as `is_windows <- function() .Platform$OS.type == "windows"`
+  in Linked packages, where nothing outside can replace the helper. It does not for helpers the
+  Root defines, because its tests can mock them.
+- Reaching erased code raises the same error as any removed function, naming the platform the
+  package was built for.
+- An External package that only the other platform uses leaves the generated `DESCRIPTION` when
+  only Linked code asked for it. It stays when the Root declares it.
+- This goes into 0.1.0 if the first measurement shows it is easy, and after it otherwise.
 
 ## Acceptance
 
