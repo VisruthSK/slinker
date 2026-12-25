@@ -23,6 +23,6 @@ how to support delayed activation.
 
 ## Acceptance
 
-Run voucher's own tests in `crates/slinker-cli/tests/cran_packages.rs` with fs Linked
+Run voucher's own tests in `crates/slinker-cli/tests/suite/cran_packages.rs` with fs Linked
 and cli External. Compare the same build in all three installation states. Keep the
 separate both-Linked blocker case until cli's runtime code evaluation is supported.

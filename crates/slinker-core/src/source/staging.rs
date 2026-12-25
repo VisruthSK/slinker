@@ -40,12 +40,31 @@ pub fn stage_root(
     std::fs::create_dir(&library)?;
     let source_root = owner.path().join(snapshot.package());
     copy_entry(snapshot.root(), &source_root)?;
+    install_source(r_home, &source_root, &library, libraries)?;
+    let package_root = library.join(snapshot.package());
+    if !package_root.join("DESCRIPTION").is_file() {
+        return Err(StagingError::MissingInstalledRoot(package_root));
+    }
+    Ok(StagedRoot {
+        source_root,
+        library,
+        package_root,
+        _owner: owner,
+    })
+}
+
+pub(crate) fn install_source(
+    r_home: &Path,
+    source: &Path,
+    library: &Path,
+    libraries: &[PathBuf],
+) -> Result<(), StagingError> {
     let executable = r_executable(r_home).ok_or_else(|| StagingError::MissingR(r_home.into()))?;
     let mut command = Command::new(executable);
     command
         .args(["CMD", "INSTALL", "--no-test-load"])
         .arg(format!("--library={}", library.display()))
-        .arg(&source_root)
+        .arg(source)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -57,7 +76,7 @@ pub fn stage_root(
         .env_remove("R_PROFILE_USER")
         .env_remove("R_LIBS_USER")
         .env_remove("R_LIBS_SITE");
-    let ordered = std::iter::once(library.as_path())
+    let ordered = std::iter::once(library)
         .chain(libraries.iter().map(PathBuf::as_path))
         .map(|path| path.to_string_lossy())
         .collect::<Vec<_>>()
@@ -71,16 +90,7 @@ pub fn stage_root(
             stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
         });
     }
-    let package_root = library.join(snapshot.package());
-    if !package_root.join("DESCRIPTION").is_file() {
-        return Err(StagingError::MissingInstalledRoot(package_root));
-    }
-    Ok(StagedRoot {
-        source_root,
-        library,
-        package_root,
-        _owner: owner,
-    })
+    Ok(())
 }
 
 #[derive(Debug, Error)]
