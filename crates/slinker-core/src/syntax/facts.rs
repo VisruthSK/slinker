@@ -416,6 +416,7 @@ impl ParsedExpression {
             environments: EnvironmentFlows {
                 written: split(&mut self.environments.written, |fact| within(fact.span)),
                 passed: split(&mut self.environments.passed, |fact| within(fact.call.span)),
+                handed: split(&mut self.environments.handed, |fact| within(fact.span)),
                 returned: self.environments.returned.clone(),
                 returned_members: self.environments.returned_members.clone(),
             },
@@ -428,6 +429,7 @@ impl ParsedExpression {
 pub struct EnvironmentFlows {
     pub written: Vec<WrittenEnvironment>,
     pub passed: Vec<PassedEnvironment>,
+    pub handed: Vec<HandedEnvironment>,
     pub returned: EnvironmentOrigins,
     pub returned_members: EnvironmentOrigins,
 }
@@ -435,6 +437,13 @@ pub struct EnvironmentFlows {
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone)]
 pub struct WrittenEnvironment {
     pub operation: Atom,
+    pub span: TextRange,
+    pub origins: EnvironmentOrigins,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone)]
+pub struct HandedEnvironment {
+    pub function: Atom,
     pub span: TextRange,
     pub origins: EnvironmentOrigins,
 }

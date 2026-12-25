@@ -267,9 +267,13 @@ impl LinkedFixture {
     }
 
     pub fn assert_behavior(&self, behavior: &str) {
+        self.assert_original_behavior(behavior);
+        self.assert_generated_behavior_in_every_state(behavior);
+    }
+
+    pub fn assert_original_behavior(&self, behavior: &str) {
         let original = self.library("original", &[&self.linked, &self.root]);
         run_r(&self.r_home, &original, behavior);
-        self.assert_generated_behavior_in_every_state(behavior);
     }
 
     pub fn assert_generated_behavior_in_every_state(&self, behavior: &str) {

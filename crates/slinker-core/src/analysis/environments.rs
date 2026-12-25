@@ -96,6 +96,42 @@ impl Reached {
     }
 }
 
+type ByCallable<'a> = HashMap<CallableId, Vec<&'a FunctionEnvironments>>;
+
+impl Reached {
+    fn dispatch(
+        &mut self,
+        generic: &CallableId,
+        methods: &[CallableId],
+        by_callable: &ByCallable<'_>,
+    ) -> bool {
+        let mut changed = false;
+        for part in [ValuePart::Whole, ValuePart::Member] {
+            let received = self
+                .parameters
+                .iter()
+                .filter(|((callable, _, received), _)| callable == generic && *received == part)
+                .fold(Reach::default(), |reach, (_, other)| reach.or(*other));
+            let mut returned = Reach::default();
+            for method in methods {
+                returned = returned.or(self
+                    .results
+                    .get(&(method.clone(), part))
+                    .copied()
+                    .unwrap_or_default());
+                for function in by_callable.get(method).into_iter().flatten() {
+                    for formal in &function.formals {
+                        let parameter = (method.clone(), formal.clone(), part);
+                        changed |= widen(&mut self.parameters, parameter, received);
+                    }
+                }
+            }
+            changed |= widen(&mut self.results, (generic.clone(), part), returned);
+        }
+        changed
+    }
+}
+
 fn widen<K: Eq + std::hash::Hash>(reached: &mut HashMap<K, Reach>, key: K, reach: Reach) -> bool {
     if reach.is_empty() {
         return false;
@@ -139,7 +175,7 @@ impl Pass {
 }
 
 impl EnvironmentModel {
-    fn reached(&self) -> Reached {
+    fn reached(&self, methods: &HashMap<CallableId, Vec<CallableId>>) -> Reached {
         let mut reached = Reached::default();
         let by_callable =
             self.functions
@@ -153,6 +189,9 @@ impl EnvironmentModel {
                 });
         loop {
             let mut changed = false;
+            for (generic, methods) in methods {
+                changed |= reached.dispatch(generic, methods, &by_callable);
+            }
             for function in &self.functions {
                 let callable = function.callable();
                 for (part, sources) in [
@@ -218,6 +257,16 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 operation: write.operation.clone(),
                 span: write.span.in_source(site.source),
                 sources: self.environment_sources(site, expression, &write.origins)?,
+            });
+        }
+        for handed in &flows.handed {
+            let mut sources = self.environment_sources(site, expression, &handed.origins)?;
+            sources.known.is_frame |= handed.origins.is_own;
+            written.push(Write {
+                kind: WriteKind::LeftToAnUnidentifiedFunction,
+                operation: handed.function.clone(),
+                span: handed.span.in_source(site.source),
+                sources,
             });
         }
         let mut passed = Vec::new();
@@ -332,7 +381,8 @@ impl<P: PackageProvider> AnalyzerState<P> {
 
     pub(super) fn settle_environment_writes(&self) {
         let model = std::mem::take(&mut *self.environments.lock());
-        let reached = model.reached();
+        let methods = self.s3.lock().methods_run_by_callables();
+        let reached = model.reached(&methods);
         for function in &model.functions {
             let callable = function.callable();
             for write in &function.written {

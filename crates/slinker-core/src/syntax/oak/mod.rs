@@ -33,6 +33,7 @@ mod environments;
 mod guards;
 mod namespace;
 mod options;
+mod overwrites;
 mod proofs;
 mod quoted_calls;
 mod removal;
@@ -56,6 +57,7 @@ use namespace::{
     collect_namespace_uses, namespace_access_facts, shadowed_namespace_operators,
 };
 use options::{collect_option_reads, collect_option_settings};
+use overwrites::LocalValues;
 use proofs::is_base_call;
 use quoted_calls::quoted_local_calls;
 use removal::{Removals, rebound_dispatch_state};
@@ -338,7 +340,14 @@ fn translate_index(
     });
     let removals = Removals::collect(&function_calls, context, index, &expressions, &declarations);
     let live_uses = collect_live_uses(index, context, &declarations, &removals);
-    let values = ValueOrigins::new(root, index);
+    let values = LocalValues::collect(
+        ValueOrigins::new(root, index),
+        &function_calls,
+        context,
+        index,
+        &expressions,
+        &declarations,
+    );
 
     let calls_by_use = function_calls
         .iter()
@@ -598,7 +607,7 @@ fn is_return_keyword(
 }
 
 fn name_references(
-    values: &ValueOrigins<'_>,
+    values: &LocalValues<'_>,
     index: &SemanticIndex,
     calls_by_use: &CallsByUse<'_>,
     live_uses: &[LiveUse<'_>],
@@ -657,7 +666,7 @@ fn collect_replacement_values(expressions: &[AnyRExpression]) -> Vec<Replacement
 }
 
 fn lexical_calls(
-    values: &ValueOrigins<'_>,
+    values: &LocalValues<'_>,
     index: &SemanticIndex,
     calls_by_use: &CallsByUse<'_>,
     live_uses: &[LiveUse<'_>],
@@ -690,7 +699,7 @@ type CallsByUse<'a> = FxHashMap<(ScopeId, UseId), &'a RCall>;
 
 #[derive(Clone, Copy)]
 struct Translation<'a> {
-    values: &'a ValueOrigins<'a>,
+    values: &'a LocalValues<'a>,
     root: &'a RRoot,
     nodes: &'a IndexedNodes<'a>,
     index: &'a SemanticIndex,
@@ -1060,7 +1069,7 @@ fn resource_arguments(arguments: &[CallArgument]) -> Option<ResourceArguments> {
 }
 
 fn call_arguments(
-    values: &ValueOrigins<'_>,
+    values: &LocalValues<'_>,
     index: &SemanticIndex,
     scope: ScopeId,
     call: &RCall,

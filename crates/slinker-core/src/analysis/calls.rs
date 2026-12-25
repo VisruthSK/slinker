@@ -1096,18 +1096,19 @@ impl<P: PackageProvider> AnalyzerState<P> {
         Ok(())
     }
 
-    fn is_search_path_query_of_linked(&self, provider: &str, call: &CallSite) -> bool {
+    fn is_search_path_query_of_linked(&self, provider: &str, call: &CallSite) -> Result<bool> {
         let (formals, package): (&[&str], &str) = match (provider, call.callee.as_str()) {
             ("utils", "packageVersion" | "packageDescription") => (&["pkg"], "pkg"),
             ("utils", "getFromNamespace") => (&["x", "ns", "pos", "envir"], "ns"),
-            _ => return false,
+            _ => return Ok(false),
         };
-        match matched_static_arg(call, formals, package) {
+        Ok(match matched_static_arg(call, formals, package) {
             Some(StaticArg::String(name)) => self
-                .known_package(name)
+                .packages
+                .resolve(name)?
                 .is_some_and(|package| !self.packages.is_external(package)),
             _ => true,
-        }
+        })
     }
 
     pub(super) fn semantic_call(
@@ -1184,7 +1185,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 Some(Resolution::OpenDynamic(OpenReason::Unresolved(_)))
             ) && let Some(provider) = attached_provider(&call.callee)
             {
-                if self.is_search_path_query_of_linked(provider, call) {
+                if self.is_search_path_query_of_linked(provider, call)? {
                     self.diagnostic(
                         from,
                         current,

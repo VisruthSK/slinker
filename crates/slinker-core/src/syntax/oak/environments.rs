@@ -1,10 +1,11 @@
 use super::census::{argument_name, node_name, parameter_name, statement_expressions};
-use super::enclosures::{replaced_object, replacement_target};
+use super::enclosures::{modified_name, replaced_object, replacement_target, replacement_value};
 use super::{OakParseContext, ast_span, is_base_call, outer_function};
 use crate::package::Atom;
 use crate::syntax::facts::{
     CallArgument, CallSite, CalleeKind, Calls, EnvironmentFlows, EnvironmentOrigins,
-    PassedEnvironment, SemanticIssue, SemanticIssueKind, ValuePart, WrittenEnvironment,
+    HandedEnvironment, PassedEnvironment, SemanticIssue, SemanticIssueKind, ValuePart,
+    WrittenEnvironment,
 };
 use air_r_syntax::{AnyRExpression, RArgument, RCall, RFunctionDefinition};
 use biome_rowan::{AstNode, AstSeparatedList};
@@ -13,11 +14,23 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(super) struct Environments<'a> {
     calls: &'a Calls,
     context: &'a OakParseContext,
-    assigned: BTreeMap<String, Vec<AnyRExpression>>,
+    assigned: BTreeMap<String, Vec<Assigned>>,
     parameters: BTreeSet<String>,
     nested_parameters: BTreeSet<String>,
     passed_to_nested: EnvironmentOrigins,
     members_passed_to_nested: EnvironmentOrigins,
+}
+
+struct Assigned {
+    value: AnyRExpression,
+    place: Place,
+}
+
+#[derive(Clone, Copy)]
+enum Place {
+    Whole,
+    Member,
+    EachMember,
 }
 
 type Visited = BTreeSet<(String, ValuePart)>;
@@ -38,8 +51,12 @@ impl<'a> Environments<'a> {
             passed_to_nested: EnvironmentOrigins::default(),
             members_passed_to_nested: EnvironmentOrigins::default(),
         };
-        for (name, value) in expressions.iter().flat_map(names_with_values) {
-            environments.assigned.entry(name).or_default().push(value);
+        for (name, assigned) in expressions.iter().flat_map(assignments) {
+            environments
+                .assigned
+                .entry(name)
+                .or_default()
+                .push(assigned);
         }
         for expression in expressions {
             if let AnyRExpression::RFunctionDefinition(function) = expression {
@@ -70,6 +87,7 @@ impl<'a> Environments<'a> {
                 flows.written.push(written);
             }
             flows.passed.extend(environments.passed_by(expression));
+            flows.handed.extend(environments.handed_by(expression));
         }
         if let Some(body) = outer.and_then(|function| function.body().ok()) {
             flows.returned = environments.of_result(&body, ValuePart::Whole);
@@ -213,8 +231,18 @@ impl<'a> Environments<'a> {
         if !visited.insert((name.clone(), part)) {
             return;
         }
-        for value in self.assigned.get(&name).into_iter().flatten() {
-            self.trace(value, part, visited, origins);
+        for assigned in self.assigned.get(&name).into_iter().flatten() {
+            match (assigned.place, part) {
+                (Place::Whole, _) => self.trace(&assigned.value, part, visited, origins),
+                (Place::Member, ValuePart::Whole) => {}
+                (Place::Member, ValuePart::Member) => {
+                    self.trace(&assigned.value, ValuePart::Whole, visited, origins);
+                    self.trace(&assigned.value, ValuePart::Member, visited, origins);
+                }
+                (Place::EachMember, _) => {
+                    self.trace(&assigned.value, ValuePart::Member, visited, origins);
+                }
+            }
         }
         if part == ValuePart::Whole && name == ".GlobalEnv" {
             origins.is_global = true;
@@ -240,13 +268,18 @@ impl<'a> Environments<'a> {
         let Some(site) = self.calls.spanning(ast_span(call)) else {
             return;
         };
+        let values = argument_values(call).collect::<Vec<_>>();
+        if site.callee == "setNames" {
+            for value in &values {
+                self.trace(value, part, visited, origins);
+            }
+        }
         if !is_base_call(self.context, site) {
             origins.calls.push((site.id(), part));
             return;
         }
-        let values = argument_values(call).collect::<Vec<_>>();
         match (site.callee.as_str(), part) {
-            ("c" | "list", ValuePart::Member) => {
+            ("append" | "c" | "list" | "pairlist", ValuePart::Member) => {
                 for value in &values {
                     self.trace(value, ValuePart::Whole, visited, origins);
                     self.trace(value, ValuePart::Member, visited, origins);
@@ -273,7 +306,21 @@ impl<'a> Environments<'a> {
                     }
                 }
             }
-            ("force" | "identity" | "invisible", _) => {
+            (
+                "force"
+                | "identity"
+                | "invisible"
+                | "rev"
+                | "structure"
+                | "suppressMessages"
+                | "suppressWarnings"
+                | "switch"
+                | "try"
+                | "tryCatch"
+                | "unlist"
+                | "withCallingHandlers",
+                _,
+            ) => {
                 for value in &values {
                     self.trace(value, part, visited, origins);
                 }
@@ -332,11 +379,34 @@ impl<'a> Environments<'a> {
         written
     }
 
+    fn handed_by(&self, expression: &AnyRExpression) -> Option<HandedEnvironment> {
+        let AnyRExpression::RCall(call) = expression else {
+            return None;
+        };
+        let function = call.function().ok()?;
+        if self.calls.spanning(ast_span(expression)).is_some() || is_function_literal(&function) {
+            return None;
+        }
+        let mut origins = EnvironmentOrigins::default();
+        for value in argument_values(call) {
+            origins.extend(self.of_part(&value, ValuePart::Whole));
+            origins.extend(self.of_part(&value, ValuePart::Member));
+        }
+        (!origins.is_empty()).then(|| HandedEnvironment {
+            function: function.syntax().text_trimmed().to_string().into(),
+            span: ast_span(expression),
+            origins,
+        })
+    }
+
     fn applied_base_function(&self, call: &RCall, applier: &str) -> Option<String> {
         let (formal, position) = match applier {
             "do.call" => ("what", 0),
             "lapply" | "sapply" | "vapply" => ("FUN", 1),
+            "eapply" => ("FUN", 1),
+            "apply" | "outer" | "tapply" => ("FUN", 2),
             "mapply" => ("FUN", 0),
+            "rapply" => ("f", 1),
             _ => ("f", 0),
         };
         let arguments = call
@@ -373,9 +443,10 @@ impl<'a> Environments<'a> {
     }
 
     fn passed_by(&self, expression: &AnyRExpression) -> Vec<PassedEnvironment> {
-        let AnyRExpression::RCall(call) = expression else {
+        let operands = operands(expression);
+        if operands.is_empty() {
             return Vec::new();
-        };
+        }
         let Some(site) = self.calls.spanning(ast_span(expression)) else {
             return Vec::new();
         };
@@ -383,9 +454,12 @@ impl<'a> Environments<'a> {
         if is_base && !applies_a_function(&site.callee) {
             return Vec::new();
         }
-        let applied = is_base
-            .then(|| self.applied_base_function(call, &site.callee))
-            .flatten();
+        let applied = match expression {
+            AnyRExpression::RCall(call) if is_base => {
+                self.applied_base_function(call, &site.callee)
+            }
+            _ => None,
+        };
         if applied
             .as_deref()
             .is_some_and(|name| !writes_an_environment(name))
@@ -401,13 +475,14 @@ impl<'a> Environments<'a> {
                     || (*argument != 3 && syntax.name.as_deref() != Some("envir"))
             })
             .filter_map(|(argument, syntax)| {
-                let value =
-                    argument_values(call).find(|value| syntax.span == Some(ast_span(value)))?;
+                let value = operands
+                    .iter()
+                    .find(|&value| syntax.span == Some(ast_span(value)))?;
                 Some((argument, value))
             })
             .flat_map(|(argument, value)| {
                 [ValuePart::Whole, ValuePart::Member].map(|part| {
-                    let mut origins = self.of_part(&value, part);
+                    let mut origins = self.of_part(value, part);
                     if applied.is_some() {
                         origins.is_own = false;
                     }
@@ -421,6 +496,16 @@ impl<'a> Environments<'a> {
             })
             .filter(|passed| !passed.origins.is_empty())
             .collect()
+    }
+}
+
+fn is_function_literal(function: &AnyRExpression) -> bool {
+    match function {
+        AnyRExpression::RFunctionDefinition(_) => true,
+        AnyRExpression::RParenthesizedExpression(inner) => {
+            inner.body().is_ok_and(|inner| is_function_literal(&inner))
+        }
+        _ => false,
     }
 }
 
@@ -447,8 +532,39 @@ fn writes_an_environment(name: &str) -> bool {
 fn applies_a_function(callee: &str) -> bool {
     matches!(
         callee,
-        "Filter" | "Map" | "Reduce" | "do.call" | "lapply" | "mapply" | "sapply" | "vapply"
+        "Filter"
+            | "Find"
+            | "Map"
+            | "Position"
+            | "Reduce"
+            | "apply"
+            | "do.call"
+            | "eapply"
+            | "lapply"
+            | "mapply"
+            | "outer"
+            | "rapply"
+            | "sapply"
+            | "tapply"
+            | "vapply"
     )
+}
+
+fn operands(expression: &AnyRExpression) -> Vec<AnyRExpression> {
+    match expression {
+        AnyRExpression::RCall(call) => argument_values(call).collect(),
+        AnyRExpression::RBinaryExpression(binary)
+            if binary
+                .operator()
+                .is_ok_and(|operator| operator.text_trimmed().starts_with('%')) =>
+        {
+            [binary.left(), binary.right()]
+                .into_iter()
+                .flatten()
+                .collect()
+        }
+        _ => Vec::new(),
+    }
 }
 
 fn argument_values(call: &RCall) -> impl Iterator<Item = AnyRExpression> {
@@ -518,7 +634,37 @@ fn environment_arguments(call: &CallSite) -> impl Iterator<Item = &CallArgument>
     })
 }
 
-fn names_with_values(expression: &AnyRExpression) -> Vec<(String, AnyRExpression)> {
+fn assignments(expression: &AnyRExpression) -> Vec<(String, Assigned)> {
+    if let AnyRExpression::RForStatement(statement) = expression {
+        return statement
+            .variable()
+            .ok()
+            .map(|variable| variable.syntax().text_trimmed().to_string())
+            .zip(statement.sequence().ok())
+            .map(|(name, value)| {
+                let place = Place::EachMember;
+                (name, Assigned { value, place })
+            })
+            .into_iter()
+            .collect();
+    }
+    let placed = modified_name(expression)
+        .zip(replacement_value(expression))
+        .map(|(name, value)| {
+            let place = Place::Member;
+            (name, Assigned { value, place })
+        });
+    names_with_values(expression)
+        .into_iter()
+        .map(|(name, value)| {
+            let place = Place::Whole;
+            (name, Assigned { value, place })
+        })
+        .chain(placed)
+        .collect()
+}
+
+pub(super) fn names_with_values(expression: &AnyRExpression) -> Vec<(String, AnyRExpression)> {
     match expression {
         AnyRExpression::RBinaryExpression(assignment) => {
             let Ok(operator) = assignment.operator() else {
