@@ -41,31 +41,35 @@ pub fn run(args: &VerifyArgs) -> Result<ExitCode, Box<dyn Error>> {
         Duration::from_secs(args.time_limit),
     )?;
     let mut document = serde_json::to_value(&report)?;
-    let file = if args.no_file {
-        None
+    let saved = if args.no_file {
+        Ok(None)
     } else {
         save_report(
             &cache_location(),
             report.package(),
             format!("{document:#}\n").as_bytes(),
-        )?
+        )
+    };
+    let verdict = match (&saved, report.verdict()) {
+        (Ok(_), Verdict::Same) => ExitCode::SUCCESS,
+        (Err(_), _) | (_, Verdict::Different) => ExitCode::FAILURE,
     };
     match args.format() {
         OutputFormat::Json => {
-            document["file"] = serde_json::to_value(&file)?;
+            match &saved {
+                Ok(file) => document["file"] = serde_json::to_value(file)?,
+                Err(error) => document["file_error"] = error.to_string().into(),
+            }
             println!("{document:#}");
         }
         OutputFormat::Text => {
             print!("{}", summary(&report));
-            if let Some(file) = file {
+            if let Some(file) = saved? {
                 println!("full report: {}", file.display());
             }
         }
     }
-    Ok(match report.verdict() {
-        Verdict::Same => ExitCode::SUCCESS,
-        Verdict::Different => ExitCode::FAILURE,
-    })
+    Ok(verdict)
 }
 
 fn summary(report: &Report) -> String {
