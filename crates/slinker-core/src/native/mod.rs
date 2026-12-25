@@ -1,6 +1,7 @@
 mod library;
 mod r_functions;
 
+use crate::analysis::s4::class_named_by;
 use crate::package::{
     BindingName, NativeFacts, NativeObstacle, NativeSafety, PackageName, SymbolName,
 };
@@ -73,6 +74,15 @@ const PACKAGE_LOOKUPS: &[&str] = &[
     "unloadNamespace",
 ];
 
+const CLASS_LOOKUPS: &[&str] = &[
+    "R_check_class_and_super",
+    "R_check_class_etc",
+    "R_do_MAKE_CLASS",
+    "R_do_new_object",
+    "R_getClassDef",
+    "R_getClassDef_R",
+];
+
 const LOADER_LIBRARIES: &[&str] = &["kernel32.dll", "kernelbase.dll", "ntdll.dll"];
 
 pub(crate) struct NativeInspector {
@@ -126,6 +136,7 @@ impl NativeInspector {
             session_effects: BTreeSet::new(),
             sets_classes: false,
             runs_r: false,
+            finds_classes: false,
             loaded_data: Vec::new(),
         };
         inspection.follow(library);
@@ -313,6 +324,7 @@ struct Inspection<'a> {
     session_effects: BTreeSet<SymbolName>,
     sets_classes: bool,
     runs_r: bool,
+    finds_classes: bool,
     loaded_data: Vec<(String, Vec<Vec<u8>>)>,
 }
 
@@ -367,7 +379,14 @@ impl Inspection<'_> {
             .filter(|binding| !binding.is_empty())
             .collect::<Vec<_>>();
         let lookup_search = search_for(&lookups)?;
-        let binding_search = search_for(&bindings)?;
+        let named_as = bindings
+            .iter()
+            .map(|binding| match class_named_by(binding) {
+                Some(class) if self.finds_classes => class,
+                _ => binding.as_str(),
+            })
+            .collect::<Vec<_>>();
+        let binding_search = search_for(&named_as)?;
         let mut named = BTreeSet::new();
         for (library, segments) in &self.loaded_data {
             let mut found = BTreeSet::new();
@@ -435,6 +454,7 @@ impl Inspection<'_> {
                     }
                     None => {
                         self.runs_r = true;
+                        self.finds_classes |= CLASS_LOOKUPS.contains(&symbol.as_str());
                         self.session_effects.insert(symbol.into());
                     }
                 }

@@ -346,8 +346,16 @@ impl PackageData {
     }
 }
 
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct S4Directives {
+    pub exports: bool,
+    pub class_imports: Vec<ImportSpec>,
+    pub method_imports: Vec<ImportSpec>,
+}
+
 #[derive(Clone, Debug)]
 pub struct PackageIndex {
+    pub s4: S4Directives,
     pub identity: PackageIdentity,
     pub description: Description,
     pub exports: ExportMap,

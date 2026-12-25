@@ -58,6 +58,20 @@ R processes the generated `NAMESPACE` before the generated `.onLoad`, so it may 
 
 Dispatch from a namespace's own code also finds an unregistered `generic.class` function defined in that namespace, for any generic: R looks in the calling environment before the registry. A retained call from a Root or Linked namespace to a function whose installed definition dispatches on S3 retains that namespace's `generic.*` bindings, whatever the generic's home (base, an External package, or another Linked package). The target R, not a name pattern, decides what dispatches: a closure dispatches on the literal generics of its `UseMethod` calls and on its own name when it is an internal generic; a primitive dispatches on its own name and on its S3 group (`Ops`, `Math`, `Summary`, `Complex`, `matrixOps`), and `as.numeric` and `seq.int` also on `as.double` and `seq`. An External callee that is a re-export is followed to the namespace that defines it. When slinker cannot tell which methods a call needs, it keeps every `generic.class` binding whose generic exists: a function called `generic` in one of R's own packages or in a package the program uses, or a name the program creates or passes to `UseMethod()`. If a user calls the package with a generic of their own, and a Linked package has an unregistered method for it, the call stops with the "was removed by slinker" error. A method-shaped binding no retained call can dispatch to stays a stub. Call sites are function calls, binary and unary operators, `[`, `[[`, `$`, `@`, and replacement forms, where `names(x)[2] <- v` dispatches `[<-` and `names<-` (and the inner `[`). A lexical method no retained site can reach stays a stub that fails loudly.
 
+## S4
+
+Slinker does not reproduce the S4 classes and methods of a Linked package. These block:
+
+- reaching a Linked binding that is or holds an S4 object, such as a generic, a class generator or an instance;
+- Linked code that defines or removes classes or methods when it runs, such as `setClass()` or `setMethod()`;
+- Root or Linked code that uses a `methods` function which reads classes or methods, such as `new()`, `is()` or `validObject()`, or that assigns to a slot with `@<-`. This applies only when the original loads a package with S4 classes or methods that the generated package does not load;
+- a Linked package with S4 methods on a generic from an External package, such as `show()`, because loading it changes that generic for everyone;
+- a compiled library that looks up S4 classes and contains the name of a Linked class, even if no retained R code calls the routine that does it;
+- a generic brought in with `importMethodsFrom()`, once code uses it;
+- a Root that contains S4 classes, exports S4 classes or methods, or has methods on a generic from a Linked package.
+
+A Linked package's S4 code does not block when nothing retained reaches it. Linked and Root code can use the S4 classes of an External package that the generated package loads.
+
 ## Delayed bindings
 
 A top-level `delayedAssign()` that has not run by the end of installation stays delayed: its expression is analyzed as code and runs once, in its own namespace, when the binding is first used. Importing the binding does not run it. It blocks if the expression runs outside its namespace, or defines names in or reads the frame that evaluates it. A binding already forced during installation is an ordinary value.
@@ -186,7 +200,7 @@ The private copies still share session-wide registries that are not keyed by pac
 
 - S3 methods live in one table per generic, keyed by class. A method a Linked package registers on another package's generic (`format.cli_ansi_string` on base `format`) is found first by dispatch from Linked code, but dispatch started elsewhere (console printing, another package) can reach the real package's method when a different real version is also loaded. Methods registered on a Linked generic are seen only through the private copy of that generic.
 - C callables (`R_RegisterCCallable("cli", ...)`) are keyed by a string in compiled code; a loaded C consumer can receive either copy's function.
-- S4 class registries (S4 is blocked today).
+- S4 class tables. An External function can ask which S4 class an S3 object belongs to, for example with `is(x, "data.frame")`. If only a Linked package registered that S3 class, with `setOldClass()`, the answer can differ. Calls in Root or Linked code are blocked (see [S4](#s4)).
 - Serializing an object that references a Linked namespace writes the original name, as the original does; reading it back (`readRDS`, callr or future workers) resolves the real package, and without it R silently substitutes `.GlobalEnv` for that namespace.
 - A package name handed to other External code (anything but the rlang queries above) is resolved by that code against the real installation.
 

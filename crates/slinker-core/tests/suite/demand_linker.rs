@@ -358,6 +358,7 @@ impl<'a> PackageFixture<'a> {
         binding_names.sort();
         PackageImage {
             index: Arc::new(PackageIndex {
+                s4: Default::default(),
                 identity: PackageIdentity {
                     name: name.into(),
                     version: "1.0.0".parse().expect("valid test package version"),
