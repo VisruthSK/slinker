@@ -16,6 +16,7 @@ mod frontend;
 mod function_bodies;
 mod function_environments;
 mod functions_by_name;
+mod generated_programs;
 mod harp_runtime;
 mod import_loading;
 mod known_callees;

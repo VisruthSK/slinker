@@ -1,2 +1,6 @@
 [profile.default]
 slow-timeout = { period = "60s", terminate-after = 5 }
+
+[[profile.default.overrides]]
+filter = "test(generated_programs_from)"
+slow-timeout = { period = "60s", terminate-after = 30 }
