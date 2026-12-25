@@ -241,6 +241,87 @@ fn verify_prints_the_result_when_the_report_cannot_be_saved() {
     assert_eq!(json.stderr(), "");
 }
 
+fn package_with_an_optional_package_of_its_dependency() -> LinkedFixture {
+    let fixture = LinkedFixture::with_external(
+        (
+            "export(answer)\n",
+            "answer <- function() if (requireNamespace('extdep', quietly = TRUE)) extdep::value() else 'none'\n",
+        ),
+        ("export(value)\n", "value <- function() 'optional'\n"),
+        ("export(ask)\n", "ask <- function() linkdep::answer()\n"),
+    );
+    for (package, from, to) in [
+        (fixture.root(), "linkdep, extdep", "linkdep"),
+        (
+            fixture.linked(),
+            "Imports: tools",
+            "Imports: tools\nSuggests: extdep",
+        ),
+    ] {
+        let path = package.join("DESCRIPTION");
+        let description = fs::read_to_string(&path).expect("DESCRIPTION");
+        assert!(description.contains(from));
+        fs::write(path, description.replace(from, to)).expect("DESCRIPTION");
+    }
+    let tests = fixture.root().join("tests");
+    fs::create_dir(&tests).expect("tests directory");
+    fs::write(tests.join("ask.R"), "library(linkroot)\nask()\n").expect("test");
+    fixture
+}
+
+fn assert_optional_package_is_used(selection: &str, removed: &[&str]) {
+    let fixture = package_with_an_optional_package_of_its_dependency();
+    let verified = verify(&fixture, &["--json", selection, "extdep"]);
+    verified.assert_succeeds();
+    let report = verified.json();
+    let packages: Vec<_> = report["removed"]
+        .as_array()
+        .expect("removed packages")
+        .iter()
+        .map(|removed| removed["package"].as_str().expect("package"))
+        .collect();
+    assert_eq!(packages, removed);
+    for state in report["states"].as_array().expect("states") {
+        let run = state["generated"][0].to_string();
+        assert!(run.contains("optional"), "{run}");
+    }
+}
+
+#[test]
+fn verify_finds_an_external_optional_package_of_a_dependency() {
+    assert_optional_package_is_used("--external", &["linkdep"]);
+}
+
+#[test]
+fn verify_removes_a_linked_optional_package_of_a_dependency() {
+    assert_optional_package_is_used("--link", &["extdep", "linkdep"]);
+}
+
+#[test]
+fn verify_compares_tests_that_a_script_runs_directly() {
+    let direct = |expected: u8| {
+        let test = format!(
+            "library(testthat)\nlibrary(linkroot)\ntest_that('four is right', expect_equal(four(), {expected}))\n"
+        );
+        verify(&package(ROOT, &[("direct.R", &test)]), &["--json"])
+    };
+    let verified = direct(4);
+    verified.assert_succeeds();
+    for state in verified.json()["states"].as_array().expect("states") {
+        assert_eq!(state["compared"], 1);
+        assert_eq!(
+            state["generated"][0]["expectations"][0]["test"],
+            "four is right"
+        );
+    }
+
+    let failed = direct(5);
+    assert!(!failed.output.status.success());
+    let message = failed.json()["message"].to_string();
+    assert!(message.contains("fails its own tests"), "{message}");
+    assert!(message.contains("four is right"), "{message}");
+}
+
 #[test]
 fn verify_stops_a_test_that_hangs() {
     let started = std::time::Instant::now();
