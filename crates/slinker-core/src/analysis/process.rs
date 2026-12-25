@@ -1,4 +1,4 @@
-use super::arguments::{matched_arg_index, matched_static_arg};
+use super::arguments::{looks_up_functions, matched_arg_index, matched_static_arg};
 use super::dependencies::{MemberExecution, StoredFunctionUse};
 use super::dynamic_names::{CreatedName, CreatorOperation, NameCreator};
 use super::load_classes::S3Method;
@@ -20,7 +20,7 @@ use crate::profile::{self, Counter, Probe};
 use crate::syntax::{
     ActiveBindingDef, CallSite, FunctionSource, NameRefKind, NamespaceInfoReceiver,
     ParsedExpression, ParsedRFile, SemanticIssueKind, SourceId, SourceKey, Span, StaticArg,
-    StaticEnvironment, SyntaxEffect, SyntaxEffectKind,
+    StaticEnvironment, SyntaxEffect, SyntaxEffectKind, TextRange,
 };
 use crate::{Error, Result};
 use std::sync::Arc;
@@ -976,6 +976,20 @@ impl<P: PackageProvider> AnalyzerState<P> {
             }) {
                 continue;
             }
+            if site.package == self.root
+                && reference.kind == NameRefKind::External
+                && super::namespace_use::changed_root_binding(&reference.name)
+            {
+                self.diagnostic(
+                    site.node,
+                    site.package,
+                    Some(site.binding),
+                    RejectCode::UnsupportedRootTransformation,
+                    "observes generated Root support bindings",
+                    Some(reference.span.in_source(site.source)),
+                );
+                continue;
+            }
             let resolved = self.resolve_lexical_name(
                 site.package,
                 site.image,
@@ -1030,6 +1044,8 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 .calls
                 .starting_at(reference.span.start)
                 .any(|call| call.callee.as_str() == reference.name.as_str())
+                && !(reference.name == "parent.env"
+                    && is_applied_to_elements(expression, reference.span))
             {
                 self.evaluator_value(
                     site.node,
@@ -1134,12 +1150,23 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     reference.span,
                 );
             }
-            if !direct && reference.package.as_str() == "base" {
+            let platform_value = match reference.package.as_str() {
+                "base" => Some(BindingTarget::Base),
+                "methods" | "stats" | "utils" => {
+                    self.known_package(&reference.package)
+                        .map(|package| BindingTarget::External {
+                            package,
+                            binding: reference.symbol.as_str().into(),
+                        })
+                }
+                _ => None,
+            };
+            if !direct && let Some(target) = platform_value {
                 self.evaluator_value(
                     site.node,
                     site.package,
                     Some(site.binding),
-                    &Resolution::Static(BindingTarget::Base),
+                    &Resolution::Static(target),
                     &reference.symbol,
                     &reference.span.in_source(site.source),
                 );
@@ -1485,7 +1512,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
     ) -> Result<bool> {
         let expected = EnvironmentLabel::namespace(&self.packages.name(package));
         Ok(match &active.target {
-            StaticEnvironment::Unproved => false,
+            StaticEnvironment::Unproved | StaticEnvironment::TopLevel => false,
             StaticEnvironment::Namespace(name) => {
                 name.as_str() == self.packages.name(package).as_str()
             }
@@ -1705,6 +1732,17 @@ fn uses_own_frame(expression: &ParsedExpression) -> bool {
                             | "sys.function"
                     )
             })
+    })
+}
+
+fn is_applied_to_elements(expression: &ParsedExpression, function: TextRange) -> bool {
+    expression.calls.iter().any(|call| {
+        looks_up_functions(&call.callee)
+            && !matches!(call.callee.as_str(), "do.call" | "match.fun")
+            && call
+                .arguments
+                .iter()
+                .any(|argument| argument.span == Some(function))
     })
 }
 

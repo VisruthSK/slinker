@@ -45,7 +45,62 @@ fn a_load_hook_may_read_settings_and_store_functions() {
 
 #[test]
 fn a_load_hook_may_not_change_the_session() {
-    assert_blocks("announce()", "cat");
+    for (effect, operation) in [
+        ("announce()", "cat"),
+        ("writeLines('hook output')", "writeLines"),
+        ("write('hook output', '')", "write"),
+        ("print.default('hook output')", "print.default"),
+        ("dput('hook output')", "dput"),
+        ("utils::str('hook output')", "str"),
+        (
+            "packageStartupMessage('hook output')",
+            "packageStartupMessage",
+        ),
+        (".Deprecated('other')", ".Deprecated"),
+        ("Sys.setLanguage('de')", "Sys.setLanguage"),
+        ("state$option <- date()", "date"),
+        ("state$option <- proc.time()", "proc.time"),
+        ("state$option <- l10n_info()", "l10n_info"),
+        ("state$option <- Sys.localeconv()", "Sys.localeconv"),
+        ("close(pipe('echo hook'))", "pipe"),
+        ("print.function(anchor)", "print.function"),
+        ("traceback(1)", "traceback"),
+        ("dump('anchor', '')", "dump"),
+        (".NotYetUsed('a', error = FALSE)", ".NotYetUsed"),
+        ("methods::show(1)", "show"),
+        ("utils::write.table(1)", "write.table"),
+        ("utils::write.csv(1)", "write.csv"),
+        ("utils::timestamp()", "timestamp"),
+        ("utils::txtProgressBar()", "txtProgressBar"),
+        ("set.seed(1)", "set.seed"),
+        ("RNGkind('Wichmann-Hill')", "RNGkind"),
+        ("state$option <- sample(2)", "sample"),
+        ("state$option <- stats::runif(1)", "runif"),
+        ("attach(list(hook = 1))", "attach"),
+        ("state$option <- .libPaths()", ".libPaths"),
+        ("state$option <- file.mtime('hook')", "file.mtime"),
+        ("Sys.umask('077')", "Sys.umask"),
+        ("file.create(tempfile())", "file.create"),
+        ("Sys.setFileTime('hook', 0)", "Sys.setFileTime"),
+        ("addTaskCallback(function(...) TRUE)", "addTaskCallback"),
+        ("assign('hook', 1, envir = globalenv())", "assign"),
+        ("assign('hook', 1, envir = .GlobalEnv)", "assign"),
+    ] {
+        assert_blocks(effect, operation);
+    }
+}
+
+#[test]
+fn a_load_hook_may_not_change_the_session_through_a_function_value() {
+    for (effect, operation) in [
+        ("lapply('hook output', cat)", "cat"),
+        ("lapply('hook output', utils::str)", "str"),
+        ("lapply(1, stats::runif)", "runif"),
+        ("do.call('cat', list('hook output'))", "cat"),
+        ("do.call(writeLines, list('hook output'))", "writeLines"),
+    ] {
+        assert_blocks(effect, operation);
+    }
 }
 
 #[test]
@@ -145,12 +200,10 @@ fn storing_a_binding_from_inside_a_read_one_does_not_run_it() {
     let fixture = fixture(
         r#"
         makeActiveBinding('mode', function() {
-          addTaskCallback(function(...) { announce(); TRUE }, 'slinker-mode')
-          removeTaskCallback('slinker-mode')
+          makeActiveBinding('status', function() announce(), environment(anchor))
           'quiet'
         }, environment(anchor))
         state$option <- mode
-        makeActiveBinding('status', function() announce(), environment(anchor))
         "#,
     );
     assert_success(&fixture.build(), "build");

@@ -606,6 +606,120 @@ fn raw_namespace_registry_observations_block() {
 }
 
 #[test]
+fn namespace_operators_used_as_functions_block() {
+    for (name, code) in [
+        (
+            "valueroot",
+            "run <- function() { g <- `::`; g(obligationdep, entry)() }\n",
+        ),
+        (
+            "qualifiedroot",
+            "run <- function() base::`::`(obligationdep, entry)()\n",
+        ),
+        (
+            "internalroot",
+            "run <- function() { g <- `:::`; g(obligationdep, entry)() }\n",
+        ),
+        (
+            "namedroot",
+            "run <- function() do.call('::', list('obligationdep', 'entry'))()\n",
+        ),
+        (
+            "fetchedroot",
+            "run <- function() getExportedValue('base', '::')('obligationdep', 'entry')()\n",
+        ),
+        (
+            "memberroot",
+            "run <- function() asNamespace('base')$`::`('obligationdep', 'entry')()\n",
+        ),
+    ] {
+        blocked_observation(
+            name,
+            code,
+            &format!("stopifnot(identical({name}::run(), 42L))"),
+            "entry <- function() 42L\n",
+        );
+    }
+}
+
+#[test]
+fn functions_that_name_packages_or_query_the_session_block_as_values() {
+    for (index, code) in [
+        "lapply('obligationdep', getNamespace)[[1]]$entry() == 42L",
+        "sapply('obligationdep', asNamespace)[[1]]$entry() == 42L",
+        "is.environment(lapply('obligationdep', loadNamespace)[[1]])",
+        "vapply('obligationdep', requireNamespace, NA, quietly = TRUE)[[1]]",
+        "{ obligationdep::entry(); sapply('obligationdep', isNamespaceLoaded)[[1]] }",
+        "{ obligationdep::entry(); l <- loadedNamespaces; 'obligationdep' %in% l() }",
+        "'obligationdep' %in% do.call('.packages', list(TRUE))",
+        "{ q <- utils::installed.packages; 'obligationdep' %in% rownames(q()) }",
+        "{ obligationdep::entry(); s <- utils::sessionInfo; 'obligationdep' %in% names(s()$loadedOnly) }",
+        "{ utils::maintainer('obligationdep'); TRUE }",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let name = format!("valueroot{index}");
+        blocked_observation(
+            &name,
+            &format!("run <- function() {code}\n"),
+            &format!("stopifnot(isTRUE({name}::run()))"),
+            "entry <- function() 42L\n",
+        );
+    }
+}
+
+#[test]
+fn shadowed_namespace_operators_block() {
+    for (name, code, oracle) in [
+        (
+            "localroot",
+            "run <- function() { `::` <- function(a, b) function() 'mine'; obligationdep::entry() }\n",
+            "localroot::run()",
+        ),
+        (
+            "formalroot",
+            "run <- function(`:::` = function(a, b) function() 'mine') obligationdep:::entry()\n",
+            "formalroot::run()",
+        ),
+        (
+            "ownroot",
+            "`::` <- function(a, b) function() 'mine'\nrun <- function() obligationdep::entry()\n",
+            "ownroot::run()",
+        ),
+    ] {
+        blocked_observation(
+            name,
+            code,
+            &format!("stopifnot(identical({oracle}, 'mine'))"),
+            "entry <- function() 42L\n",
+        );
+    }
+}
+
+#[test]
+fn installed_library_and_session_queries_block() {
+    for (name, query) in [
+        ("installedroot", "rownames(utils::installed.packages())"),
+        ("availableroot", ".packages(all.available = TRUE)"),
+        (
+            "anywhereroot",
+            "sub('namespace:', '', grep('obligationdep', utils::getAnywhere('entry')$where, value=TRUE))",
+        ),
+        ("sessionroot", "names(utils::sessionInfo()$loadedOnly)"),
+    ] {
+        blocked_observation(
+            name,
+            &format!(
+                "run <- function() {{ obligationdep::entry(); 'obligationdep' %in% {query} }}\n"
+            ),
+            &format!("stopifnot(isTRUE({name}::run()))"),
+            "entry <- function() 42L\n",
+        );
+    }
+}
+
+#[test]
 fn root_namespace_enumeration_and_support_reads_block() {
     for (name, code, oracle) in [
         (
@@ -614,9 +728,29 @@ fn root_namespace_enumeration_and_support_reads_block() {
             "stopifnot(!any(grepl('slinker', namesroot::run(), fixed=TRUE)))",
         ),
         (
+            "toproot",
+            "run <- function() ls(topenv(), all.names=TRUE)\n",
+            "stopifnot(!any(grepl('slinker', toproot::run(), fixed=TRUE)))",
+        ),
+        (
             "supportroot",
             "run <- function() tryCatch(get('.slinker_runtime', envir=environment(run), inherits=FALSE), error=function(e) 42L)\n",
             "stopifnot(identical(supportroot::run(), 42L))",
+        ),
+        (
+            "hookroot",
+            "run <- function() exists('.onLoad')\n",
+            "stopifnot(!hookroot::run())",
+        ),
+        (
+            "barehookroot",
+            "run <- function() tryCatch(is.function(.onLoad), error=function(e) 'none')\n",
+            "stopifnot(identical(barehookroot::run(), 'none'))",
+        ),
+        (
+            "runtimeroot",
+            "run <- function() is.null(get0('.slinker_runtime'))\n",
+            "stopifnot(runtimeroot::run())",
         ),
     ] {
         blocked_observation(name, code, oracle, "entry <- function() 42L\n");

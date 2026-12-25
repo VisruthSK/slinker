@@ -52,7 +52,7 @@ use enclosures::{FunctionSources, modified_name};
 use guards::{apply_guard_regions, hook_guard_regions, if_guard_regions};
 use namespace::{
     collect_active_bindings, collect_member_calls, collect_namespace_info_reads,
-    collect_namespace_uses, namespace_access_facts,
+    collect_namespace_uses, namespace_access_facts, shadowed_namespace_operators,
 };
 use options::{collect_option_reads, collect_option_settings};
 use proofs::is_base_call;
@@ -423,6 +423,7 @@ fn translate_index(
         .unwrap_or_default();
     let namespace_info_reads = collect_namespace_info_reads(&expressions, &declarations);
     let mut issues = translate_diagnostics(index);
+    issues.extend(shadowed_namespace_operators(context, index, &declarations));
     issues.extend(declarations.issues);
     issues.extend(removals.issues);
     issues.extend(caller_frame_writes(&expressions, &calls, context));
