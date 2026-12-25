@@ -5602,7 +5602,8 @@ fn syntax_forms_that_dispatch_retain_their_lexical_methods() {
 
 mod schedule_equivalence {
     use super::{
-        FakeProvider, PackageFixture, analyze_images, export, package, private_closure, test_target,
+        ExportMap, FakeProvider, PackageFixture, analyze_images, export, package, private_closure,
+        test_target,
     };
     use crate::support::canonical::Canonical;
     use slinker_core::analysis::{ExplanationDag, LinkIr, Linker, Schedule};
@@ -5637,6 +5638,11 @@ mod schedule_equivalence {
             guarded_optional(),
             resources(),
             blocked(),
+            platform_function_in_load_hook(),
+            optional_package_call(),
+            generic_with_two_dispatch_sites(),
+            own_guard_helper(),
+            method_found_two_ways(),
         ]
     }
 
@@ -6114,6 +6120,200 @@ mod schedule_equivalence {
         Scenario {
             name: "resources",
             images: vec![root, dependency],
+            external: &[],
+        }
+    }
+
+    fn platform_function_in_load_hook() -> Scenario {
+        let root = PackageFixture::new(
+            "root",
+            &[
+                ("f", Some("f <- function() foo::g()")),
+                ("h", Some("h <- function(x) methods::is(x, \"a\")")),
+            ],
+        )
+        .exports(ExportMap::from([
+            ("f".into(), "f".into()),
+            ("h".into(), "h".into()),
+        ]))
+        .description("Imports: foo, methods\n")
+        .build();
+        let mut dependency = PackageFixture::new(
+            "foo",
+            &[
+                ("g", Some("g <- function() 1")),
+                (
+                    "print.thing",
+                    Some("print.thing <- function(x, ...) show_it(x)"),
+                ),
+                ("show_it", Some("show_it <- function(x) methods::show(x)")),
+                (".onLoad", Some(".onLoad <- function(lib, pkg) show_it(1)")),
+            ],
+        )
+        .exports(export("g"))
+        .description("Suggests: methods\n")
+        .build();
+        Arc::make_mut(&mut dependency.index).lifecycle.on_load = true;
+        let methods = PackageFixture::new(
+            "methods",
+            &[
+                ("show", Some("show <- function(object) NULL")),
+                ("is", Some("is <- function(object, class2) TRUE")),
+            ],
+        )
+        .exporting_all()
+        .description("Priority: base\n")
+        .build();
+        Scenario {
+            name: "platform_function_in_load_hook",
+            images: vec![root, dependency, methods],
+            external: &[],
+        }
+    }
+
+    fn optional_package_call() -> Scenario {
+        let root = PackageFixture::new(
+            "root",
+            &[
+                ("f", Some("f <- function(x) foo::g(x)")),
+                ("k", Some("k <- function(x) other::k(x)")),
+                ("print.thing", Some("print.thing <- function(x, ...) x")),
+            ],
+        )
+        .exports(ExportMap::from([
+            ("f".into(), "f".into()),
+            ("k".into(), "k".into()),
+        ]))
+        .description("Imports: other\nSuggests: foo\n")
+        .build();
+        let dependency = PackageFixture::new(
+            "foo",
+            &[
+                ("g", Some("g <- function(x) UseMethod(\"g\")")),
+                (
+                    "g.default",
+                    Some("g.default <- function(x) undefined_name()"),
+                ),
+            ],
+        )
+        .exports(export("g"))
+        .build();
+        let other = PackageFixture::new(
+            "other",
+            &[
+                ("k", Some("k <- function(x) UseMethod(\"k\")")),
+                ("k.default", Some("k.default <- function(x) x")),
+                (
+                    "format.thing",
+                    Some("format.thing <- function(x, ...) \"\""),
+                ),
+            ],
+        )
+        .exports(export("k"))
+        .build();
+        Scenario {
+            name: "optional_package_call",
+            images: vec![root, dependency, other],
+            external: &[],
+        }
+    }
+
+    fn generic_with_two_dispatch_sites() -> Scenario {
+        let root = package(
+            "root",
+            &[
+                ("f", Some("f <- function(x) foo::first(\"a\")")),
+                ("g", Some("g <- function(x) foo::second(1L)")),
+            ],
+        );
+        let dependency = PackageFixture::new(
+            "foo",
+            &[
+                ("first", Some("first <- function(x) UseMethod(\"shape\")")),
+                (
+                    "second",
+                    Some("second <- function(x) { y <- x; UseMethod(\"shape\", y) }"),
+                ),
+                ("shape.character", Some("shape.character <- function(x) x")),
+                ("shape.square", Some("shape.square <- function(x) x")),
+                ("shape.default", Some("shape.default <- function(x) x")),
+            ],
+        )
+        .exports(ExportMap::from([
+            ("first".into(), "first".into()),
+            ("second".into(), "second".into()),
+        ]))
+        .build();
+        Scenario {
+            name: "generic_with_two_dispatch_sites",
+            images: vec![root, dependency],
+            external: &[],
+        }
+    }
+
+    fn own_guard_helper() -> Scenario {
+        let root = PackageFixture::new(
+            "root",
+            &[
+                (
+                    "f",
+                    Some("f <- function() if (requireNamespace(\"foo\", quietly = TRUE)) foo::bar() else 1"),
+                ),
+                (
+                    "requireNamespace",
+                    Some("requireNamespace <- function(...) TRUE"),
+                ),
+            ],
+        )
+        .exports(ExportMap::from([
+            ("f".into(), "f".into()),
+            ("requireNamespace".into(), "requireNamespace".into()),
+        ]))
+        .description("Suggests: foo\n")
+        .build();
+        let dependency = PackageFixture::new("foo", &[("bar", Some("bar <- function() 2"))])
+            .exports(export("bar"))
+            .build();
+        Scenario {
+            name: "own_guard_helper",
+            images: vec![root, dependency],
+            external: &[],
+        }
+    }
+
+    fn method_found_two_ways() -> Scenario {
+        let root = package("root", &[("f", Some("f <- function(x) foo::shape(x)"))]);
+        let dependency = PackageFixture::new(
+            "foo",
+            &[("shape", Some("shape <- function(x) UseMethod(\"shape\")"))],
+        )
+        .imports(vec![ImportSpec::From {
+            package: "owner".into(),
+            bindings: vec![ImportBinding {
+                local: "shape.square".into(),
+                remote: "shape.square".into(),
+            }],
+        }])
+        .exports(export("shape"))
+        .description("Imports: owner\n")
+        .build();
+        let owner = PackageFixture::new(
+            "owner",
+            &[("shape.square", Some("shape.square <- function(x) x"))],
+        )
+        .exports(export("shape.square"))
+        .s3(vec![S3Registration {
+            generic: slinker_core::package::GenericSpec {
+                package: None,
+                name: "shape".into(),
+            },
+            class: "square".into(),
+            method: "shape.square".into(),
+        }])
+        .build();
+        Scenario {
+            name: "method_found_two_ways",
+            images: vec![root, dependency, owner],
             external: &[],
         }
     }

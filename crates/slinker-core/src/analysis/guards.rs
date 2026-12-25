@@ -75,7 +75,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
         }
 
         let helper_shadowed = |helper: &str, image: &PackageImage| {
-            image.bindings.contains_key(helper) || image.index.import_from(helper).is_some()
+            image.index.binding_names.contains(helper) || image.index.import_from(helper).is_some()
         };
         if guards.iter().any(|guard| {
             let helper = match guard {

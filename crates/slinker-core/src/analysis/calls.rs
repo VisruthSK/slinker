@@ -9,12 +9,12 @@ use super::arguments::{
 use super::discovery::Discovered;
 use super::dynamic_names::{CreatedName, CreatorOperation, NameCreator};
 use super::invocation::FunctionObligation;
-use super::reflection::ProcessObservation;
+use super::reflection::{LinkedRead, ProcessObservation};
 use super::relocation::{NamespaceCall, PendingRelocation, SyntaxObservation};
 use super::resolution::{BindingTarget, OpenReason, ReferenceUse, Resolution};
 use super::s3::CallableId;
 use super::s3::DispatchOwner;
-use super::state::{AnalyzerState, Caller, NativeCallbackContext, ParsedSite};
+use super::state::{AnalyzerState, Caller, NativeCallbackContext, ParsedSite, SettledProgram};
 use crate::Result;
 use crate::analysis::{EdgeKind, Need, NodeId, RejectCode};
 use crate::ir::NamespaceOperation;
@@ -45,20 +45,16 @@ impl<P: PackageProvider> AnalyzerState<P> {
         }
         match matched_static_arg(call, &["ns", "which"], "ns") {
             Some(StaticArg::String(name)) => {
-                if self
-                    .packages
-                    .resolve(name)?
-                    .is_some_and(|package| self.packages.role(package) == PackageRole::Linked)
-                {
-                    self.diagnostic(
-                        from,
-                        current,
-                        Some(binding),
-                        RejectCode::UnsupportedRootTransformation,
-                        format!("{}() reads the installed path, which the synthetic `{name}` namespace does not have", call.callee),
-                        Some(call.span.in_source(caller.source)),
-                    );
-                }
+                self.reflection.lock().linked_reads.push(LinkedRead {
+                    name: name.as_str().into(),
+                    observation: ProcessObservation {
+                        node: from,
+                        package: current,
+                        binding: binding.to_owned(),
+                        operation: format!("{}() reads the installed path, which the synthetic `{name}` namespace does not have", call.callee),
+                        span: call.span.in_source(caller.source),
+                    },
+                });
             }
             _ => self.diagnostic(
                 from,
@@ -282,7 +278,34 @@ impl<P: PackageProvider> AnalyzerState<P> {
             });
     }
 
-    pub(super) fn settle_loaded_queries(&self) -> Result<()> {
+    pub(super) fn settle_linked_reads(&self, program: &SettledProgram<'_, P>) -> Result<()> {
+        let reads = std::mem::take(&mut self.reflection.lock().linked_reads);
+        for read in reads {
+            if program.linked(&read.name)?.is_some() {
+                self.block_observation(read.observation);
+            }
+        }
+        if program.links_packages() {
+            let lookups = std::mem::take(&mut self.reflection.lock().unestablished_lookups);
+            for lookup in lookups {
+                self.block_observation(lookup);
+            }
+        }
+        Ok(())
+    }
+
+    fn block_observation(&self, observation: ProcessObservation) {
+        self.diagnostic(
+            observation.node,
+            observation.package,
+            Some(&observation.binding),
+            RejectCode::UnsupportedRootTransformation,
+            observation.operation,
+            Some(observation.span),
+        );
+    }
+
+    pub(super) fn settle_loaded_queries(&self, program: &SettledProgram<'_, P>) -> Result<()> {
         for observation in self.reflection.lock().take_raw_registry_observations() {
             self.diagnostic(
                 observation.node,
@@ -298,12 +321,9 @@ impl<P: PackageProvider> AnalyzerState<P> {
         }
         let queries = std::mem::take(&mut self.reflection.lock().loaded_queries);
         for query in queries {
-            let Some(package) = self.packages.resolve(&query.name)? else {
+            let Some(package) = program.linked(&query.name)? else {
                 continue;
             };
-            if self.packages.role(package) != PackageRole::Linked {
-                continue;
-            }
             let image = self.image(query.owner)?;
             let valid_arguments = query.call.callee != "isNamespaceLoaded"
                 || only_package_argument(&query.call, &["name"], "name", &[]);
@@ -497,6 +517,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
             image,
             binding,
             lexical_environment,
+            holder: _,
         } = site;
         for usage in parsed
             .expressions
@@ -1066,6 +1087,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
             image,
             binding,
             lexical_environment,
+            holder: _,
         } = site;
         if matches!(
             fact.callee(),
@@ -1536,6 +1558,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
             image,
             binding,
             lexical_environment,
+            holder: _,
         } = site;
         if let Some(component) =
             self.native_component_for_call(current, image, lexical_environment, call)?

@@ -34,11 +34,44 @@ pub(super) struct CallableId {
 #[derive(Clone, Debug, Default)]
 struct S3Generic {
     sites: Vec<(NodeId, PackageId, Option<Span>)>,
-    definition: Option<GenericDefinition>,
+    definitions: GenericDefinitions,
     dispatch: S3Dispatch,
 }
 
 #[derive(Clone, Debug)]
+enum GenericDefinitions {
+    Established(Vec<GenericDefinition>),
+    Unestablished,
+}
+
+impl Default for GenericDefinitions {
+    fn default() -> Self {
+        Self::Established(Vec::new())
+    }
+}
+
+impl GenericDefinitions {
+    fn add(&mut self, definition: Option<GenericDefinition>) {
+        match (&mut *self, definition) {
+            (Self::Established(known), Some(definition)) => {
+                if !known.contains(&definition) {
+                    known.push(definition);
+                }
+            }
+            (_, None) => *self = Self::Unestablished,
+            (Self::Unestablished, Some(_)) => {}
+        }
+    }
+
+    fn established(&self) -> &[GenericDefinition] {
+        match self {
+            Self::Established(definitions) => definitions,
+            Self::Unestablished => &[],
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct GenericDefinition {
     pub(super) callable: CallableId,
     pub(super) selector: String,
@@ -129,20 +162,38 @@ impl S3Model {
         key: &S3GenericKey,
         site: (NodeId, PackageId, Option<Span>),
         definition: Option<GenericDefinition>,
-    ) {
+    ) -> Vec<((PackageId, BindingName), EdgeKind)> {
+        if let Some(definition) = &definition {
+            self.callable_generics
+                .entry(definition.callable.clone())
+                .or_default()
+                .insert(key.clone());
+        }
         let entry = self.generics.entry(key.clone()).or_default();
         entry.sites.push(site);
-        match definition {
-            Some(definition) if entry.definition.is_none() => {
-                self.callable_generics
-                    .entry(definition.callable.clone())
-                    .or_default()
-                    .insert(key.clone());
-                entry.definition = Some(definition);
-            }
-            Some(_) => {}
-            None => entry.definition = None,
-        }
+        entry.definitions.add(definition);
+        self.retained
+            .get(&key.name)
+            .into_iter()
+            .flatten()
+            .map(|(method, kind)| (method.clone(), *kind))
+            .collect()
+    }
+
+    fn retain(
+        &mut self,
+        generic: &str,
+        methods: &BTreeMap<(PackageId, BindingName), EdgeKind>,
+    ) -> BTreeSet<NodeId> {
+        self.retained
+            .entry(generic.into())
+            .or_default()
+            .extend(methods.iter().map(|(method, kind)| (method.clone(), *kind)));
+        self.generics
+            .iter()
+            .filter(|(key, _)| key.name == generic)
+            .flat_map(|(_, generic)| generic.sites.iter().map(|(node, _, _)| *node))
+            .collect()
     }
 
     fn generics_of(&self, callable: &CallableId) -> BTreeSet<S3GenericKey> {
@@ -152,15 +203,14 @@ impl S3Model {
             .unwrap_or_default()
     }
 
-    fn callable_to_check(&self, key: &S3GenericKey) -> Option<&CallableId> {
-        let generic = self.generics.get(key)?;
-        match &generic.dispatch {
-            S3Dispatch::Open => None,
-            _ => generic
-                .definition
-                .as_ref()
-                .map(|definition| &definition.callable),
-        }
+    fn callables_to_check(&self, key: &S3GenericKey) -> Vec<CallableId> {
+        self.generics
+            .get(key)
+            .filter(|generic| generic.dispatch != S3Dispatch::Open)
+            .into_iter()
+            .flat_map(|generic| generic.definitions.established())
+            .map(|definition| definition.callable.clone())
+            .collect()
     }
 
     fn refresh(
@@ -175,23 +225,28 @@ impl S3Model {
         if generic.dispatch == S3Dispatch::Open {
             return DispatchChange::Unchanged;
         }
-        if let Some(definition) = &generic.definition
-            && matches!(self.universe, DispatchUniverse::Classified)
-            && !callable_is_external
-            && invocations.coverage(&definition.callable).pending()
-        {
-            return DispatchChange::Unchanged;
-        }
-        let classes = match &generic.definition {
-            Some(definition)
+        let classes = match &generic.definitions {
+            GenericDefinitions::Established(definitions)
                 if matches!(self.universe, DispatchUniverse::Classified)
                     && !callable_is_external
-                    && !invocations.coverage(&definition.callable).open() =>
+                    && !definitions
+                        .iter()
+                        .any(|definition| invocations.coverage(&definition.callable).open()) =>
             {
-                invocations
-                    .coverage(&definition.callable)
-                    .invocations()
-                    .map(|invocation| selector_domain(invocation, definition))
+                if definitions
+                    .iter()
+                    .all(|definition| invocations.coverage(&definition.callable).pending())
+                {
+                    return DispatchChange::Unchanged;
+                }
+                definitions
+                    .iter()
+                    .flat_map(|definition| {
+                        invocations
+                            .coverage(&definition.callable)
+                            .invocations()
+                            .map(move |invocation| selector_domain(invocation, definition))
+                    })
                     .collect::<Option<Vec<_>>>()
             }
             _ => None,
@@ -232,23 +287,6 @@ impl S3Model {
         self.generics
             .iter()
             .map(|(key, generic)| (key.name.clone(), generic.dispatch.clone()))
-            .collect()
-    }
-
-    fn sites_named(&self, name: &str) -> BTreeSet<NodeId> {
-        self.generics
-            .iter()
-            .filter(|(key, _)| key.name == name)
-            .flat_map(|(_, generic)| generic.sites.iter().map(|(node, _, _)| *node))
-            .collect()
-    }
-
-    fn retained_methods(&self, name: &str) -> Vec<((PackageId, BindingName), EdgeKind)> {
-        self.retained
-            .get(name)
-            .into_iter()
-            .flatten()
-            .map(|(method, kind)| (method.clone(), *kind))
             .collect()
     }
 
@@ -573,12 +611,11 @@ impl<P: PackageProvider> AnalyzerState<P> {
                         .collect()
                 }),
             });
-        self.s3.lock().observe_use_method(
+        self.connect_generic_site(
             &key,
             (from, current, Some(call.span.in_source(site.source))),
             definition,
         );
-        self.connect_generic_site(from, generic);
         self.refresh_s3_generic(&key)
     }
 
@@ -602,11 +639,11 @@ impl<P: PackageProvider> AnalyzerState<P> {
     }
 
     fn refresh_s3_generic(&self, key: &S3GenericKey) -> Result<()> {
-        let callable = self.s3.lock().callable_to_check(key).cloned();
-        let callable_is_external = match callable {
-            Some(callable) => self.is_externally_callable(&callable)?,
-            None => false,
-        };
+        let callables = self.s3.lock().callables_to_check(key);
+        let mut callable_is_external = false;
+        for callable in callables {
+            callable_is_external |= self.is_externally_callable(&callable)?;
+        }
         let change = {
             let mut model = self.s3.lock();
             let invocations = self.invocations.lock();
@@ -635,8 +672,10 @@ impl<P: PackageProvider> AnalyzerState<P> {
 
     fn retained_namespaces(&self) -> Vec<PackageId> {
         let mut namespaces = self
-            .loaded_packages()
-            .into_iter()
+            .encountered
+            .lock()
+            .iter()
+            .copied()
             .filter(|package| !self.packages.is_external(*package))
             .collect::<Vec<_>>();
         namespaces.sort_unstable();
@@ -663,7 +702,6 @@ impl<P: PackageProvider> AnalyzerState<P> {
         generic: &str,
         classes: Option<&BTreeSet<ClassName>>,
     ) -> Result<BTreeMap<(PackageId, BindingName), EdgeKind>> {
-        let image = self.image(package)?;
         let wanted = |class: &str| classes.is_none_or(|classes| classes.contains(class));
         let registered = self
             .loaded(package)?
@@ -676,40 +714,24 @@ impl<P: PackageProvider> AnalyzerState<P> {
             })
             .map(|registration| registration.method.clone())
             .collect::<Vec<_>>();
-        let indexed_registrations = image
-            .index
-            .s3
-            .iter()
-            .filter(|registration| {
-                registration.generic.name == generic && wanted(&registration.class)
-            })
-            .map(|registration| registration.method.clone())
-            .collect::<BTreeSet<_>>();
-        let kind = |method: &BindingName| {
-            if indexed_registrations.contains(method) {
-                EdgeKind::S3Registration
-            } else {
-                EdgeKind::Lexical
-            }
-        };
-        let mut methods = self
-            .selected_method_bindings(package, |name| {
-                method_class(name, generic).is_some_and(wanted)
-            })?
+        let mut methods = self.selected_method_bindings(package, |name| {
+            method_class(name, generic).is_some_and(wanted)
+        })?;
+        methods.extend(registered.into_iter().map(|method| (package, method)));
+        methods
             .into_iter()
             .map(|(owner, method)| {
-                let edge = if owner == package {
-                    kind(&method)
+                let is_registered = self.packages.index(owner)?.s3.iter().any(|registration| {
+                    registration.generic.name == generic && registration.method == method
+                });
+                let kind = if is_registered {
+                    EdgeKind::S3Registration
                 } else {
                     EdgeKind::Lexical
                 };
-                ((owner, method), edge)
+                Ok(((owner, method), kind))
             })
-            .collect::<BTreeMap<_, _>>();
-        for method in registered {
-            methods.insert((package, method.clone()), kind(&method));
-        }
-        Ok(methods)
+            .collect()
     }
 
     fn demand_s3_method(
@@ -742,14 +764,8 @@ impl<P: PackageProvider> AnalyzerState<P> {
         classes: Option<&BTreeSet<ClassName>>,
     ) -> Result<()> {
         let methods = self.s3_method_candidates(package, generic, classes)?;
-        let sites = self.s3.lock().sites_named(generic);
+        let sites = self.s3.lock().retain(generic, &methods);
         for ((owner, method), kind) in methods {
-            self.s3
-                .lock()
-                .retained
-                .entry(generic.into())
-                .or_default()
-                .insert((owner, method.clone()), kind);
             for from in &sites {
                 self.demand_s3_method(*from, owner, generic, &method, kind);
             }
@@ -757,10 +773,16 @@ impl<P: PackageProvider> AnalyzerState<P> {
         Ok(())
     }
 
-    fn connect_generic_site(&self, from: NodeId, generic: &str) {
-        let retained = self.s3.lock().retained_methods(generic);
+    fn connect_generic_site(
+        &self,
+        key: &S3GenericKey,
+        site: (NodeId, PackageId, Option<Span>),
+        definition: Option<GenericDefinition>,
+    ) {
+        let from = site.0;
+        let retained = self.s3.lock().observe_use_method(key, site, definition);
         for ((package, method), kind) in retained {
-            self.demand_s3_method(from, package, generic, &method, kind);
+            self.demand_s3_method(from, package, &key.name, &method, kind);
         }
     }
 }
@@ -1042,10 +1064,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     package,
                     name: generic.clone(),
                 };
-                self.s3
-                    .lock()
-                    .observe_use_method(&key, (node, package, None), None);
-                self.connect_generic_site(node, generic);
+                self.connect_generic_site(&key, (node, package, None), None);
                 self.refresh_s3_generic(&key)?;
             }
         }

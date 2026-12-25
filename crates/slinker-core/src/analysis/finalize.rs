@@ -1455,9 +1455,14 @@ impl<P: PackageProvider> AnalyzerState<P> {
     }
 
     fn finalize_unresolved_names(&self) {
-        let mut loaded = self.loaded_packages();
-        loaded.sort_unstable();
-        let unknown_registrations = loaded
+        let analyzed = self
+            .encountered
+            .lock()
+            .iter()
+            .copied()
+            .filter(|package| !self.packages.is_external(*package))
+            .collect::<BTreeSet<_>>();
+        let unknown_registrations = analyzed
             .into_iter()
             .filter_map(|package| self.frozen(package).map(|frozen| (package, frozen.image)))
             .flat_map(|(package, image)| {
