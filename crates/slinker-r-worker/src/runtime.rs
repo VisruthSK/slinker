@@ -199,6 +199,13 @@ impl WorkerRuntime {
                 .into_iter()
                 .map(BindingName::from)
                 .collect(),
+            compiler_names: harp::RFunction::new("", ".slinker_compiler_names")
+                .call()
+                .and_then(Vec::<String>::try_from)
+                .map_err(|error| format!("failed to inspect R's compiler: {error}"))?
+                .into_iter()
+                .map(BindingName::from)
+                .collect(),
         })
     }
 

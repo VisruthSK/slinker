@@ -1,6 +1,11 @@
 function(package, libraries, removed, state, script, record) {
   if (utils::packageVersion("base") < "4.1") stop("verification needs R 4.1 or later")
-  lines <- character()
+  file.create(record)
+  write <- function(line) {
+    connection <- file(record, "ab")
+    on.exit(close(connection))
+    writeLines(line, connection, useBytes = TRUE)
+  }
   clean <- function(text) {
     text <- iconv(enc2utf8(paste(text, collapse = "\n")), "UTF-8", "UTF-8", sub = "byte")
     text <- gsub("\\", "\\\\", text, fixed = TRUE)
@@ -10,13 +15,9 @@ function(package, libraries, removed, state, script, record) {
   }
   add <- function(...) {
     fields <- vapply(list(...), clean, "")
-    lines <<- c(lines, paste(fields, collapse = "\t"))
+    write(paste(fields, collapse = "\t"))
   }
-  finish <- function() {
-    connection <- file(record, "wb")
-    on.exit(close(connection))
-    writeLines(c(lines, "end"), connection, useBytes = TRUE)
-  }
+  finish <- function() write("end")
 
   .libPaths(libraries, include.site = FALSE)
   visible <- vapply(removed, function(name) nzchar(system.file(package = name)), NA)
@@ -59,6 +60,7 @@ function(package, libraries, removed, state, script, record) {
       testthat.default_check_reporter = recorder,
       testthat.default_reporter = recorder
     )
+    testthat::set_reporter(recorder$new())
   })
 
   add("expressions", length(parse(script, keep.source = FALSE)))

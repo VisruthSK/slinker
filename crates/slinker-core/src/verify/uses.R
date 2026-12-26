@@ -1,4 +1,8 @@
-function(removed, record) {
+function(package, libraries, removed, dropped, dropped_from, record) {
+  .libPaths(libraries, include.site = FALSE)
+  imported <- setNames(dropped_from, dropped)
+  kept <- c(getNamespaceExports(package), ls(asNamespace(package), all.names = TRUE))
+  imported <- imported[!names(imported) %in% kept]
   naming <- c(
     "library", "require", "requireNamespace", "loadNamespace", "attachNamespace",
     "asNamespace", "getNamespace", "getFromNamespace", "packageVersion",
@@ -28,10 +32,42 @@ function(removed, record) {
     }
     character()
   }
+  defined <- function(code) {
+    if (is.call(code)) {
+      name <- called(code)
+      target <- if (name %in% c("<-", "=", "<<-", "assign")) code[[2L]]
+      return(c(
+        if (is.symbol(target) || is.character(target)) as.character(target),
+        if (name == "function") names(code[[2L]]),
+        unlist(lapply(as.list(code), defined))
+      ))
+    }
+    if (is.expression(code) || is.pairlist(code)) unlist(lapply(as.list(code), defined))
+  }
+  bare <- function(code, known) {
+    if (is.call(code)) {
+      name <- called(code)
+      found <- c(
+        if (is.symbol(code[[1L]])) name,
+        if (name %in% c("local_mocked_bindings", "with_mocked_bindings")) names(code)
+      )
+      return(unique(c(
+        intersect(found, known),
+        unlist(lapply(as.list(code), bare, known))
+      )))
+    }
+    if (is.expression(code) || is.pairlist(code)) {
+      return(unique(unlist(lapply(as.list(code), bare, known))))
+    }
+    character()
+  }
   lines <- character()
-  add <- function(scope, path, test, packages) {
-    for (package in packages) {
-      fields <- c(scope, path, test, package)
+  add <- function(scope, path, test, code, known = character()) {
+    names <- bare(code, known)
+    packages <- c(uses(code), imported[names])
+    names <- c(rep("", length(packages) - length(names)), names)
+    for (index in seq_along(packages)) {
+      fields <- c(scope, path, test, packages[[index]], names[[index]])
       fields <- gsub("\\", "\\\\", enc2utf8(fields), fixed = TRUE)
       fields <- gsub("\t", "\\t", fields, fixed = TRUE)
       fields <- gsub("\r", "\\r", fields, fixed = TRUE)
@@ -41,18 +77,26 @@ function(removed, record) {
   }
   read <- function(path) parse(path, keep.source = FALSE, encoding = "UTF-8")
 
-  for (path in list.files(".", "[.][Rr]$")) add("script", path, "", uses(read(path)))
-  for (name in list.files("testthat", "^(helper|setup|teardown).*[.][Rr]$")) {
-    add("support", file.path("testthat", name), "", uses(read(file.path("testthat", name))))
+  for (path in list.files(".", "[.][Rr]$")) add("script", path, "", read(path))
+  support <- list.files("testthat", "^(helper|setup|teardown).*[.][Rr]$")
+  support <- lapply(setNames(nm = file.path("testthat", support)), read)
+  known <- setdiff(names(imported), unlist(lapply(support, defined)))
+  for (path in names(support)) {
+    add("support", path, "", support[[path]], known)
   }
   for (name in list.files("testthat", "^test.*[.][Rr]$")) {
     path <- file.path("testthat", name)
-    for (code in as.list(read(path))) {
-      found <- uses(code)
+    file <- read(path)
+    local <- setdiff(known, defined(file))
+    for (code in as.list(file)) {
       test <- if (is.call(code) && called(code) == "test_that") {
         match.call(function(desc, code) NULL, code)$desc
       }
-      if (is.character(test)) add("test", path, test, found) else add("file", path, "", found)
+      if (is.character(test)) {
+        add("test", path, test, code, local)
+      } else {
+        add("file", path, "", code, local)
+      }
     }
   }
   connection <- file(record, "wb")

@@ -25,11 +25,16 @@ fn only_addresses_temporary_paths_and_elapsed_times_are_ignored() {
 }
 
 #[test]
-fn an_unfinished_record_is_not_read() {
-    assert_eq!(decode("testthat\n"), None);
-    assert_eq!(decode(""), None);
+fn only_complete_lines_of_an_unfinished_record_are_read() {
+    let record = |fields: &[&str]| fields.iter().map(|field| (*field).to_owned()).collect();
+    assert_eq!(decode(""), (Vec::new(), false));
+    assert_eq!(decode("end"), (Vec::new(), false));
+    assert_eq!(
+        decode("testthat\nexpectation\tte"),
+        (vec![record(&["testthat"])], false)
+    );
     assert_eq!(
         decode("error\ta\\tb\\n\\\\n\nend\n"),
-        Some(vec![vec!["error".to_owned(), "a\tb\n\\n".to_owned()]])
+        (vec![record(&["error", "a\tb\n\\n"])], true)
     );
 }

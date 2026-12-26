@@ -10,7 +10,7 @@ use super::caller_frames::CallTarget;
 use super::discovery::Discovered;
 use super::dynamic_names::{CreatedName, CreatorOperation, NameCreator};
 use super::invocation::FunctionObligation;
-use super::reflection::{LinkedRead, ProcessObservation};
+use super::reflection::{ImportRecordsOf, LinkedRead, ProcessObservation};
 use super::relocation::{NamespaceCall, PendingRelocation, SyntaxObservation};
 use super::resolution::{BindingTarget, OpenReason, ReferenceUse, Resolution};
 use super::s3::CallableId;
@@ -39,10 +39,14 @@ impl<P: PackageProvider> AnalyzerState<P> {
         }: Caller<'_>,
         call: &CallSite,
     ) -> Result<()> {
-        if !matches!(
-            matched_static_arg(call, &["ns", "which"], "which"),
-            Some(StaticArg::String(field)) if field == "path"
-        ) {
+        let field = match matched_static_arg(call, &["ns", "which"], "which") {
+            Some(StaticArg::String(field)) => Some(field.as_str()),
+            _ => None,
+        };
+        if matches!(field, None | Some("imports")) {
+            self.import_records_argument(caller, call, &["ns", "which"]);
+        }
+        if field != Some("path") {
             return self.namespace_argument(caller, call, &["ns", "which"], "ns");
         }
         match matched_static_arg(call, &["ns", "which"], "ns") {
@@ -71,6 +75,53 @@ impl<P: PackageProvider> AnalyzerState<P> {
             ),
         }
         Ok(())
+    }
+
+    fn import_records_argument(&self, caller: Caller<'_>, call: &CallSite, formals: &[&str]) {
+        if let Some(StaticArg::String(name)) = matched_static_arg(call, formals, "ns") {
+            self.import_records_read(
+                ImportRecordsOf::Package(name.as_str()),
+                &format!("{}()", call.callee),
+                caller.node,
+                caller.package,
+                caller.binding,
+                call.span.in_source(caller.source),
+            );
+        }
+    }
+
+    pub(super) fn import_records_read(
+        &self,
+        records: ImportRecordsOf<'_>,
+        reader: &str,
+        node: NodeId,
+        package: PackageId,
+        binding: &str,
+        span: Span,
+    ) {
+        let (subject, linked) = match records {
+            ImportRecordsOf::Package(name) => (
+                format!("`{name}`"),
+                (name != self.packages.name(self.root).as_str()).then_some(name),
+            ),
+            ImportRecordsOf::Computed => ("a computed namespace".to_owned(), None),
+        };
+        let observation = ProcessObservation {
+            node,
+            package,
+            binding: binding.to_owned(),
+            operation: format!(
+                "{reader} can read the import records of {subject}. In the generated package they have one more entry than in the original, which keeps R's compiler from using base's or an installed package's version of an imported name, so the answer would differ"
+            ),
+            span,
+        };
+        match linked {
+            Some(name) => self.reflection.lock().linked_reads.push(LinkedRead {
+                name: name.into(),
+                observation,
+            }),
+            None => self.block_observation(observation),
+        }
     }
 
     fn namespace_argument(
@@ -686,7 +737,9 @@ impl<P: PackageProvider> AnalyzerState<P> {
         let Some(index) = index else {
             return Ok(default_function(&call.callee));
         };
-        if declared_callables(parsed, call, index).is_some() {
+        if declared_callables(parsed, call, index).is_some()
+            || call.arguments[index].is_checked_function
+        {
             return Ok(true);
         }
         let Some(functions) = call.arg_functions(index) else {
@@ -1288,6 +1341,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 Some(call.span.in_source(site.source)),
             ),
             "getNamespaceImports" => {
+                self.import_records_argument(caller, call, &["ns"]);
                 self.namespace_argument(caller, call, &["ns"], "ns")?;
             }
             "getNamespaceInfo" => {

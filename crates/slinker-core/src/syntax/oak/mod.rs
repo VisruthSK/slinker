@@ -31,6 +31,7 @@ mod context;
 mod contradictions;
 mod declarations;
 mod enclosures;
+mod function_checks;
 mod guards;
 mod local_callers;
 mod namespace;
@@ -52,6 +53,7 @@ use context::SlinkerImportsResolver;
 use contradictions::contradicted_declarations;
 use declarations::{Declarations, callable_name, collect_declarations, sole_positional_argument};
 use enclosures::{FunctionSources, modified_name, replacement_target};
+use function_checks::mark_checked_functions;
 use guards::{apply_guard_regions, hook_guard_regions, if_guard_regions};
 use namespace::{
     collect_active_bindings, collect_member_calls, collect_namespace_info_reads,
@@ -475,6 +477,7 @@ fn translate_index(
         &declarations.declarations,
     ));
     issues.extend(rebound_dispatch_state(index, &expressions, &function_calls));
+    issues.extend(shadowed_assignments(context, root, &expressions));
     issues.extend(shadowed_control_forms(
         context,
         &nodes,
@@ -502,6 +505,14 @@ fn translate_index(
         changes_a_frame(name) && (contains_functions || name != PARENT_FRAME)
     });
     resolve_functions_passed_to_parameters(index, root.syntax(), &fixed_names, &mut calls);
+    mark_checked_functions(
+        context,
+        index,
+        &expressions,
+        &if_regions,
+        &fixed_names,
+        &mut calls,
+    );
     let defaults = defaults(root);
     let pinned_defaults = pinned_defaults(&defaults, &fixed_names);
     let unchanged_parameters = unchanged_parameters(&parameters, &defaults, &fixed_in_own_frame);
@@ -822,6 +833,7 @@ fn syntax_call_facts(
                             span: Some(ast_span(&operand)),
                             functions: None,
                             is_function_literal: false,
+                            is_checked_function: false,
                         }
                     })
                     .into()
@@ -888,6 +900,38 @@ fn shadowed_control_forms(
         .filter_map(|live_use| calls_by_use.get(&(live_use.scope, live_use.use_id)))
         .map(|call| issue("return", ast_span(*call)));
     forms.chain(returns).collect()
+}
+
+fn shadowed_assignments(
+    context: &OakParseContext,
+    root: &RRoot,
+    expressions: &[AnyRExpression],
+) -> Vec<SemanticIssue> {
+    expressions
+        .iter()
+        .filter_map(|expression| {
+            let AnyRExpression::RBinaryExpression(assignment) = expression else {
+                return None;
+            };
+            let name = match assignment.operator().ok()?.text_trimmed() {
+                "=" => "=",
+                "<-" | "->" => "<-",
+                "<<-" | "->>" => "<<-",
+                _ => return None,
+            };
+            let runs_after_install = || {
+                !statement_expressions(&root.statements())
+                    .any(|statement| statement.syntax() == expression.syntax())
+            };
+            (!context.resolves_to_base(name) && runs_after_install()).then(|| SemanticIssue {
+                kind: SemanticIssueKind::UnsupportedControl,
+                message: format!(
+                    "`{name}` is not base R's here, so slinker cannot tell what this assignment does"
+                ),
+                span: Some(ast_span(expression)),
+            })
+        })
+        .collect()
 }
 
 fn suppress_superassignment_references(
@@ -1158,6 +1202,7 @@ fn call_arguments(
                             | AnyRExpression::RNamespaceExpression(_)
                     )
                 ),
+                is_checked_function: false,
             })
         })
         .collect::<Option<Vec<_>>>()?;

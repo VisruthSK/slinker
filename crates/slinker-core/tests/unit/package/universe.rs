@@ -52,6 +52,7 @@ fn universe_with_policy(
                 libraries: vec![library.to_path_buf()],
                 base_bindings: Default::default(),
                 base_values: Default::default(),
+                compiler_names: Default::default(),
             }),
             located: Mutex::new(Vec::new()),
         },

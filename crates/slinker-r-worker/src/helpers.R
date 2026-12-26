@@ -69,6 +69,7 @@ invisible(loadNamespace("tools", lib.loc = R.home("library")))
   load_database <- function(database) {
     loaded <- NULL
     install <- function(db) {
+      db$envhook <- .slinker_load_source_records(db)
       loaded <<- list(
         environments = db$envenv,
         keys = db$vals,
@@ -219,6 +220,21 @@ invisible(loadNamespace("tools", lib.loc = R.home("library")))
 }
 
 
+.slinker_load_source_records <- function(db) {
+  restore <- db$envhook
+  compiler::cmpfun(function(name) {
+    restored <- restore(name)
+    stored <- db$env[[name]]
+    if (is.list(stored)) {
+      for (field in names(stored$lazyKeys)) {
+        assign(field, get(field, envir = restored), envir = restored)
+      }
+      db$env[[name]] <- stored$eagerKey
+    }
+    restored
+  })
+}
+
 .slinker_deparse_code <- function(code) {
   written <- function(code) {
     paste(
@@ -231,19 +247,25 @@ invisible(loadNamespace("tools", lib.loc = R.home("library")))
     )
   }
   text <- written(code)
-  if (!grepl("[0-9]i", text)) {
+  if (!grepl("[0-9]i|\\)\\(", text)) {
     return(text)
   }
   literals <- character()
+  hold <- function(literal) {
+    name <- sprintf(".slinker_literal_%d_", length(literals) + 1L)
+    literals[[name]] <<- literal
+    as.name(name)
+  }
   mark <- function(code) {
     if (is.complex(code) && length(code) == 1L) {
       literal <- paste0(deparse(Im(code), control = "digits17"), "i")
       if (!identical(str2lang(literal), code)) {
         return(code)
       }
-      name <- sprintf(".slinker_imaginary_%d_", length(literals) + 1L)
-      literals[[name]] <<- literal
-      return(as.name(name))
+      return(hold(literal))
+    }
+    if (is.call(code) && is.call(code[[1L]]) && is.call(code[[1L]][[1L]])) {
+      code[[1L]] <- hold(.slinker_deparse_code(code[[1L]]))
     }
     if (is.call(code) || is.pairlist(code)) {
       for (index in seq_along(code)) {
@@ -667,6 +689,16 @@ invisible(loadNamespace("tools", lib.loc = R.home("library")))
     return(list(known = TRUE, generics = unique(c(generics, unlist(aliased)))))
   }
   list(known = FALSE, generics = character())
+}
+
+.slinker_compiler_names <- function() {
+  compiler <- asNamespace("compiler")
+  unique(c(
+    ls(compiler$inlineHandlers, all.names = TRUE),
+    compiler$foldFuns,
+    compiler$languageFuns,
+    compiler$constNames
+  ))
 }
 
 .slinker_base_values <- function() {

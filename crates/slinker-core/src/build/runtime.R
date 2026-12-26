@@ -1,5 +1,6 @@
 namespaces <- new.env(hash = TRUE, parent = emptyenv())
 functions <- list()
+tables <- list()
 .slinker_unregister <- function() {
   for (key in names(namespaces)) {
     if (identical(.Internal(getRegisteredNamespace(key)), namespaces[[key]])) {
@@ -60,15 +61,17 @@ functions <- list()
     loadNamespace(package, libraries, versionCheck = required[[package]])
   }
 }
+.slinker_file <- function(...) {
+  root <- getNamespaceInfo(.slinker_root_package, "path")
+  candidates <- file.path(c(root, file.path(root, "inst")), "slinker", ...)
+  present <- candidates[file.exists(candidates)]
+  if (length(present) == 0L) {
+    stop("slinker file is missing: ", candidates[[1L]])
+  }
+  present[[1L]]
+}
 .slinker_lazydata <- function(namespace, package) {
-  directory <- system.file(
-    "slinker",
-    "datalib",
-    package,
-    "data",
-    package = .slinker_root_package,
-    mustWork = TRUE
-  )
+  directory <- .slinker_file("datalib", package, "data")
   lazyLoad(
     file.path(directory, "Rdata"),
     envir = getNamespaceInfo(namespace, "lazydata")
@@ -82,14 +85,7 @@ functions <- list()
   library,
   symbols
 ) {
-  path <- system.file(
-    "slinker",
-    "resources",
-    package,
-    library,
-    package = .slinker_root_package,
-    mustWork = TRUE
-  )
+  path <- .slinker_file("resources", package, library)
   dll <- dyn.load(path, local = TRUE)
   dlls <- getNamespaceInfo(namespace, "DLLs")
   dlls[[component]] <- dll
@@ -121,6 +117,65 @@ functions <- list()
     }
   }
 }
+.slinker_placeholder <- function(...) NULL
+.slinker_expect <- function(namespace, package) {
+  table <- tables[[package]]
+  imports <- parent.env(namespace)
+  arriving <- .slinker_record(namespace, table)
+  for (name in arriving[!arriving %in% ls(imports, all.names = TRUE)]) {
+    assign(name, .slinker_placeholder, envir = imports)
+  }
+}
+.slinker_import <- function(namespace, package) {
+  table <- tables[[package]]
+  imports <- parent.env(namespace)
+  arriving <- .slinker_record(namespace, table)
+  for (name in arriving[arriving %in% ls(imports, all.names = TRUE)]) {
+    if (identical(imports[[name]], .slinker_placeholder)) {
+      rm(list = name, envir = imports)
+    }
+  }
+  for (source in names(table$direct)) {
+    from <- namespaces[[source]]
+    if (is.null(from)) {
+      from <- asNamespace(source)
+    }
+    locals <- table$direct[[source]]
+    .Internal(importIntoEnv(imports, names(locals), from, unname(locals)))
+  }
+  for (source in names(table$exported)) {
+    locals <- table$exported[[source]]
+    importIntoEnv(
+      imports,
+      names(locals),
+      asNamespace(source),
+      unname(locals)
+    )
+  }
+  for (name in names(table$removed)) {
+    .slinker_stub(
+      imports,
+      name,
+      table$removed[[name]][[1L]],
+      table$removed[[name]][[2L]]
+    )
+  }
+}
+.slinker_record <- function(namespace, table) {
+  arriving <- c(
+    unlist(lapply(unname(c(table$direct, table$exported)), names)),
+    names(table$removed),
+    table$stored
+  )
+  homeless <- c(table$declared, arriving)
+  homeless <- structure(character(length(homeless)), names = homeless)
+  setNamespaceInfo(
+    namespace,
+    "imports",
+    c(list(base = TRUE), table$records, list(base = homeless))
+  )
+  arriving
+}
 .slinker_delayed <- function(expression) {
   list(expression = expression)
 }
@@ -131,14 +186,10 @@ functions <- list()
   for (dependency in external) {
     loadNamespace(dependency)
   }
-  bundle <- system.file(
-    "slinker",
-    "payload",
-    paste0(package, ".rds"),
-    package = .slinker_root_package,
-    mustWork = TRUE
-  )
-  invisible(list2env(readRDS(bundle), envir = namespace))
+  bundle <- .slinker_file("payload", paste0(package, ".rds"))
+  table <- tables[[package]]
+  values <- readRDS(bundle)[c(table$stored, table$sysdata)]
+  invisible(list2env(values, envir = namespace))
 }
 .slinker_stub <- function(envir, name, package, binding) {
   force(package)

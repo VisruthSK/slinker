@@ -82,7 +82,6 @@ fn argument_action(call: &CallSite, index: usize, name: &str) -> NamespaceAction
         "getNamespaceName"
         | "getNamespaceVersion"
         | "getNamespaceInfo"
-        | "getNamespaceImports"
         | "getNamespaceExports"
         | "isNamespace"
         | "environmentName" => {
@@ -299,6 +298,13 @@ impl<P: PackageProvider> AnalyzerState<P> {
         }
         let written_callables = std::mem::take(&mut self.reflection.lock().written_callables);
         for (package, binding, span) in written_callables {
+            if self.packages.role(package) == PackageRole::Linked
+                && self.packages.is_special_to_compiler(&binding)
+                && !self.image(package)?.bindings.contains_key(&binding)
+            {
+                self.diagnostic(self.need_node(&Need::Binding { package, binding: binding.clone() }), package, Some(&binding), RejectCode::SemanticAmbiguity,
+                    format!("`{binding}` is created after R has compiled the package's functions with its own `{binding}`"), Some(span.clone()));
+            }
             self.dynamic_names.lock().observe_store(binding.clone());
             if self.s3.lock().requires_stability(&super::s3::CallableId {
                 package,

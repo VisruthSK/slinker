@@ -79,6 +79,7 @@ pub struct TargetEnvironment {
     pub libraries: Vec<PathBuf>,
     pub base_bindings: BTreeSet<BindingName>,
     pub base_values: BTreeSet<BindingName>,
+    pub compiler_names: BTreeSet<BindingName>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

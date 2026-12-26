@@ -1,7 +1,12 @@
 #![allow(dead_code)]
 
+use slinker_core::WorkerExecutable;
+use slinker_core::analysis::ANALYSIS_STACK_BYTES;
+use slinker_core::cache::CacheLocation;
+use slinker_core::session::SessionOptions;
 use std::ffi::{OsStr, OsString};
 use std::fs;
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -27,7 +32,17 @@ pub fn install_package(r_home: &Path, package: &Path, library: &Path) {
 }
 
 pub fn install_packages(r_home: &Path, packages: &[&Path], library: &Path) {
+    install_packages_with(r_home, packages, library, None);
+}
+
+fn install_packages_with(
+    r_home: &Path,
+    packages: &[&Path],
+    library: &Path,
+    variable: Option<(&str, &str)>,
+) {
     let output = Command::new(r_executable(r_home))
+        .envs(variable)
         .args(["CMD", "INSTALL", "--no-test-load"])
         .arg(format!("--library={}", library.display()))
         .args(packages)
@@ -74,6 +89,30 @@ fn r_script_output(
         .arg(script.path())
         .output()
         .expect("run target R")
+}
+
+pub fn on_analysis_stack<T: Send>(work: impl FnOnce() -> T + Send) -> T {
+    std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .stack_size(ANALYSIS_STACK_BYTES)
+            .spawn_scoped(scope, work)
+            .expect("analysis thread")
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    })
+}
+
+pub fn session_options(libraries: Vec<PathBuf>) -> SessionOptions {
+    SessionOptions {
+        libraries,
+        external: Vec::new(),
+        linked: Vec::new(),
+        private_options: Vec::new(),
+        threads: NonZeroUsize::new(4).expect("nonzero"),
+        cache: CacheLocation::Disabled,
+        worker_executable: WorkerExecutable::Standalone(env!("CARGO_BIN_EXE_slinker").into()),
+        native_summaries: None,
+    }
 }
 
 pub fn discover_r_home() -> PathBuf {
@@ -178,6 +217,8 @@ pub struct LinkedFixture {
     external: Option<PathBuf>,
     root: PathBuf,
     external_needs_linked: bool,
+    linked_base: Option<PathBuf>,
+    install_variable: Option<(&'static str, &'static str)>,
 }
 
 impl LinkedFixture {
@@ -188,6 +229,8 @@ impl LinkedFixture {
             linked: directory.path().join("linkdep"),
             external: None,
             external_needs_linked: false,
+            linked_base: None,
+            install_variable: None,
             root: directory.path().join("linkroot"),
             directory,
         };
@@ -203,6 +246,52 @@ impl LinkedFixture {
         write_package(&fixture.root, "linkroot", "linkdep, extdep", root);
         fixture.external = Some(package);
         fixture
+    }
+
+    pub fn with_linked_base(base: (&str, &str), linked: (&str, &str), root: (&str, &str)) -> Self {
+        let mut fixture = Self::new(linked, root);
+        let package = fixture.directory.path().join("linkbase");
+        write_package(&package, "linkbase", "tools", base);
+        fixture.declare_linked_imports("linkbase");
+        fixture.linked_base = Some(package);
+        fixture
+    }
+
+    pub fn reinstalled(self) -> Self {
+        for library in ["original", "absent", "installed"] {
+            fs::remove_dir_all(self.directory.path().join(library)).expect("installed library");
+        }
+        self
+    }
+
+    pub fn install_with(&mut self, name: &'static str, value: &'static str) {
+        self.install_variable = Some((name, value));
+    }
+
+    pub fn save_root_sysdata(&self, code: &str) {
+        self.save_sysdata(&self.root, code);
+    }
+
+    pub fn install_linked_file(&self, name: &str, contents: &str) {
+        let directory = self.linked.join("inst");
+        fs::create_dir_all(&directory).expect("inst directory");
+        fs::write(directory.join(name), contents).expect("installed file");
+    }
+
+    pub fn save_linked_sysdata(&self, code: &str) {
+        self.save_sysdata(&self.linked, code);
+    }
+
+    fn save_sysdata(&self, package: &Path, code: &str) {
+        let path = package.join("R/sysdata.rda");
+        let path = path.to_string_lossy().replace('\\', "/");
+        run_r(
+            &self.r_home,
+            "",
+            &format!(
+                "data <- new.env(); local({{ {code} }}, data); save(list = ls(data), envir = data, file = '{path}')"
+            ),
+        );
     }
 
     pub fn declare_root_dependencies(&self, fields: &str) {
@@ -237,6 +326,10 @@ impl LinkedFixture {
         &self.root
     }
 
+    pub fn linked(&self) -> &Path {
+        &self.linked
+    }
+
     fn library(&self, name: &str, packages: &[&Path]) -> PathBuf {
         let library = self.directory.path().join(name);
         if !library.exists() {
@@ -246,7 +339,12 @@ impl LinkedFixture {
                 let position = usize::from(self.external_needs_linked);
                 packages.insert(position, external);
             }
-            install_packages(&self.r_home, &packages, &library);
+            if let Some(base) = &self.linked_base
+                && packages.contains(&self.linked.as_path())
+            {
+                packages.insert(0, base);
+            }
+            install_packages_with(&self.r_home, &packages, &library, self.install_variable);
         }
         library
     }
@@ -257,6 +355,14 @@ impl LinkedFixture {
 
     pub fn output(&self) -> PathBuf {
         self.directory.path().join("generated")
+    }
+
+    pub fn path_for_r(&self, name: &str) -> String {
+        self.directory
+            .path()
+            .join(name)
+            .to_string_lossy()
+            .replace('\\', "/")
     }
 
     pub fn build(&self) -> Output {
@@ -290,9 +396,25 @@ impl LinkedFixture {
         run_r(&self.r_home, &absent, behavior);
     }
 
-    pub fn assert_behavior(&self, behavior: &str) {
+    pub fn assert_generated_behavior_beside(
+        &self,
+        name: &str,
+        package: (&str, &str),
+        behavior: &str,
+    ) {
+        let other = self.directory.path().join("other").join(name);
+        write_package(&other, name, "tools", package);
+        let library = self.library("beside", &[&other, &self.output()]);
+        run_r(&self.r_home, &library, behavior);
+    }
+
+    pub fn assert_original_behavior(&self, behavior: &str) {
         let original = self.library("original", &[&self.linked, &self.root]);
         run_r(&self.r_home, &original, behavior);
+    }
+
+    pub fn assert_behavior(&self, behavior: &str) {
+        self.assert_original_behavior(behavior);
         self.assert_generated_behavior_in_every_state(behavior);
     }
 
@@ -350,4 +472,12 @@ pub fn build_native(command: impl Fn() -> Command, package: &str, summaries: &Pa
     )
     .expect("write the native summary");
     build(Some(summaries))
+}
+
+pub fn r_string(value: impl AsRef<OsStr>) -> String {
+    r_text(&value.as_ref().to_string_lossy().replace('\\', "/"))
+}
+
+pub fn r_text(value: &str) -> String {
+    format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
 }

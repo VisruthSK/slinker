@@ -131,6 +131,7 @@ pub struct CallArgument {
     pub span: Option<TextRange>,
     pub functions: Option<Box<[FunctionOrigin]>>,
     pub is_function_literal: bool,
+    pub is_checked_function: bool,
     pub binding: Option<LexicalBindingId>,
 }
 
@@ -344,6 +345,10 @@ impl Calls {
         &mut self,
     ) -> impl Iterator<Item = (&TextRange, &mut Vec<PackageGuard>)> {
         self.0.iter_mut().map(|call| (&call.span, &mut call.guards))
+    }
+
+    pub(super) fn arguments_mut(&mut self) -> impl Iterator<Item = &mut CallArgument> {
+        self.0.iter_mut().flat_map(|call| &mut call.arguments)
     }
 
     pub(super) fn unresolved_symbols_mut(&mut self) -> impl Iterator<Item = &mut CallArgument> {
