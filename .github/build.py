@@ -33,7 +33,8 @@ def bench(name, command, prepare=None, env=None, cwd=None, runs=8):
     p = subprocess.run(cmd + [' '.join(q(a) for a in command)], env={**base, **(env or {})}, cwd=cwd, capture_output=True, text=True)
     if not out.exists(): print(name, 'FAILED', p.stdout[-300:], p.stderr[-500:]); return
     d = json.loads(out.read_text())['results'][0]; out.unlink()
-    print(f"{name:58s} {d['mean']*1000:7.0f} ms +- {(d['stddev'] or 0)*1000:4.0f}  exits {sorted(set(d['exit_codes']))}", flush=True)
+    m = d['measurements']; w = [x['time_wall_clock']['value'] for x in m]; mean = sum(w) / len(w)
+    print(f"{name:58s} {mean*1000:7.0f} ms  best {min(w)*1000:6.0f}  exits {sorted({x['exit_code'] for x in m})}", flush=True)
 clean = here / 'clean.py'
 clean.write_text('import shutil,sys,os\nfor p in sys.argv[1:]:\n shutil.rmtree(p,ignore_errors=True)\n os.makedirs(p)\n')
 py = sys.executable.replace('\\', '/')
