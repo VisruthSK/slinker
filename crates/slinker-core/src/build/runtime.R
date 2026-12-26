@@ -257,7 +257,9 @@ activations <- list()
   }
   if (on_load) {
     fun <- get(".onLoad", envir = namespace, inherits = FALSE)
-    result <- tryCatch(fun("", name), error = identity)
+    libname <- ""
+    pkgname <- name
+    result <- tryCatch(fun(libname, pkgname), error = identity)
     if (inherits(result, "error")) {
       stop(
         gettextf(
