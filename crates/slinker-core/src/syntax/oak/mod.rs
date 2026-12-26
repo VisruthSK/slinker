@@ -5,7 +5,7 @@ use crate::syntax::facts::{
     FunctionFrame, FunctionOrigin, LexicalBindingId, LexicalScopeId, NameRef, NameRefKind,
     PackageRef, ParsedExpression, ParsedRFile, PinnedDefault, QuotedName, ReplacementValue,
     ResourceArguments, ResourcePackage, ResourceRef, SemanticIssue, SemanticIssueKind, StaticArg,
-    SyntaxEffect, SyntaxEffectKind,
+    SyntaxEffect, SyntaxEffectKind, UnchangedParameter,
 };
 use crate::syntax::source::{SourceId, TextRange};
 use air_r_parser::{RParserOptions, parse};
@@ -138,6 +138,7 @@ fn used_parameters(index: &SemanticIndex) -> Vec<Atom> {
     used.into_iter().map(Atom::from).collect()
 }
 
+const PARENT_FRAME: &str = "parent.frame";
 const FRAME_REBINDING_CALLEES: &[&str] = &[
     "assign",
     "delayedAssign",
@@ -154,7 +155,7 @@ const FRAME_REBINDING_CALLEES: &[&str] = &[
     "sys.frame",
     "sys.frames",
     "sys.function",
-    "parent.frame",
+    PARENT_FRAME,
     "as.environment",
     "pos.to.env",
     "environment<-",
@@ -182,6 +183,7 @@ fn fixed_names(
     references: &[NameRef],
     package_refs: &[PackageRef],
     effects: &[SyntaxEffect],
+    changes_own_frame: impl Fn(&str) -> bool,
 ) -> FixedNames {
     let named_by_calls = calls.iter().flat_map(|call| {
         let looked_up = fetches_functions_by_name(&call.callee);
@@ -202,7 +204,7 @@ fn fixed_names(
                 .iter()
                 .map(|reference| reference.symbol.as_str()),
         )
-        .any(|name| FRAME_REBINDING_CALLEES.contains(&name))
+        .any(changes_own_frame)
     {
         return FixedNames::Unknown;
     }
@@ -229,7 +231,45 @@ fn fixed_names(
     FixedNames::AllExcept(rebound)
 }
 
-fn pinned_defaults(root: &RRoot, fixed: &FixedNames) -> Vec<PinnedDefault> {
+fn pinned_defaults(
+    defaults: &[(String, AnyRExpression)],
+    fixed: &FixedNames,
+) -> Vec<PinnedDefault> {
+    defaults
+        .iter()
+        .filter(|(name, _)| fixed.contains(name))
+        .filter_map(|(name, default)| match static_arg_of(default) {
+            Some(StaticArg::String(value)) => Some(PinnedDefault {
+                name: Atom::from(name.as_str()),
+                value,
+            }),
+            _ => None,
+        })
+        .collect()
+}
+
+fn unchanged_parameters(
+    parameters: &[String],
+    defaults: &[(String, AnyRExpression)],
+    fixed: &FixedNames,
+) -> Vec<UnchangedParameter> {
+    parameters
+        .iter()
+        .filter(|name| fixed.contains(name))
+        .map(|name| UnchangedParameter {
+            name: Atom::from(name.as_str()),
+            counted_default: defaults
+                .iter()
+                .find(|(defaulted, _)| defaulted == name)
+                .and_then(|(_, default)| {
+                    let text = default.syntax().text_trimmed().to_string();
+                    text.strip_suffix('L').unwrap_or(&text).parse().ok()
+                }),
+        })
+        .collect()
+}
+
+fn defaults(root: &RRoot) -> Vec<(String, AnyRExpression)> {
     let Some(function) = statement_expressions(&root.statements())
         .find_map(|expression| outer_function(&expression))
     else {
@@ -243,15 +283,10 @@ fn pinned_defaults(root: &RRoot, fixed: &FixedNames) -> Vec<PinnedDefault> {
         .iter()
         .filter_map(std::result::Result::ok)
         .filter_map(|parameter| {
-            let name = parameter_name(&parameter.name().ok()?)?;
-            let default = parameter.default()?.value().ok()?;
-            let Some(StaticArg::String(value)) = static_arg_of(&default) else {
-                return None;
-            };
-            fixed.contains(&name).then_some(PinnedDefault {
-                name: Atom::from(name),
-                value,
-            })
+            Some((
+                parameter_name(&parameter.name().ok()?)?,
+                parameter.default()?.value().ok()?,
+            ))
         })
         .collect()
 }
@@ -452,14 +487,23 @@ fn translate_index(
     ));
 
     let used_parameters = used_parameters(index);
-    let fixed_names = fixed_names(
-        index,
-        &expressions,
-        &calls,
-        &references,
-        &package_refs,
-        &effects,
-    );
+    let changes_a_frame = |name: &str| FRAME_REBINDING_CALLEES.contains(&name);
+    let fixed_names_if = |changes: &dyn Fn(&str) -> bool| {
+        fixed_names(
+            index,
+            &expressions,
+            &calls,
+            &references,
+            &package_refs,
+            &effects,
+            changes,
+        )
+    };
+    let fixed_names = fixed_names_if(&changes_a_frame);
+    let contains_functions = index.scope_ids().count() > 2;
+    let fixed_in_own_frame = fixed_names_if(&|name| {
+        changes_a_frame(name) && (contains_functions || name != PARENT_FRAME)
+    });
     resolve_functions_passed_to_parameters(index, root.syntax(), &fixed_names, &mut calls);
     let library_searches_after_unloaded = mark_checked_functions(
         context,
@@ -469,7 +513,9 @@ fn translate_index(
         &fixed_names,
         &mut calls,
     );
-    let pinned_defaults = pinned_defaults(root, &fixed_names);
+    let defaults = defaults(root);
+    let pinned_defaults = pinned_defaults(&defaults, &fixed_names);
+    let unchanged_parameters = unchanged_parameters(&parameters, &defaults, &fixed_in_own_frame);
     Ok(ParsedRFile {
         source,
         facts: crate::syntax::facts::ParsedFacts {
@@ -480,6 +526,7 @@ fn translate_index(
                 parameters: parameters.into_iter().map(Atom::from).collect(),
                 used_parameters,
                 pinned_defaults,
+                unchanged_parameters,
                 fixed_names,
                 references: exact(references),
                 quoted_names,
