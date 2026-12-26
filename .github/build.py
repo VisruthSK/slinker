@@ -36,7 +36,13 @@ def bench(name, command, prepare=None, env=None, cwd=None, runs=8):
     m = d['measurements']; w = [x['time_wall_clock']['value'] for x in m]; mean = sum(w) / len(w)
     print(f"{name:58s} {mean*1000:7.0f} ms  best {min(w)*1000:6.0f}  exits {sorted({x['exit_code'] for x in m})}", flush=True)
 clean = here / 'clean.py'
-clean.write_text('import shutil,sys,os\nfor p in sys.argv[1:]:\n shutil.rmtree(p,ignore_errors=True)\n os.makedirs(p)\n')
+clean.write_text("""import shutil, sys, os
+for p in sys.argv[1:]:
+    os.makedirs(p, exist_ok=True)
+    for q in os.listdir(p):
+        q = os.path.join(p, q)
+        shutil.rmtree(q) if os.path.isdir(q) else os.remove(q)
+""")
 py = sys.executable.replace('\\', '/')
 fresh = lambda *d: f'"{py}" "{clean.as_posix()}" ' + ' '.join(f'"{pathlib.Path(p).as_posix()}"' for p in d)
 one = work / 'one.R'; one.write_text('1\n')
