@@ -379,12 +379,11 @@ impl<P: PackageProvider> AnalyzerState<P> {
             }
             if materialized == MaterializedRole::Linked {
                 for name in &names {
-                    if image.binding(name).is_some_and(|binding| {
-                        binding.origin
-                            == BindingOrigin::Sysdata {
-                                special_to_compiler: true,
-                            }
-                    }) {
+                    if self.packages.is_special_to_compiler(name)
+                        && image
+                            .binding(name)
+                            .is_some_and(|binding| binding.origin == BindingOrigin::Sysdata)
+                    {
                         issues.push(FinalizationIssue::SysdataHiddenFromCompiler {
                             package: package_name.clone(),
                             name: name.clone(),

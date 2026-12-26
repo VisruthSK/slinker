@@ -229,6 +229,12 @@ impl LinkedFixture {
         self.save_sysdata(&self.root, code);
     }
 
+    pub fn install_linked_file(&self, name: &str, contents: &str) {
+        let directory = self.linked.join("inst");
+        fs::create_dir_all(&directory).expect("inst directory");
+        fs::write(directory.join(name), contents).expect("installed file");
+    }
+
     pub fn save_linked_sysdata(&self, code: &str) {
         self.save_sysdata(&self.linked, code);
     }

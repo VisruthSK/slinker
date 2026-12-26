@@ -17,7 +17,6 @@ struct PackageImageContext {
     image: harp::object::RObject,
     index: WorkerPackageIndex,
     sysdata: HashSet<String>,
-    compiler_names: HashSet<String>,
     delivered: HashSet<EnvironmentLabel>,
     labels: HashMap<libr::SEXP, EnvironmentLabel>,
 }
@@ -200,6 +199,13 @@ impl WorkerRuntime {
                 .into_iter()
                 .map(BindingName::from)
                 .collect(),
+            compiler_names: harp::RFunction::new("", ".slinker_compiler_names")
+                .call()
+                .and_then(Vec::<String>::try_from)
+                .map_err(|error| format!("failed to inspect R's compiler: {error}"))?
+                .into_iter()
+                .map(BindingName::from)
+                .collect(),
         })
     }
 
@@ -230,16 +236,12 @@ impl WorkerRuntime {
             let sysdata = Vec::<String>::try_from(&image.elt("sysdata_names")?)?
                 .into_iter()
                 .collect();
-            let compiler_names = Vec::<String>::try_from(&image.elt("compiler_names")?)?
-                .into_iter()
-                .collect();
             self.contexts.insert(
                 key.clone(),
                 PackageImageContext {
                     image,
                     index,
                     sysdata,
-                    compiler_names,
                     delivered: HashSet::new(),
                     labels: HashMap::new(),
                 },
@@ -391,9 +393,7 @@ impl WorkerRuntime {
             .map_err(|error| format!("failed to inspect binding {name}: {error}"))?;
         let delayed = DelayedBinding::of(&context.image, name)?;
         let origin = if context.sysdata.contains(name) {
-            BindingOrigin::Sysdata {
-                special_to_compiler: context.compiler_names.contains(name),
-            }
+            BindingOrigin::Sysdata
         } else {
             BindingOrigin::Code
         };
