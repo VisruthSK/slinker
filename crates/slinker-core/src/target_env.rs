@@ -33,15 +33,34 @@ impl WorkerExecutable {
     }
 }
 
-/// Lets an R command see the given libraries and none of the user's own settings.
-///
-/// R falls back to the user's default library and startup files when these variables are
-/// unset, so each one is set: `NULL` is R's value for no user library.
+const LIBRARY_VARIABLES: [&str; 3] = ["R_LIBS", "R_LIBS_USER", "R_LIBS_SITE"];
+
+const SETTINGS: &[&str] = &[
+    "R_ALWAYS_INSTALL_TESTS",
+    "R_DISABLE_BYTECODE",
+    "R_ENABLE_JIT",
+    "R_JIT_STRATEGY",
+    "R_MIN_JIT_SCORE",
+    "R_PACKAGE_DIR",
+    "R_TESTS",
+    "R_USEMETHOD_FORWARD_LOCALS",
+];
+
+const SETTING_PREFIXES: &[&str] = &[
+    "_R_",
+    "R_BUILD_",
+    "R_COMPILE",
+    "R_DEFAULT_",
+    "R_INSTALL_",
+    "R_KEEP_PKG_",
+];
+
 pub(crate) fn select_libraries<'a>(
     command: &mut Command,
     r_home: &Path,
     libraries: impl IntoIterator<Item = &'a Path>,
 ) {
+    use_clean_settings(command, r_home);
     let libraries = libraries
         .into_iter()
         .map(|library| library.to_string_lossy())
@@ -50,26 +69,36 @@ pub(crate) fn select_libraries<'a>(
     command
         .env("R_LIBS", libraries)
         .env("R_LIBS_USER", "NULL")
-        .env_remove("R_LIBS_SITE")
         .env_remove("R_HOME");
-    exclude_startup_files(command, r_home);
 }
 
-fn exclude_startup_files(command: &mut Command, r_home: &Path) {
-    let absent = |name: &str| r_home.join("etc").join(name);
-    command
-        .env("R_ENVIRON_USER", absent("__slinker_no_user_Renviron__"))
-        .env("R_PROFILE_USER", absent("__slinker_no_user_Rprofile__"));
-}
-
-pub(crate) fn exclude_settings(command: &mut Command, r_home: &Path) {
-    exclude_startup_files(command, r_home);
-    command.env(
-        "R_PROFILE",
-        r_home.join("etc").join("__slinker_no_Rprofile.site__"),
-    );
-    for variable in ["R_LIBS", "R_LIBS_USER", "R_LIBS_SITE"] {
+pub(crate) fn use_clean_settings(command: &mut Command, r_home: &Path) {
+    let changes_r = |name: &str| {
+        let name = name.to_ascii_uppercase();
+        SETTINGS.contains(&name.as_str())
+            || SETTING_PREFIXES
+                .iter()
+                .any(|prefix| name.starts_with(prefix))
+    };
+    for (variable, _) in std::env::vars_os() {
+        if variable.to_str().is_some_and(changes_r) {
+            command.env_remove(variable);
+        }
+    }
+    for variable in LIBRARY_VARIABLES {
         command.env_remove(variable);
+    }
+    for file in [
+        "R_ENVIRON",
+        "R_ENVIRON_USER",
+        "R_PROFILE",
+        "R_PROFILE_USER",
+        "R_BUILD_ENVIRON",
+    ] {
+        command.env(
+            file,
+            r_home.join("etc").join(format!("__slinker_no_{file}__")),
+        );
     }
 }
 
@@ -78,7 +107,7 @@ fn find_libraries(r_home: &Path, named: &[PathBuf]) -> crate::Result<Vec<PathBuf
         Error::Analysis(format!(
             "could not find R's libraries: {message}{}",
             if named.is_empty() {
-                "\nR runs the startup profile (`.Rprofile`) here; use `--lib` to name the libraries instead"
+                "\nR runs the startup files, such as `.Rprofile`, here; use `--lib` to name the libraries instead"
             } else {
                 ""
             }
@@ -95,13 +124,14 @@ fn find_libraries(r_home: &Path, named: &[PathBuf]) -> crate::Result<Vec<PathBuf
     let found = work.path().join("found.txt");
     std::fs::write(&script, FIND_LIBRARIES).map_err(io)?;
     let mut command = Command::new(executable);
-    exclude_startup_files(&mut command, r_home);
     if named.is_empty() {
-        command.env_remove("R_PROFILE_USER");
+        for variable in LIBRARY_VARIABLES {
+            command.env_remove(variable);
+        }
+    } else {
+        use_clean_settings(&mut command, r_home);
     }
-    for variable in ["R_HOME", "R_LIBS", "R_LIBS_USER", "R_LIBS_SITE"] {
-        command.env_remove(variable);
-    }
+    command.env_remove("R_HOME");
     let output = command
         .args(["--no-save", "--no-restore", "--no-echo", "-f"])
         .arg(&script)
