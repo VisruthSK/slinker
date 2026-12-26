@@ -4615,17 +4615,30 @@ fn captured_activation_superassignment_does_not_require_package_binding() {
 }
 
 #[test]
-fn uncaptured_superassignment_remains_environment_mutation_blocker() {
-    let root = package(
-        "root",
-        &[("outer", Some("outer <- function() { function() x <<- 1 }"))],
-    );
-    let plan = analyze_images(vec![root]);
+fn a_write_past_the_namespace_blocks_only_when_a_linked_package_has_the_name() {
+    let plan = |other: &str| {
+        let root = package(
+            "root",
+            &[(
+                "outer",
+                Some("outer <- function() { dep::run(); function() x <<- 1 }"),
+            )],
+        );
+        let dep = PackageFixture::new(
+            "dep",
+            &[
+                ("run", Some("run <- function() 1")),
+                (other, Some("function() 1")),
+            ],
+        )
+        .exports(export("run"))
+        .build();
+        analyze_images(vec![root, dep])
+    };
 
-    assert!(plan.blockers().iter().any(|diagnostic| {
-        diagnostic.binding.as_deref() == Some("outer")
-            && diagnostic.code == RejectCode::EnvironmentMutation
-            && diagnostic.message.contains("`x`")
+    assert!(plan("y").blockers().is_empty());
+    assert!(plan("x").blockers().iter().any(|diagnostic| {
+        diagnostic.binding.as_deref() == Some("outer") && diagnostic.message.contains("`x`")
     }));
 }
 

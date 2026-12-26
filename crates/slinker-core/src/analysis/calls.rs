@@ -346,6 +346,23 @@ impl<P: PackageProvider> AnalyzerState<P> {
         }
     }
 
+    pub(super) fn settle_writes_past_namespaces(&self, program: &SettledProgram) -> Result<()> {
+        let writes = std::mem::take(&mut self.reflection.lock().writes_past_namespaces);
+        let images = program
+            .packages()
+            .map(|package| self.image(package))
+            .collect::<Result<Vec<_>>>()?;
+        for write in writes {
+            if images
+                .iter()
+                .any(|image| image.index.binding_names.contains(&write.name))
+            {
+                self.block_observation(write.observation);
+            }
+        }
+        Ok(())
+    }
+
     fn block_observation(&self, observation: ProcessObservation) {
         self.diagnostic(
             observation.node,

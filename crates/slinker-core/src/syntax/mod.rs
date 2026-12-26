@@ -10,8 +10,8 @@ pub use facts::{
     NamespaceUseKind, OptionRead, OptionSetting, OptionUses, PackageGuard, PackageRef,
     ParsedExpression, ParsedRFile, PassedEnvironment, PinnedDefault, QualifiedCall,
     ReplacementValue, ResourceArguments, ResourcePackage, ResourceRef, ReturnedFrame,
-    SemanticIssue, SemanticIssueKind, StaticArg, StaticEnvironment, SyntaxEffect, SyntaxEffectKind,
-    ValuePart,
+    ReturnedFunctions, SemanticIssue, SemanticIssueKind, StaticArg, StaticEnvironment,
+    SyntaxEffect, SyntaxEffectKind, ValuePart,
 };
 pub(crate) use oak::FrameAccess;
 pub(crate) use oak::SharedNames;

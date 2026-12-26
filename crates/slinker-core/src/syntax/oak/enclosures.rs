@@ -1,16 +1,20 @@
-use super::census::{IndexedNodes, node_name, node_range, statement_expressions};
+use super::census::{IndexedNodes, argument_name, node_name, node_range, statement_expressions};
 use super::context::OakParseContext;
 use super::declarations::{Declarations, callable_name, sole_positional_argument};
-use super::overwrites::LocalValues;
-use super::{callee_kind, lexical_scope, outer_frame, outer_function, syntax_callee, text_offset};
+use super::environments::names_with_values;
+use super::overwrites::{LocalValues, member_name};
+use super::proofs::is_base_call;
+use super::{
+    ast_span, callee_kind, lexical_scope, outer_frame, outer_function, syntax_callee, text_offset,
+};
 use crate::package::Atom;
 use crate::syntax::facts::{
     CallId, CallSite, CallableName, CalleeKind, Calls, FunctionSource, LexicalScopeId,
-    ReturnedFrame, StaticArg, StaticEnvironment,
+    ReturnedFrame, ReturnedFunctions, StaticArg, StaticEnvironment,
 };
 use crate::syntax::source::TextRange;
 use air_r_syntax::{
-    AnyRExpression, RBinaryExpression, RCall, RFunctionDefinition, RRoot, RSyntaxNode,
+    AnyRExpression, AnyRValue, RBinaryExpression, RCall, RFunctionDefinition, RRoot, RSyntaxNode,
 };
 use biome_rowan::{AstNode, AstSeparatedList};
 use oak_semantic::semantic_index::{
@@ -18,9 +22,30 @@ use oak_semantic::semantic_index::{
 };
 use oak_semantic::value_origins::Origins;
 use std::cell::OnceCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 const KEEPS_FUNCTION: &[&str] = &["attr<-", "attributes<-", "class<-", "oldClass<-"];
+
+const RETURNS_PLAIN_DATA: &[&str] = &[
+    ".Call",
+    "character",
+    "complex",
+    "double",
+    "integer",
+    "length",
+    "logical",
+    "ncol",
+    "nrow",
+    "numeric",
+    "raw",
+    "rep",
+    "rep_len",
+    "seq",
+    "seq.int",
+    "seq_along",
+    "seq_len",
+    "vector",
+];
 
 pub(super) struct FunctionSources<'a> {
     pub(super) values: &'a LocalValues<'a>,
@@ -34,7 +59,7 @@ pub(super) struct FunctionSources<'a> {
 #[derive(Default)]
 struct Replaced {
     origins: Origins,
-    in_enclosing_scope: bool,
+    enclosing_names: BTreeSet<String>,
 }
 
 impl<'a> FunctionSources<'a> {
@@ -58,13 +83,29 @@ impl<'a> FunctionSources<'a> {
     fn replaced(&self) -> &Replaced {
         self.replaced.get_or_init(|| {
             let mut replaced = Replaced {
-                in_enclosing_scope: self.expressions.iter().any(replaces_in_enclosing_scope),
+                enclosing_names: self
+                    .expressions
+                    .iter()
+                    .filter(|expression| replaces_in_enclosing_scope(expression))
+                    .filter_map(modified_name)
+                    .collect(),
                 ..Replaced::default()
             };
             let operations =
                 self.index.calls().iter().filter(|call| {
                     call.kind == CallKind::Operation && self.may_replace_value(call)
                 });
+            let assigned = self
+                .expressions
+                .iter()
+                .flat_map(names_with_values)
+                .filter(|(name, _)| replaced.enclosing_names.contains(name))
+                .map(|(_, value)| self.values.of(&value))
+                .collect::<Vec<_>>();
+            for origins in assigned {
+                replaced.origins.expressions.extend(origins.expressions);
+                replaced.origins.free_names.extend(origins.free_names);
+            }
             for call in operations {
                 if let Some(object @ AnyRExpression::RIdentifier(_)) =
                     replaced_object(self.nodes.of(call))
@@ -95,15 +136,14 @@ impl<'a> FunctionSources<'a> {
             return None;
         }
         let replaced = self.replaced();
-        let unchanged = !replaced.in_enclosing_scope
-            && !origins
-                .expressions
-                .iter()
-                .any(|origin| replaced.origins.expressions.contains(origin))
-            && !origins
-                .free_names
-                .iter()
-                .any(|name| replaced.origins.free_names.contains(name));
+        let unchanged = !origins
+            .expressions
+            .iter()
+            .any(|origin| replaced.origins.expressions.contains(origin))
+            && !origins.free_names.iter().any(|name| {
+                replaced.origins.free_names.contains(name)
+                    || replaced.enclosing_names.contains(name)
+            });
         unchanged.then_some(origins)
     }
 
@@ -127,17 +167,22 @@ impl<'a> FunctionSources<'a> {
 
     fn sources(&self, function: &AnyRExpression, calls: &Calls) -> Option<Box<[FunctionSource]>> {
         let origins = self.origins(function)?;
-        let written = origins.expressions.iter().map(|origin| match origin {
+        let written = origins.expressions.iter().flat_map(|origin| match origin {
             AnyRExpression::RNamespaceExpression(_) => {
-                callable_name(origin).map(FunctionSource::Named)
+                vec![callable_name(origin).map(FunctionSource::Named)]
             }
-            AnyRExpression::RCall(_) => calls
-                .spanning(node_range(origin))
-                .map(|call| FunctionSource::Returned(call.id())),
+            AnyRExpression::RCall(_) => vec![
+                calls
+                    .spanning(node_range(origin))
+                    .map(|call| FunctionSource::Returned(call.id())),
+            ],
             AnyRExpression::RFunctionDefinition(function) => {
-                is_assigned_at_top_level(function).then_some(FunctionSource::TopLevel)
+                vec![is_assigned_at_top_level(function).then_some(FunctionSource::TopLevel)]
             }
-            _ => None,
+            AnyRExpression::RExtractExpression(_) | AnyRExpression::RSubset2(_) => {
+                self.member_sources(origin, calls)
+            }
+            _ => vec![None],
         });
         let free = origins.free_names.iter().map(|name| {
             Some(FunctionSource::Named(CallableName {
@@ -147,6 +192,49 @@ impl<'a> FunctionSources<'a> {
         });
         let sources = written.chain(free).collect::<Option<Vec<_>>>()?;
         (!sources.is_empty()).then(|| sources.into())
+    }
+
+    fn member_sources(
+        &self,
+        member: &AnyRExpression,
+        calls: &Calls,
+    ) -> Vec<Option<FunctionSource>> {
+        let producers = || {
+            let name = member_name(member)?;
+            let origins = self.origins(&replaced_object(member)?)?;
+            if !origins.free_names.is_empty() || origins.expressions.is_empty() {
+                return None;
+            }
+            origins
+                .expressions
+                .iter()
+                .map(|origin| match origin {
+                    AnyRExpression::RCall(call) if self.calls_the_outer_function(call) => {
+                        Some(FunctionSource::OwnMember(Atom::from(name.as_str())))
+                    }
+                    AnyRExpression::RCall(_) => calls
+                        .spanning(node_range(origin))
+                        .map(|call| FunctionSource::Member(call.id(), Atom::from(name.as_str()))),
+                    _ => None,
+                })
+                .collect::<Option<Vec<_>>>()
+        };
+        producers().map_or_else(|| vec![None], |found| found.into_iter().map(Some).collect())
+    }
+
+    fn calls_the_outer_function(&self, call: &RCall) -> bool {
+        let origins = call
+            .function()
+            .ok()
+            .and_then(|callee| self.origins(&callee));
+        origins.is_some_and(|origins| {
+            origins.free_names.is_empty()
+                && matches!(
+                    origins.expressions.as_slice(),
+                    [AnyRExpression::RFunctionDefinition(function)]
+                        if is_assigned_at_top_level(function)
+                )
+        })
     }
 
     pub(super) fn is_outer_function(&self, scope: LexicalScopeId) -> bool {
@@ -197,7 +285,7 @@ impl<'a> FunctionSources<'a> {
         let body = function.body().ok()?;
         let returns_value = |origin: &AnyRExpression| {
             matches!(origin, AnyRExpression::RFunctionDefinition(_))
-                || matches!(origin, AnyRExpression::RCall(call) if call_name(call).as_deref() == Some("return"))
+                || matches!(origin, AnyRExpression::RCall(call) if matches!(call_name(call).as_deref(), Some("return" | "list")))
         };
         if !self.values.of(&body).expressions.iter().any(returns_value) {
             return None;
@@ -213,29 +301,228 @@ impl<'a> FunctionSources<'a> {
                 _ => {}
             }
         }
+        let mut returned: Option<ReturnedFunctions> = None;
         for result in &results {
             let origins = self.origins(result)?;
             if !origins.free_names.is_empty() {
                 return None;
             }
             for origin in &origins.expressions {
-                let created_in_frame = match origin {
-                    AnyRExpression::RFunctionDefinition(created) => {
-                        let scope = function_scope(index, created)?;
-                        index.scope(scope).parent() == Some(frame)
-                    }
-                    AnyRExpression::RCall(call) => call_name(call).as_deref() == Some("return"),
-                    _ => false,
+                let functions = match origin {
+                    AnyRExpression::RFunctionDefinition(created) => self
+                        .is_created_in(frame, created)
+                        .then_some(ReturnedFunctions::Closure)?,
+                    AnyRExpression::RCall(call) => match call_name(call).as_deref() {
+                        Some("return") => continue,
+                        Some("list") => self.listed_functions(frame, call, calls)?,
+                        _ => return None,
+                    },
+                    _ => return None,
                 };
-                if !created_in_frame {
-                    return None;
-                }
+                returned = Some(match (returned, functions) {
+                    (None, functions) => functions,
+                    (Some(ReturnedFunctions::Closure), ReturnedFunctions::Closure) => {
+                        ReturnedFunctions::Closure
+                    }
+                    (
+                        Some(ReturnedFunctions::Members(known)),
+                        ReturnedFunctions::Members(other),
+                    ) => ReturnedFunctions::Members(known.intersection(&other).cloned().collect()),
+                    _ => return None,
+                });
             }
         }
         Some(ReturnedFrame {
-            writable: writable_names(index, frame, calls, declarations),
+            functions: returned?,
+            writable: self.writable_names(frame, calls, declarations),
         })
     }
+
+    fn is_created_in(&self, frame: ScopeId, function: &RFunctionDefinition) -> bool {
+        function_scope(self.index, function)
+            .is_some_and(|scope| self.index.scope(scope).parent() == Some(frame))
+    }
+
+    fn listed_functions(
+        &self,
+        frame: ScopeId,
+        list: &RCall,
+        calls: &Calls,
+    ) -> Option<ReturnedFunctions> {
+        let site = calls.spanning(ast_span(list))?;
+        if !is_base_call(self.context, site) {
+            return None;
+        }
+        let mut names = BTreeSet::new();
+        let mut members = BTreeSet::new();
+        for argument in list.arguments().ok()?.items().iter() {
+            let argument = argument.ok()?;
+            let name = argument
+                .name_clause()
+                .and_then(|clause| argument_name(&clause.name().ok()?));
+            let Some(name) = name else {
+                if matches!(argument.value(), Some(AnyRExpression::RDots(_))) {
+                    return None;
+                }
+                continue;
+            };
+            if !names.insert(name.clone()) {
+                members.remove(&Atom::from(name.as_str()));
+                continue;
+            }
+            let is_created = argument
+                .value()
+                .and_then(|value| self.origins(&value))
+                .is_some_and(|origins| {
+                    origins.free_names.is_empty()
+                        && !origins.expressions.is_empty()
+                        && origins.expressions.iter().all(|origin| {
+                            matches!(origin, AnyRExpression::RFunctionDefinition(function)
+                                if self.is_created_in(frame, function))
+                        })
+                });
+            if is_created {
+                members.insert(Atom::from(name.as_str()));
+            }
+        }
+        Some(ReturnedFunctions::Members(members))
+    }
+
+    fn writable_names(
+        &self,
+        frame: ScopeId,
+        calls: &Calls,
+        declarations: &Declarations,
+    ) -> Vec<Atom> {
+        let holds_plain_data = self.names_holding_plain_data(calls);
+        let mut names = writable_names(self.index, frame, calls, declarations);
+        names.extend(
+            locals(self.index, frame, declarations)
+                .into_iter()
+                .filter(|name| holds_plain_data(name))
+                .map(Atom::from),
+        );
+        names.sort_unstable();
+        names.dedup();
+        names
+    }
+
+    fn names_holding_plain_data<'b>(&'b self, calls: &'b Calls) -> impl Fn(&str) -> bool + 'b {
+        let mut held = BTreeMap::<String, Vec<AnyRExpression>>::new();
+        for (name, value) in self.expressions.iter().flat_map(names_with_values) {
+            held.entry(name).or_default().push(value);
+        }
+        let loop_names = self
+            .expressions
+            .iter()
+            .filter_map(|expression| match expression {
+                AnyRExpression::RForStatement(statement) => node_name(&statement.variable().ok()?),
+                _ => None,
+            })
+            .collect::<BTreeSet<_>>();
+        let function_arguments = calls
+            .iter()
+            .flat_map(|call| &call.arguments)
+            .filter(|argument| argument.functions.is_some())
+            .collect::<Vec<_>>();
+        let argument_spans = function_arguments
+            .iter()
+            .filter_map(|argument| argument.span)
+            .collect::<Vec<_>>();
+        let mut run_names = function_arguments
+            .iter()
+            .filter_map(|argument| match &argument.value {
+                Some(StaticArg::Symbol(name) | StaticArg::String(name)) => Some(name.to_string()),
+                _ => None,
+            })
+            .collect::<BTreeSet<_>>();
+        let mut run_values = Vec::new();
+        for expression in self.expressions {
+            let run = match expression {
+                AnyRExpression::RCall(call) => call.function().ok(),
+                argument if argument_spans.contains(&node_range(argument)) => {
+                    Some(argument.clone())
+                }
+                _ => None,
+            };
+            if let Some(run) = run {
+                run_names.extend(node_name(&run));
+                run_values.extend(self.values.of(&run).expressions);
+            }
+        }
+        move |name| {
+            !run_names.contains(name)
+                && !loop_names.contains(name)
+                && held.get(name).is_some_and(|values| {
+                    values.iter().all(|value| {
+                        self.is_plain_data(name, value, calls)
+                            && !self
+                                .values
+                                .of(value)
+                                .expressions
+                                .iter()
+                                .any(|origin| run_values.contains(origin))
+                    })
+                })
+        }
+    }
+
+    fn is_plain_data(&self, name: &str, value: &AnyRExpression, calls: &Calls) -> bool {
+        match value {
+            AnyRExpression::RNullExpression(_) | AnyRExpression::RNaExpression(_) => true,
+            AnyRExpression::AnyRValue(value) => !matches!(value, AnyRValue::RStringValue(_)),
+            AnyRExpression::RBinaryExpression(operation) => {
+                operation.operator().is_ok_and(|operator| {
+                    matches!(operator.text_trimmed(), "+" | "-" | "*" | "/" | "^")
+                })
+            }
+            AnyRExpression::RSubset(subset) => subset
+                .function()
+                .ok()
+                .and_then(|object| node_name(&object))
+                .is_some_and(|object| object == name),
+            AnyRExpression::RIdentifier(_) => {
+                let origins = self.values.of(value);
+                origins.is_complete
+                    && origins.free_names.is_empty()
+                    && !origins.expressions.is_empty()
+                    && origins.expressions.iter().all(|origin| {
+                        !matches!(origin, AnyRExpression::RIdentifier(_))
+                            && self.is_plain_data(name, origin, calls)
+                    })
+            }
+            AnyRExpression::RCall(call) => calls.spanning(ast_span(call)).is_some_and(|call| {
+                is_base_call(self.context, call)
+                    && RETURNS_PLAIN_DATA.contains(&call.callee.as_str())
+            }),
+            _ => false,
+        }
+    }
+}
+
+fn locals<'a>(
+    index: &'a SemanticIndex,
+    frame: ScopeId,
+    declarations: &Declarations,
+) -> Vec<&'a str> {
+    let symbols = index.symbols(frame);
+    let mut names = BTreeMap::new();
+    for (_, definition) in index.definitions(frame).iter() {
+        let name = symbols.symbol(definition.symbol()).name();
+        let local = !matches!(definition.kind(), DefinitionKind::Parameter(_));
+        *names.entry(name).or_insert(true) &= local;
+    }
+    names
+        .into_iter()
+        .filter(|(name, local)| {
+            *local
+                && !declarations
+                    .declarations
+                    .iter()
+                    .any(|declaration| declaration.binding.name.as_str() == *name)
+        })
+        .map(|(name, _)| name)
+        .collect()
 }
 
 fn writable_names(
@@ -253,30 +540,18 @@ fn writable_names(
             })
         })
     };
-    let symbols = index.symbols(frame);
-    let mut names = BTreeMap::new();
-    for (_, definition) in index.definitions(frame).iter() {
-        let name = symbols.symbol(definition.symbol()).name();
-        let local = !matches!(definition.kind(), DefinitionKind::Parameter(_));
-        *names.entry(name).or_insert(true) &= local;
-    }
-    names
+    locals(index, frame, declarations)
         .into_iter()
-        .filter(|(name, local)| {
-            *local
-                && !declarations
-                    .declarations
-                    .iter()
-                    .any(|declaration| declaration.binding.name.as_str() == *name)
-                && index.uses_of(name).into_iter().all(|(_, _, read)| {
-                    let range = read.range();
-                    passed_opaquely(TextRange::new(
-                        text_offset(range.start()),
-                        text_offset(range.end()),
-                    ))
-                })
+        .filter(|name| {
+            index.uses_of(name).into_iter().all(|(_, _, read)| {
+                let range = read.range();
+                passed_opaquely(TextRange::new(
+                    text_offset(range.start()),
+                    text_offset(range.end()),
+                ))
+            })
         })
-        .map(|(name, _)| Atom::from(name))
+        .map(Atom::from)
         .collect()
 }
 

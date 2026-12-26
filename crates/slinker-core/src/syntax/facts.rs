@@ -247,11 +247,20 @@ pub enum OptionUses {
 pub enum FunctionSource {
     Named(CallableName),
     Returned(CallId),
+    Member(CallId, Atom),
+    OwnMember(Atom),
     TopLevel,
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
+pub enum ReturnedFunctions {
+    Closure,
+    Members(BTreeSet<Atom>),
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct ReturnedFrame {
+    pub functions: ReturnedFunctions,
     pub writable: Vec<Atom>,
 }
 

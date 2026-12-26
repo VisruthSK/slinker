@@ -171,7 +171,7 @@ fn written_name(writer: &str, call: &RCall) -> Option<String> {
     literal(&argument(writer, call, formal)?)
 }
 
-fn member_name(target: &AnyRExpression) -> Option<String> {
+pub(super) fn member_name(target: &AnyRExpression) -> Option<String> {
     if let Some(extract) = RExtractExpression::cast_ref(target.syntax()) {
         let member = extract.right().ok()?;
         return Some(member.syntax().text_trimmed().to_string().replace('`', ""));

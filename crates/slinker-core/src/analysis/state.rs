@@ -103,6 +103,10 @@ impl SettledProgram {
         self.linked.get(name).copied()
     }
 
+    pub(super) fn packages(&self) -> impl Iterator<Item = PackageId> {
+        self.linked.values().copied()
+    }
+
     pub(super) fn links_packages(&self) -> bool {
         !self.linked.is_empty()
     }
@@ -292,6 +296,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 self.settle_skipped_values();
                 let program = self.settled_program();
                 self.settle_linked_reads(&program);
+                self.settle_writes_past_namespaces(&program)?;
                 return self.settle_loaded_queries(&program);
             }
             for resource in resources {

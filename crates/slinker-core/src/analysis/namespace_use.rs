@@ -11,8 +11,8 @@ use crate::package::{
     Atom, BindingName, EnvironmentLabel, PackageId, PackageProvider, PackageRole,
 };
 use crate::syntax::{
-    CallId, CallSite, CallableName, FunctionSource, NamespaceUseKind, ReturnedFrame, SourceKey,
-    StaticArg, StaticEnvironment,
+    CallId, CallSite, CallableName, FunctionSource, NamespaceUseKind, ReturnedFrame,
+    ReturnedFunctions, SourceKey, StaticArg, StaticEnvironment,
 };
 
 const UNESTABLISHED_TARGET: &str = "namespace-value target is not established";
@@ -351,6 +351,19 @@ impl<P: PackageProvider> AnalyzerState<P> {
                         FunctionSource::Returned(call) => {
                             self.returned_function_target(observation, call)
                         }
+                        FunctionSource::Member(call, member) => {
+                            Ok(self.returned_member_target(observation, call, member))
+                        }
+                        FunctionSource::OwnMember(member) => {
+                            let origin = {
+                                let parses = self.parses.lock();
+                                parses.sources().origin(&observation.source).clone()
+                            };
+                            Ok(member_frame(
+                                self.returned_frame(&(observation.owner, origin.key)),
+                                member,
+                            ))
+                        }
                         FunctionSource::TopLevel => {
                             self.environment_target(observation.environment.clone())
                         }
@@ -560,9 +573,31 @@ impl<P: PackageProvider> AnalyzerState<P> {
         }
         Ok(self
             .returned_frame_of(target)
+            .filter(|frame| frame.functions == ReturnedFunctions::Closure)
             .map_or(NamespaceTarget::Unproved, |frame| {
                 NamespaceTarget::Frame(frame.writable)
             }))
+    }
+
+    fn returned_member_target(
+        &self,
+        observation: &NamespaceUseObservation,
+        call: &CallId,
+        member: &Atom,
+    ) -> NamespaceTarget {
+        let fact = self
+            .calls
+            .lock()
+            .get(&(observation.source, call.clone()))
+            .cloned();
+        let Some(ResolvedCallee::Established {
+            target: Resolution::Static(target),
+            ..
+        }) = fact.as_ref().map(|fact| fact.callee())
+        else {
+            return NamespaceTarget::Unproved;
+        };
+        member_frame(self.returned_frame_of(target), member)
     }
 
     pub(super) fn returns_own_closure(
@@ -575,7 +610,9 @@ impl<P: PackageProvider> AnalyzerState<P> {
             Some(ResolvedCallee::Established {
                 target: Resolution::Static(target),
                 ..
-            }) => self.returned_frame_of(target).is_some(),
+            }) => self
+                .returned_frame_of(target)
+                .is_some_and(|frame| frame.functions == ReturnedFunctions::Closure),
             _ => false,
         }
     }
@@ -596,7 +633,11 @@ impl<P: PackageProvider> AnalyzerState<P> {
             ),
             _ => return None,
         };
-        match self.parses.lock().state(&key) {
+        self.returned_frame(&key)
+    }
+
+    fn returned_frame(&self, key: &(PackageId, SourceKey)) -> Option<ReturnedFrame> {
+        match self.parses.lock().state(key) {
             Some(ParseState::Parsed(parsed)) => parsed
                 .expressions
                 .first()
@@ -870,5 +911,15 @@ impl<P: PackageProvider> AnalyzerState<P> {
             }
         }
         Ok(added)
+    }
+}
+
+fn member_frame(frame: Option<ReturnedFrame>, member: &Atom) -> NamespaceTarget {
+    match frame {
+        Some(ReturnedFrame {
+            functions: ReturnedFunctions::Members(members),
+            writable,
+        }) if members.contains(member) => NamespaceTarget::Frame(writable),
+        _ => NamespaceTarget::Unproved,
     }
 }
