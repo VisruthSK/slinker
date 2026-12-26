@@ -1355,7 +1355,10 @@ fn static_discovery_of_a_declared_dependency_links_it() {
             .any(|node| { node.package == "foo" && matches!(node.kind, NodeKind::Activation) })
     );
     assert!(plan.program().relocations().iter().any(|relocation| {
-        relocation.target == slinker_core::ir::RelocationTarget::RequireNamespace { result: true }
+        matches!(
+            relocation.target,
+            slinker_core::ir::RelocationTarget::RequireNamespace { loaded: Some(_) }
+        )
     }));
 }
 
@@ -2464,7 +2467,7 @@ fn linked_on_load_that_reads_libname_blocks() {
 }
 
 #[test]
-fn activation_order_follows_lifecycle_dependencies_not_only_imports() {
+fn a_package_a_load_hook_uses_loads_when_the_hook_asks_for_it() {
     let root = package("root", &[("f", Some("f <- function() alpha::run()"))]);
     let mut alpha = package(
         "alpha",
@@ -2480,24 +2483,15 @@ fn activation_order_follows_lifecycle_dependencies_not_only_imports() {
     let beta = package("beta", &[("setup", Some("setup <- function() 2"))]);
     let plan = analyze_images(vec![root, alpha, beta]);
 
-    let order = plan
-        .program()
-        .activations()
-        .iter()
-        .map(|activation| {
-            let package = plan
-                .program()
-                .package(plan.program().namespace(activation.namespace).package)
-                .identity()
-                .name
-                .to_string();
-            (package, activation.on_load.is_some())
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(
-        order,
-        [("beta".to_owned(), false), ("alpha".to_owned(), true)]
+    let program = plan.program();
+    let activations = program.activations();
+    assert_eq!(activations.len(), 2);
+    assert!(
+        activations
+            .iter()
+            .all(|activation| activation.loads_first.is_empty())
     );
+    assert!(program.root_artifact().load.loads_first().is_empty());
 }
 
 #[test]

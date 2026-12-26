@@ -16,9 +16,9 @@ use crate::ir::{
     BindingId, BindingName, ClosureHome, CodeId, ExportTable, ExternalPackageContract,
     FinalizedNamespace, GenericHome, ImportRecordIr, ImportSlotIr, InvalidDataset,
     InvalidPayloadDependency, InvalidRelocation, LinkedNativeLoadIr, MaterializedRole,
-    MaterializedSlot, NamespaceId, ObjectStep, PackageRole as LinkedPackageRole, PayloadDependency,
-    ProgramBuilder, ProgramIr, ROOT_ON_LOAD_BINDING, ROOT_RUNTIME_BINDING, RelocationTarget,
-    RemovedImportIr, RootArtifactIr, RootDynLibIr, TargetContract,
+    MaterializedSlot, NamespaceId, NamespaceLoad, ObjectStep, PackageRole as LinkedPackageRole,
+    PayloadDependency, ProgramBuilder, ProgramIr, ROOT_ON_LOAD_BINDING, ROOT_RUNTIME_BINDING,
+    RelocationTarget, RemovedImportIr, RootArtifactIr, RootDynLibIr, TargetContract,
 };
 use crate::metadata::{
     Relation, intersect_requirements, optional_relations, required_runtime_relations,
@@ -33,7 +33,7 @@ use crate::profile::{self, Probe};
 use crate::source::generated_description;
 use crate::syntax::{SourceKey, SourceOrigin, Sources};
 use crate::{Error, Result};
-use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 #[derive(Debug)]
@@ -67,33 +67,6 @@ impl<P: PackageProvider> AnalyzerState<P> {
         self.finalize_function_arguments()?;
         self.finalize_private_options();
         self.finalize_syntax_observations();
-        let mut eager = HashSet::new();
-        let mut pending = vec![self.root];
-        while let Some(package) = pending.pop() {
-            if !eager.insert(package) || self.packages.is_external(package) {
-                continue;
-            }
-            for import in &self.image(package)?.index.imports {
-                let name = match import {
-                    ImportSpec::All { package, .. } | ImportSpec::From { package, .. } => package,
-                };
-                if let Some(package) = self.packages.resolve(name)? {
-                    pending.push(package);
-                }
-            }
-        }
-        for package in self.encountered.lock().iter().copied() {
-            if self.packages.role(package) != LinkedPackageRole::Linked || eager.contains(&package)
-            {
-                continue;
-            }
-            let image = self.image(package)?;
-            if image.index.lifecycle.on_load {
-                let node = self.need_node(&Need::Activation { package });
-                self.diagnostic(node, package, None, RejectCode::UnsupportedRootTransformation,
-                    "effectful runtime namespace activation has no established original import load boundary", None);
-            }
-        }
         self.finalize_s4()?;
         self.settle_member_calls()?;
         self.settle_environment_writes();
@@ -208,38 +181,28 @@ impl<P: PackageProvider> AnalyzerState<P> {
         let mut namespaces = profile::scoped(Probe::FinalizeNamespaces, || {
             self.finalize_namespaces(&mut builder, ordered, retained, &mut issues)
         })?;
-        let mut dependencies =
+        let mut needed =
             self.attach_imports(&mut builder, retained, &namespaces.ids, &mut issues)?;
         let (root_exports, linked_contents) = profile::scoped(Probe::FinalizeExports, || {
             self.export_contents(retained, &namespaces.ids)
         })?;
-        for (owner, dependency) in self
-            .activation_time_dependencies(&namespaces.ids)
+        let attached =
+            self.attach_payload_dependencies(&mut builder, retained, &namespaces.ids, &mut issues);
+        for (owner, dependency) in attached
             .into_iter()
-            .chain(self.attach_payload_dependencies(
-                &mut builder,
-                retained,
-                &namespaces.ids,
-                &mut issues,
-            ))
+            .chain(self.homes_of_registered_generics(retained, &namespaces.ids)?)
         {
-            if owner != dependency {
-                dependencies.entry(owner).or_default().insert(dependency);
-            }
+            needed.entry(owner).or_default().insert(dependency);
         }
-        let mut import_order = self.import_load_order(&namespaces.ids, &mut issues)?;
-        for (namespace, (exports, removed_bindings)) in activation_order(
-            linked_contents,
-            &dependencies,
-            &import_order.namespaces,
-            &mut issues,
-        ) {
+        let mut loads = self.namespace_loads(retained, &namespaces.ids, &needed, &mut issues)?;
+        let mut linked_contents = linked_contents;
+        for namespace in std::mem::take(&mut loads.order) {
+            let Some((exports, removed_bindings)) = linked_contents.remove(&namespace) else {
+                continue;
+            };
             builder.add_activation(NamespaceActivationIr {
                 namespace,
-                external_loads: import_order
-                    .external_loads
-                    .remove(&namespace)
-                    .unwrap_or_default(),
+                loads_first: loads.first.remove(&namespace).unwrap_or_default(),
                 on_load: namespaces.on_load.get(&namespace).copied(),
                 native_loads: namespaces
                     .linked_natives
@@ -260,10 +223,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
         let description = self.root_description(&contracts, retained, &mut issues);
         let load = builder.root_load(
             root_namespace,
-            import_order
-                .external_loads
-                .remove(&root_namespace)
-                .unwrap_or_default(),
+            loads.first.remove(&root_namespace).unwrap_or_default(),
         );
         let program = builder.finish(RootArtifactIr {
             description,
@@ -724,9 +684,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     names: names.clone(),
                 },
                 PendingRelocation::RequireNamespace { loaded, .. } => {
-                    RelocationTarget::RequireNamespace {
-                        result: loaded.is_some(),
-                    }
+                    RelocationTarget::RequireNamespace { loaded: *loaded }
                 }
                 PendingRelocation::NamespaceLoad {
                     package, operation, ..
@@ -1116,103 +1074,135 @@ impl<P: PackageProvider> AnalyzerState<P> {
         }
     }
 
-    fn import_load_order(
+    fn homes_of_registered_generics(
         &self,
-        namespaces: &HashMap<PackageName, FinalizedNamespace>,
-        issues: &mut Vec<FinalizationIssue>,
-    ) -> Result<ImportOrder> {
-        fn visit<P: PackageProvider>(
-            state: &AnalyzerState<P>,
-            package: PackageId,
-            namespaces: &HashMap<PackageName, FinalizedNamespace>,
-            seen: &mut HashSet<PackageId>,
-            pending: &mut Vec<PackageId>,
-            order: &mut ImportOrder,
-        ) -> Result<()> {
-            if state.packages.is_external(package) {
-                if !pending.contains(&package) {
-                    pending.push(package);
-                }
-                return Ok(());
-            }
-            if !seen.insert(package) {
-                return Ok(());
-            }
-            for import in &state.loaded_ref(package)?.image.index.imports {
-                let name = match import {
-                    ImportSpec::All { package, .. } | ImportSpec::From { package, .. } => package,
-                };
-                if let Some(target) = state.packages.resolve(name)? {
-                    visit(state, target, namespaces, seen, pending, order)?;
-                }
-            }
-            let namespace = namespaces[&state.packages.name(package)].namespace;
-            order.namespaces.push(namespace);
-            order
-                .external_loads
-                .insert(namespace, std::mem::take(pending));
-            Ok(())
-        }
-        let mut order = ImportOrder::default();
-        let mut seen = HashSet::new();
-        visit(
-            self,
-            self.root,
-            namespaces,
-            &mut seen,
-            &mut Vec::new(),
-            &mut order,
-        )?;
-        self.block_delayed_external_loads(&seen, &order, issues)?;
-        Ok(order)
-    }
-
-    fn block_delayed_external_loads(
-        &self,
-        loaded_with_the_root: &HashSet<PackageId>,
-        order: &ImportOrder,
-        issues: &mut Vec<FinalizationIssue>,
-    ) -> Result<()> {
-        let encountered = self
-            .encountered
-            .lock()
-            .iter()
-            .copied()
-            .collect::<BTreeSet<_>>();
-        for package in encountered {
-            if self.packages.role(package) != LinkedPackageRole::Linked
-                || loaded_with_the_root.contains(&package)
-            {
+        retained: &BTreeSet<PackageId>,
+        namespace_ids: &HashMap<PackageName, FinalizedNamespace>,
+    ) -> Result<Vec<(NamespaceId, NamespaceId)>> {
+        let mut homes = Vec::new();
+        for &package in retained {
+            if self.packages.is_external(package) {
                 continue;
             }
-            let image = self.image(package)?;
-            let imported = image
-                .index
-                .imports
-                .iter()
-                .filter_map(|import| match import {
-                    ImportSpec::All { package, .. } | ImportSpec::From { package, .. } => {
-                        self.packages.resolve(package).transpose()
+            let owner = namespace_ids[&self.packages.name(package)].namespace;
+            for registration in &self.loaded_ref(package)?.namespace.registrations {
+                if let Some(home) = registration.generic.package
+                    && retained.contains(&home)
+                {
+                    homes.push((owner, namespace_ids[&self.packages.name(home)].namespace));
+                }
+            }
+        }
+        Ok(homes)
+    }
+
+    fn imported_packages(&self, package: PackageId) -> Result<Vec<PackageId>> {
+        let mut imported = Vec::new();
+        for import in &self.image(package)?.index.imports {
+            let name = match import {
+                ImportSpec::All { package, .. } | ImportSpec::From { package, .. } => package,
+            };
+            if let Some(target) = self.packages.resolve(name)?
+                && !imported.contains(&target)
+            {
+                imported.push(target);
+            }
+        }
+        Ok(imported)
+    }
+
+    fn loaded_with(&self, package: PackageId) -> Result<BTreeSet<PackageId>> {
+        let mut loaded = BTreeSet::new();
+        let mut pending = vec![package];
+        while let Some(package) = pending.pop() {
+            if loaded.insert(package) && !self.packages.is_external(package) {
+                pending.extend(self.imported_packages(package)?);
+            }
+        }
+        Ok(loaded)
+    }
+
+    fn namespace_loads(
+        &self,
+        retained: &BTreeSet<PackageId>,
+        namespace_ids: &HashMap<PackageName, FinalizedNamespace>,
+        needed: &HashMap<NamespaceId, BTreeSet<NamespaceId>>,
+        issues: &mut Vec<FinalizationIssue>,
+    ) -> Result<NamespaceLoads> {
+        let linked = retained
+            .iter()
+            .filter(|package| self.packages.role(**package) == LinkedPackageRole::Linked)
+            .map(|package| {
+                (
+                    namespace_ids[&self.packages.name(*package)].namespace,
+                    *package,
+                )
+            })
+            .collect::<BTreeMap<_, _>>();
+        let mut loads = NamespaceLoads::default();
+        for &package in retained {
+            if self.packages.is_external(package) {
+                continue;
+            }
+            let owner = namespace_ids[&self.packages.name(package)].namespace;
+            let mut first = self
+                .imported_packages(package)?
+                .into_iter()
+                .map(|target| {
+                    if self.packages.is_external(target) {
+                        NamespaceLoad::External(target)
+                    } else {
+                        NamespaceLoad::Linked(namespace_ids[&self.packages.name(target)].namespace)
                     }
                 })
-                .collect::<Result<BTreeSet<_>>>()?;
-            for external in imported {
-                let is_loaded = self.packages.is_platform(external)
-                    || order
-                        .external_loads
-                        .values()
-                        .any(|loads| loads.contains(&external))
-                    || self
-                        .external_bindings
-                        .lock()
-                        .keys()
-                        .any(|(reached, _)| *reached == external);
-                if self.packages.is_external(external) && !is_loaded {
-                    issues.push(FinalizationIssue::DelayedExternalLoad {
+                .collect::<Vec<_>>();
+            let loaded = self.loaded_with(package)?;
+            for namespace in needed.get(&owner).into_iter().flatten() {
+                let Some(&target) = linked.get(namespace) else {
+                    continue;
+                };
+                if loaded.contains(&target) {
+                    continue;
+                }
+                self.block_early_load(target, &loaded, issues)?;
+                first.push(NamespaceLoad::Linked(*namespace));
+            }
+            loads.first.insert(owner, first);
+        }
+        let root = namespace_ids[&self.packages.name(self.root)].namespace;
+        let mut seen = HashSet::new();
+        for start in std::iter::once(root).chain(linked.keys().copied()) {
+            if loads.arrange(start, &mut seen, &mut Vec::new()) == LoadCycle::Found {
+                issues.push(FinalizationIssue::CyclicLinkedImports);
+            }
+        }
+        Ok(loads)
+    }
+
+    fn block_early_load(
+        &self,
+        package: PackageId,
+        loaded: &BTreeSet<PackageId>,
+        issues: &mut Vec<FinalizationIssue>,
+    ) -> Result<()> {
+        for &early in self.loaded_with(package)?.difference(loaded) {
+            if self.packages.is_external(early) {
+                if !self.packages.is_platform(early) {
+                    issues.push(FinalizationIssue::EarlyExternalLoad {
                         package: self.packages.name(package),
-                        import: self.packages.name(external),
+                        import: self.packages.name(early),
                     });
                 }
+            } else if self.image(early)?.index.lifecycle.on_load {
+                let node = self.need_node(&Need::Activation { package: early });
+                self.diagnostic(
+                    node,
+                    early,
+                    None,
+                    RejectCode::UnsupportedRootTransformation,
+                    "effectful runtime namespace activation has no established original import load boundary",
+                    None,
+                );
             }
         }
         Ok(())
@@ -1359,41 +1349,6 @@ impl<P: PackageProvider> AnalyzerState<P> {
             );
         }
         Ok(())
-    }
-
-    fn activation_time_dependencies(
-        &self,
-        namespace_ids: &HashMap<PackageName, FinalizedNamespace>,
-    ) -> Vec<(NamespaceId, NamespaceId)> {
-        let mut dependencies = Vec::new();
-        let graph = self.graph.lock();
-        let dependencies_of = self.dependencies.lock();
-        for start in graph.nodes.iter().filter(|node| {
-            matches!(
-                node.kind,
-                NodeKind::Lifecycle { .. } | NodeKind::S3Registration { .. }
-            )
-        }) {
-            let Some(owner) = namespace_ids.get(&start.package) else {
-                continue;
-            };
-            let mut seen = HashSet::new();
-            let mut stack = vec![start.id];
-            while let Some(node) = stack.pop() {
-                if !seen.insert(node) {
-                    continue;
-                }
-                for next in dependencies_of.successors(node) {
-                    let target = &graph.nodes[next.0];
-                    if target.package == start.package {
-                        stack.push(next);
-                    } else if let Some(dependency) = namespace_ids.get(&target.package) {
-                        dependencies.push((owner.namespace, dependency.namespace));
-                    }
-                }
-            }
-        }
-        dependencies
     }
 
     fn finalize_s3_dispatch(&self, retained: &BTreeSet<PackageId>) {
@@ -1622,7 +1577,7 @@ pub(super) enum FinalizationIssue {
     UnreachedExternal(PackageName),
     OnLoadNotRetained(PackageName),
     CyclicLinkedImports,
-    DelayedExternalLoad {
+    EarlyExternalLoad {
         package: PackageName,
         import: PackageName,
     },
@@ -1674,9 +1629,9 @@ impl std::fmt::Display for FinalizationIssue {
             Self::CyclicLinkedImports => f.write_str(
                 "Linked namespaces import each other or refer to each other's namespace from payloads cyclically, which R cannot load",
             ),
-            Self::DelayedExternalLoad { package, import } => write!(
+            Self::EarlyExternalLoad { package, import } => write!(
                 f,
-                "Linked `{package}` is reached only through `{package}::`, and it imports External `{import}`, which nothing reaches, so `{import}` would not load when `{package}` first does"
+                "an object stored at installation refers to Linked `{package}`, which imports External `{import}`, so `{import}` would load before the object is first used"
             ),
             Self::SharedDependency { external, linked } => write!(
                 f,
@@ -1735,46 +1690,44 @@ struct FinalizedNamespaces {
     linked_natives: HashMap<NamespaceId, Vec<LinkedNativeLoadIr>>,
 }
 
-#[derive(Default)]
-struct ImportOrder {
-    namespaces: Vec<NamespaceId>,
-    external_loads: HashMap<NamespaceId, Vec<PackageId>>,
+#[derive(PartialEq)]
+enum LoadCycle {
+    Absent,
+    Found,
 }
 
-fn activation_order<C>(
-    linked: HashMap<NamespaceId, C>,
-    dependencies: &HashMap<NamespaceId, BTreeSet<NamespaceId>>,
-    preferred: &[NamespaceId],
-    issues: &mut Vec<FinalizationIssue>,
-) -> Vec<(NamespaceId, C)> {
-    let mut remaining = linked.into_iter().collect::<Vec<_>>();
-    remaining.sort_unstable_by_key(|(namespace, _)| {
-        (
-            preferred
-                .iter()
-                .position(|candidate| candidate == namespace)
-                .unwrap_or(usize::MAX),
-            *namespace,
-        )
-    });
-    let mut order = Vec::with_capacity(remaining.len());
-    while !remaining.is_empty() {
-        let next = remaining
-            .iter()
-            .position(|(namespace, _)| {
-                dependencies.get(namespace).is_none_or(|dependencies| {
-                    dependencies.iter().all(|dependency| {
-                        remaining.iter().all(|(waiting, _)| waiting != dependency)
-                    })
-                })
-            })
-            .unwrap_or_else(|| {
-                issues.push(FinalizationIssue::CyclicLinkedImports);
-                0
-            });
-        order.push(remaining.remove(next));
+#[derive(Default)]
+struct NamespaceLoads {
+    order: Vec<NamespaceId>,
+    first: HashMap<NamespaceId, Vec<NamespaceLoad>>,
+}
+
+impl NamespaceLoads {
+    fn arrange(
+        &mut self,
+        namespace: NamespaceId,
+        seen: &mut HashSet<NamespaceId>,
+        loading: &mut Vec<NamespaceId>,
+    ) -> LoadCycle {
+        if loading.contains(&namespace) {
+            return LoadCycle::Found;
+        }
+        if !seen.insert(namespace) {
+            return LoadCycle::Absent;
+        }
+        loading.push(namespace);
+        let mut cycle = LoadCycle::Absent;
+        for load in self.first.get(&namespace).cloned().unwrap_or_default() {
+            if let NamespaceLoad::Linked(target) = load
+                && self.arrange(target, seen, loading) == LoadCycle::Found
+            {
+                cycle = LoadCycle::Found;
+            }
+        }
+        loading.pop();
+        self.order.push(namespace);
+        cycle
     }
-    order
 }
 
 pub(super) struct FrozenPackage {

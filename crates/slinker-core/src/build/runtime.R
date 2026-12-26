@@ -1,12 +1,43 @@
 namespaces <- new.env(hash = TRUE, parent = emptyenv())
 functions <- list()
 tables <- list()
-.slinker_unregister <- function() {
-  for (key in names(namespaces)) {
-    if (identical(.Internal(getRegisteredNamespace(key)), namespaces[[key]])) {
+activations <- list()
+.slinker_load <- function(key) {
+  namespace <- namespaces[[key]]
+  if (is.null(namespace)) {
+    activation <- activations[[key]]
+    namespace <- .slinker_new_namespace(
+      key,
+      activation$name,
+      activation$version
+    )
+    assign(key, namespace, envir = namespaces)
+    is_loaded <- FALSE
+    on.exit({
+      .Internal(unregisterNamespace(key))
+      if (!is_loaded) {
+        rm(list = key, envir = namespaces)
+      }
+    })
+    activation$activate(namespace)
+    is_loaded <- TRUE
+  }
+  namespace
+}
+.slinker_registered <- function(expression) {
+  added <- Filter(
+    function(key) is.null(.Internal(getRegisteredNamespace(key))),
+    names(namespaces)
+  )
+  on.exit(
+    for (key in added) {
       .Internal(unregisterNamespace(key))
     }
+  )
+  for (key in added) {
+    .Internal(registerNamespace(key, namespaces[[key]]))
   }
+  expression
 }
 .slinker_check_target <- function() {
   actual <- c(
@@ -50,16 +81,15 @@ tables <- list()
   .Internal(registerNamespace(key, namespace))
   namespace
 }
-.slinker_load_external <- function(packages, libname, pkgname) {
+.slinker_load_external <- function(package) {
+  path <- getNamespaceInfo(asNamespace(.slinker_root_package), "path")
   libraries <- .libPaths()
-  if (!normalizePath(libname, "/") %in% normalizePath(libraries, "/")) {
-    libraries <- c(libname, libraries)
+  if (!normalizePath(dirname(path), "/") %in% normalizePath(libraries, "/")) {
+    libraries <- c(dirname(path), libraries)
   }
-  metadata <- file.path(libname, pkgname, "Meta", "package.rds")
+  metadata <- file.path(path, "Meta", "package.rds")
   required <- if (file.exists(metadata)) readRDS(metadata)$Imports
-  for (package in packages) {
-    loadNamespace(package, libraries, versionCheck = required[[package]])
-  }
+  loadNamespace(package, libraries, versionCheck = required[[package]])
 }
 .slinker_lazydata <- function(namespace, package) {
   directory <- system.file(
@@ -237,7 +267,22 @@ tables <- list()
     .slinker_register_s3(namespace, s3, s3_info)
   }
   if (on_load) {
-    get(".onLoad", envir = namespace, inherits = FALSE)("", name)
+    fun <- get(".onLoad", envir = namespace, inherits = FALSE)
+    result <- tryCatch(fun("", name), error = identity)
+    if (inherits(result, "error")) {
+      stop(
+        gettextf(
+          "%s failed in %s() for '%s', details:\n  call: %s\n  error: %s",
+          ".onLoad",
+          "loadNamespace",
+          name,
+          deparse(conditionCall(result))[1L],
+          conditionMessage(result),
+          domain = "R-base"
+        ),
+        call. = FALSE
+      )
+    }
   }
   for (binding in removed[
     !vapply(removed, exists, logical(1), envir = namespace, inherits = FALSE)

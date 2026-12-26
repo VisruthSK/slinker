@@ -12,6 +12,7 @@ mod declared_classes;
 mod delayed_bindings;
 mod dependency_images;
 mod existing_generics;
+mod first_use;
 mod frontend;
 mod function_bodies;
 mod function_environments;

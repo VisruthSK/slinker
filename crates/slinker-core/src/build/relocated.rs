@@ -104,12 +104,16 @@ impl Replacement {
                 )),
                 BindingLookup::Internal => namespace_get(program, *target),
             }),
-            RelocationTarget::RequireNamespace { result } => {
-                Self::expression(RExpr::from(if *result {
-                    "base::invisible(TRUE)"
-                } else {
-                    "base::invisible(FALSE)"
-                }))
+            RelocationTarget::RequireNamespace { loaded } => {
+                Self::expression(loaded.map_or_else(
+                    || RExpr::from("base::invisible(FALSE)"),
+                    |package| {
+                        RExpr::new(format!(
+                            "base::invisible(base::tryCatch({{ {}; TRUE }}, error = function(e) FALSE))",
+                            namespace_expression(program, package)
+                        ))
+                    },
+                ))
             }
             RelocationTarget::Namespace { package, .. }
             | RelocationTarget::NamespaceArgument { package } => {

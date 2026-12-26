@@ -205,13 +205,6 @@ impl Dependencies {
             .collect()
     }
 
-    pub(super) fn successors(&self, node: NodeId) -> impl Iterator<Item = NodeId> + '_ {
-        self.edges
-            .get(&node)
-            .into_iter()
-            .flat_map(|successors| successors.keys().copied())
-    }
-
     pub(super) fn load_reach(
         &self,
         hooks: &[NodeId],
