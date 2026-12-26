@@ -25,26 +25,22 @@ def source(name):
 roots = {'trivial': (root, [str(small)]), 'RFormatter': (source('RFormatter'), lib), 'knitr': (source('knitr'), lib)}
 libs = lambda l: (';' if nt else ':').join(l)
 results = {}
+def empty(*directories):
+    for directory in directories:
+        directory = pathlib.Path(directory); directory.mkdir(exist_ok=True)
+        for entry in directory.iterdir():
+            shutil.rmtree(entry) if entry.is_dir() else entry.unlink()
 def bench(name, command, prepare=None, env=None, cwd=None, runs=8):
-    out = work / 'h.json'
-    cmd = ['hyperfine', '-N', '-i', '--runs', str(runs), '--warmup', '1', '--style', 'none', '--export-json', str(out)]
-    if prepare: cmd += ['--prepare', prepare]
+    out = work / 'h.json'; values, exits = [], set()
     q = lambda a: '"' + str(a).replace('\\', '/') + '"'
-    p = subprocess.run(cmd + [' '.join(q(a) for a in command)], env={**base, **(env or {})}, cwd=cwd, capture_output=True, text=True)
-    if p.returncode or not out.exists() or not out.stat().st_size: out.unlink(missing_ok=True); print(name, 'FAILED', p.stdout[-300:], p.stderr[-500:]); return
-    d = json.loads(out.read_text())['results'][0]; out.unlink()
-    m = d['measurements']; w = [x['time_wall_clock']['value'] for x in m]; mean = sum(w) / len(w)
-    print(f"{name:58s} {mean*1000:7.0f} ms  best {min(w)*1000:6.0f}  exits {sorted({x['exit_code'] for x in m})}", flush=True)
-clean = here / 'clean.py'
-clean.write_text("""import shutil, sys, os
-for p in sys.argv[1:]:
-    os.makedirs(p, exist_ok=True)
-    for q in os.listdir(p):
-        q = os.path.join(p, q)
-        shutil.rmtree(q) if os.path.isdir(q) else os.remove(q)
-""")
-py = sys.executable.replace('\\', '/')
-fresh = lambda *d: f'"{py}" "{clean.as_posix()}" ' + ' '.join(f'"{pathlib.Path(p).as_posix()}"' for p in d)
+    for run in range(runs + 1):
+        if prepare: empty(*prepare)
+        p = subprocess.run(['hyperfine', '-N', '-i', '--runs', '1', '--style', 'none', '--export-json', str(out), ' '.join(q(a) for a in command)], env={**base, **(env or {})}, cwd=cwd, capture_output=True, text=True)
+        if p.returncode: print(name, 'FAILED', p.stderr[-900:]); return
+        m = json.loads(out.read_text())['results'][0]['measurements'][0]
+        if run: values.append(m['time_wall_clock']['value']); exits.add(m['exit_code'])
+    print(f"{name:58s} {sum(values)/len(values)*1000:7.0f} ms  best {min(values)*1000:6.0f}  exits {sorted(exits)}", flush=True)
+fresh = lambda *d: d
 one = work / 'one.R'; one.write_text('1\n')
 start = [r, '--no-save', '--no-restore', '--no-echo', '-f', one]
 bench('R start, default packages', start, env={'R_PROFILE_USER': 'none'})
@@ -75,7 +71,7 @@ for name, (src, l) in roots.items():
         shutil.rmtree(p1, ignore_errors=True); p1.mkdir()
         if kind == 'today': cmd, v = [r, 'CMD', 'INSTALL', '--no-test-load', f'--library={p1.as_posix()}', frozen], e
         else:
-            for d in (s2, wd): subprocess.run([sys.executable, str(clean), str(d)])
+            empty(s2, wd)
             cmd, v = [r, 'CMD', 'R', '--no-restore', '--no-echo', '-f', here / 'merged.R', '--args', src, s2, p1], merged
         subprocess.run([str(z) for z in cmd], env={**base, **v}, cwd=wd, capture_output=True); return tree(next(p1.iterdir()))
     x, again, y = install('today'), install('today'), install('merged')
