@@ -12,7 +12,6 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 const FIXED_CASES: u32 = 2;
-const LEAST_COMPARED_ONE_IN: u32 = 3;
 const ORDINARY: f64 = 0.0;
 const MIXED: f64 = 1.0 / 3.0;
 const REPLACING: f64 = 1.0;
@@ -650,7 +649,7 @@ fn assert_programs_behave_the_same(seed: u64, cases: u32, replacing: f64) {
         );
     }
     assert!(
-        counts.same.get() * LEAST_COMPARED_ONE_IN >= counts.generated.get(),
+        counts.same.get() * 2 >= counts.generated.get(),
         "too few programs were compared: {counts:?}"
     );
 }
