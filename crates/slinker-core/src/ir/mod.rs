@@ -343,7 +343,10 @@ pub struct Relocation {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum BindingLookup {
-    Exported { name: BindingName },
+    Exported {
+        exporter: PackageId,
+        name: BindingName,
+    },
     Internal,
 }
 

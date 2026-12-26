@@ -1,7 +1,7 @@
 use slinker_core::ir::{
-    BindingId, ClosureHome, CodeId, ImportSlotIr, LinkBindingState, LinkNamespaceState,
-    NamespaceId, NamespaceLoad, PackageId, ProgramIr, RelocationTarget, ResourceId,
-    S3RegistrationId,
+    BindingId, BindingLookup, ClosureHome, CodeId, ImportSlotIr, LinkBindingState,
+    LinkNamespaceState, NamespaceId, NamespaceLoad, PackageId, ProgramIr, RelocationTarget,
+    ResourceId, S3RegistrationId,
 };
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
@@ -70,7 +70,13 @@ impl<'a> Canonical<'a> {
     fn relocation_target(&self, target: &RelocationTarget) -> String {
         match target {
             RelocationTarget::Binding { target, lookup } => {
-                format!("binding {} {lookup:?}", self.binding(*target))
+                let lookup = match lookup {
+                    BindingLookup::Exported { exporter, name } => {
+                        format!("exported by {} as {name}", self.package(*exporter))
+                    }
+                    BindingLookup::Internal => "internal".to_owned(),
+                };
+                format!("binding {} {lookup}", self.binding(*target))
             }
             RelocationTarget::Namespace { package, operation } => {
                 format!("namespace {} {operation:?}", self.package(*package))

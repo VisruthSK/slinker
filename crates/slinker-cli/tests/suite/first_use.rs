@@ -103,3 +103,26 @@ fn a_load_hook_loads_the_package_it_uses() {
     );
     fixture.assert_behavior("stopifnot(identical(linkroot::use(), 'base ready'))");
 }
+
+#[test]
+fn a_function_exported_again_loads_the_package_it_is_asked_from() {
+    let fixture = LinkedFixture::with_external(
+        (
+            "importFrom(extdep, ready)\nexport(ready, seen)\nS3method(format, linkcls)\n",
+            "state <- new.env()\n.onLoad <- function(libname, pkgname) state$seen <- tryCatch(linkdep::ready(), error = function(e) 'not exported yet')\nformat.linkcls <- function(x, ...) 'linked'\nseen <- function() state$seen\n",
+        ),
+        ("export(ready)\n", "ready <- function() 'external'\n"),
+        (
+            "export(use, seen)\n",
+            "use <- function() linkdep::ready()\nseen <- function() linkdep::seen()\n",
+        ),
+    );
+    fixture.declare_linked_imports("extdep");
+    assert_success(
+        &fixture.build_with(&["--external", "extdep"]),
+        "build a function that a Linked package exports again",
+    );
+    let behavior = "value <- structure(1, class = 'linkcls'); stopifnot(identical(linkroot::use(), 'external'), identical(format(value), 'linked'), identical(linkroot::seen(), 'not exported yet'))";
+    fixture.assert_original_behavior(behavior);
+    fixture.assert_generated_behavior(behavior);
+}

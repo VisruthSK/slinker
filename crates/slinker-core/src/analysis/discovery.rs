@@ -149,7 +149,14 @@ impl<P: PackageProvider> AnalyzerState<P> {
             self.defining_binding(foreign, binding.clone())?
         };
         if owner != foreign {
-            self.reexport_access(source_id, from, reference, owner, owned, use_kind);
+            self.reexport_access(
+                source_id,
+                from,
+                foreign,
+                reference,
+                (owner, owned),
+                use_kind,
+            );
             return Ok(());
         }
         self.require_binding_at(
@@ -178,6 +185,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     BindingLookup::Internal
                 } else {
                     BindingLookup::Exported {
+                        exporter: foreign,
                         name: reference.symbol.clone(),
                     }
                 },
@@ -189,9 +197,9 @@ impl<P: PackageProvider> AnalyzerState<P> {
         &self,
         source_id: crate::syntax::SourceId,
         from: NodeId,
+        exporter: PackageId,
         reference: &PackageRef,
-        owner: PackageId,
-        binding: BindingName,
+        (owner, binding): (PackageId, BindingName),
         use_kind: ReferenceUse,
     ) {
         let span = reference.span.in_source(source_id);
@@ -221,7 +229,10 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 source: span,
                 package: owner,
                 binding,
-                lookup: BindingLookup::Internal,
+                lookup: BindingLookup::Exported {
+                    exporter,
+                    name: reference.symbol.clone(),
+                },
             });
     }
 
