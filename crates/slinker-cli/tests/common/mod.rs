@@ -451,3 +451,11 @@ pub fn build_native(command: impl Fn() -> Command, package: &str, summaries: &Pa
     .expect("write the native summary");
     build(Some(summaries))
 }
+
+pub fn r_string(value: impl AsRef<OsStr>) -> String {
+    r_text(&value.as_ref().to_string_lossy().replace('\\', "/"))
+}
+
+pub fn r_text(value: &str) -> String {
+    format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
+}

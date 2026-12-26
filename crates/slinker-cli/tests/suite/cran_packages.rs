@@ -1,9 +1,10 @@
-use crate::common::{discover_r_home, on_analysis_stack, run_r_with_site_profile, session_options};
+use crate::common::{
+    discover_r_home, on_analysis_stack, r_string, r_text, run_r_with_site_profile, session_options,
+};
 use slinker_core::cache::CacheLocation;
 use slinker_core::package::PackageName;
 use slinker_core::session::{SessionOptions, SourceSession};
 use slinker_core::verify::{DEFAULT_TIME_LIMIT, Verdict, check_original, verify};
-use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -382,14 +383,6 @@ fn fixture(package: &str) -> Option<PathBuf> {
         .join("tests/fixtures")
         .join(package);
     source.is_dir().then_some(source)
-}
-
-fn r_string(value: impl AsRef<OsStr>) -> String {
-    r_text(&value.as_ref().to_string_lossy().replace('\\', "/"))
-}
-
-fn r_text(value: &str) -> String {
-    format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
 fn r_vector(values: &[&str]) -> String {
