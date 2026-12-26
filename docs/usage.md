@@ -12,6 +12,31 @@ slinker build path/to/rootpkg --lib C:/project/renv/library --external dplyr --o
 
 `build` turns an R source package into another source package whose Linked dependencies are absorbed into it. The source tree is frozen, stage-installed into a private library with the selected R, analyzed, checked against the `PureRStatic` profile, and written to `<Package>-slinked` beside the source directory (or `--output`) only if every step succeeds. The result installs with `R CMD INSTALL` and needs only its External dependencies at runtime.
 
+### A clean setup
+
+`slinker build` assumes a clean setup, as on CI. It does not use the options, functions, variables or attached packages that your startup files set. Only the library paths count:
+
+- Without `--lib`, slinker starts R once in the current directory, reads the libraries it reports, and drops everything else. A project's `.Rprofile` (such as renv's) or `.Renviron` can therefore choose them. If a startup file stops or quits R, the build fails and asks for `--lib`. `R_LIBS`, `R_LIBS_USER` and `R_LIBS_SITE` from the shell are ignored.
+- With `--lib`, your `.Rprofile` and `.Renviron` are not read at all.
+
+`R CMD build`, `R CMD INSTALL` and the analysis read no `.Rprofile`, `.Renviron`, `Rprofile.site`, `Renviron.site` or `build.Renviron`. They still read R's own `etc/Renviron`, which R needs, and your `Makevars`, which choose the compiler for native code.
+
+Shell variables that change how R builds or runs a package are cleared for them:
+
+| Variables | What they would change |
+| --- | --- |
+| `R_DEFAULT_PACKAGES` | which packages are attached |
+| `R_COMPILE_PKGS`, `R_COMPILER_*`, `R_DISABLE_BYTECODE`, `R_ENABLE_JIT`, `R_JIT_STRATEGY`, `R_MIN_JIT_SCORE` | whether and how functions are compiled |
+| `R_KEEP_PKG_SOURCE`, `R_KEEP_PKG_PARSE_DATA` | whether functions keep their source |
+| `R_DEFAULT_SAVE_VERSION`, `R_DEFAULT_SERIALIZE_VERSION` | the format of saved objects |
+| `R_BUILD_*`, `R_INSTALL_*`, `R_ALWAYS_INSTALL_TESTS`, `R_PACKAGE_DIR`, `R_TESTS` | the build and install steps |
+| `R_USEMETHOD_FORWARD_LOCALS` | S3 dispatch |
+| `_R_*`, such as `_R_CHECK_*` | checks and other internal switches |
+
+Every other variable is passed on, because a package's own `configure` script may need it.
+
+This is about building only. The generated package works in any session, whatever its startup files do.
+
 Every build stage-installs the Root again, so changed installation dependencies cannot reuse stale captured values. Typed inspection artifacts remain cached. An existing generated output is replaced atomically, with unchanged files keeping their modification times; a foreign directory is never replaced. Concurrent builds to the same output are rejected. A failed build preserves the previous complete output. Outputs inside the source must be excluded by `.Rbuildignore`; the default sibling directory avoids including generated output in later source snapshots.
 
 Third-party dependencies are Linked by default; base-priority packages and every `--external` package stay External. The generated `DESCRIPTION` drops Linked packages and declares the intersection of every retained requirement on each External package. A build that the profile cannot realize exactly fails with one report listing every blocker. Diagnostics that exist only because analysis continued past one failed prerequisite are grouped under it: a missing package reached from many sites, or one run-time name creator that could bind many free names, is one primary blocker followed by `reached from` the distinct sites, while independent blockers stay separate lines. Grouping changes only the report; the graph still records every reaching edge. See [semantics](semantics.md) for what a build preserves and what blocks it.
@@ -101,7 +126,7 @@ The human report lists package roles as a tree. Each package appears once, under
 
 A value with no path separator, other than `.` and `..`, is a package name.
 
-slinker never installs, rebuilds, or downloads packages outside staging the source root into a private library. `--lib` is repeatable and ordered; the first installed occurrence wins, matching R library precedence.
+slinker never installs, rebuilds, or downloads packages outside staging the source root into a private library. `--lib` is repeatable and ordered; the first installed occurrence wins, matching R library precedence. Without `--lib`, slinker asks R for them, as [A clean setup](#a-clean-setup) describes.
 
 `Suggests` is not a dependency graph. A package appearing only in `Suggests` contributes no edge and is not inspected merely because it is installed. `Enhances` works the same way.
 

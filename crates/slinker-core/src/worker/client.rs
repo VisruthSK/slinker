@@ -80,15 +80,7 @@ impl WorkerClient {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit());
-        for variable in [
-            "R_ENVIRON_USER",
-            "R_PROFILE_USER",
-            "R_LIBS",
-            "R_LIBS_USER",
-            "R_LIBS_SITE",
-        ] {
-            command.env_remove(variable);
-        }
+        crate::target_env::use_clean_settings(&mut command, &r_home);
         command.env("R_DEFAULT_PACKAGES", "methods");
         #[cfg(all(unix, not(target_os = "macos")))]
         command.env("LD_LIBRARY_PATH", target_library_path(&r_home)?);
