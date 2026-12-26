@@ -562,10 +562,13 @@ fn indirect_dispatch_preserves_methods_or_blocks_before_publication() {
         let result = command.output().unwrap();
         if !result.status.success() {
             assert!(!output.exists());
-            assert!(
-                String::from_utf8_lossy(&result.stderr)
-                    .contains("could not establish the callee's S3 dispatch generics")
-            );
+            let reason = if external && generic_call.contains("match.fun") {
+                "External `computeddep::g` may observe its caller frame"
+            } else {
+                "could not establish the callee's S3 dispatch generics"
+            };
+            let stderr = String::from_utf8_lossy(&result.stderr);
+            assert!(stderr.contains(reason), "{generic_call}: {stderr}");
             continue;
         }
         if external {

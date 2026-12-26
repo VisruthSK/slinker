@@ -2,7 +2,7 @@ use super::invocation::PinnedUse;
 use super::relocation::{DefaultedResource, PendingRelocation};
 use super::resolution::{BindingTarget, ReferenceUse, Resolution};
 use super::s3::CallableId;
-use super::s4::ClassUse;
+use super::s4::FunctionUse;
 use super::state::{AnalyzerState, Caller, ParsedSite};
 use crate::Result;
 use crate::analysis::{EdgeKind, Need, NodeId, RejectCode};
@@ -77,9 +77,9 @@ impl<P: PackageProvider> AnalyzerState<P> {
         }
         if self.packages.is_external(foreign) {
             self.external.lock().insert(foreign);
-            self.observe_external_class_use(
+            self.observe_external_use(
                 foreign,
-                ClassUse {
+                FunctionUse {
                     node: from,
                     package: current,
                     binding: None,

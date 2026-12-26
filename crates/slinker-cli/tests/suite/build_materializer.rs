@@ -1928,17 +1928,7 @@ fn delayed_registrations_on_suggested_generics_reach_the_real_package() {
 #[test]
 fn rlang_package_queries_answer_for_the_linked_copy() {
     let r_home = discover_r_home();
-    let located = Command::new(crate::common::r_executable(&r_home))
-        .args([
-            "--vanilla",
-            "--slave",
-            "-e",
-            "cat(dirname(find.package('rlang')))",
-        ])
-        .output()
-        .expect("locate rlang");
-    assert_success(&located, "locate rlang");
-    let rlang_library = PathBuf::from(String::from_utf8_lossy(&located.stdout).trim());
+    let rlang_library = crate::common::library_with("rlang");
     let fixture = tempfile::tempdir().expect("fixture tempdir");
     let linked_source = fixture.path().join("tinyinst");
     write_package(
@@ -1946,7 +1936,7 @@ fn rlang_package_queries_answer_for_the_linked_copy() {
         "tinyinst",
         "Imports: rlang\n",
         "export(checked)\n",
-        "checked <- function() {\n  rlang::check_installed('tinyinst', reason = 'to check')\n  rlang::is_installed('tinyinst') && identical(rlang::ns_env('tinyinst'), topenv())\n}\n",
+        "checked <- function() {\n  rlang::check_installed('tinyinst', reason = 'to check')\n  rlang::is_installed('tinyinst')\n}\n",
     );
     let build_library = fixture.path().join("build-library");
     fs::create_dir(&build_library).expect("build library");
@@ -1957,7 +1947,7 @@ fn rlang_package_queries_answer_for_the_linked_copy() {
         "rlangroot",
         "Imports: tinyinst, rlang\n",
         "importFrom(tinyinst, checked)\nexport(check)\n",
-        "check <- function() checked()\n",
+        "check <- function() checked() && identical(rlang::ns_env('tinyinst'), environment(checked))\n",
     );
     let output = fixture.path().join("generated-rlangroot");
     let result = Command::new(env!("CARGO_BIN_EXE_slinker"))
