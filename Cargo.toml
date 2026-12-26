@@ -29,6 +29,7 @@ object = { version = "0.37.3", default-features = false, features = ["std", "rea
 rayon = "1.12"
 r-description-parser = "0.4.0"
 r-metadata = "0.4.0"
+proptest = { version = "1.12", default-features = false, features = ["std"] }
 regex = "1.13.1"
 which = "8.0.6"
 anstream = "1.0.0"
