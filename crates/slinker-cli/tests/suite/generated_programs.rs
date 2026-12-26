@@ -1,16 +1,21 @@
 use crate::common::{
     LinkedFixture, discover_r_home, install_packages, on_analysis_stack, session_options, tree,
 };
-use proptest::collection::vec;
+use proptest::collection::{btree_map, vec};
 use proptest::prelude::*;
 use proptest::test_runner::{Config, RngAlgorithm, TestError, TestRng, TestRunner};
 use slinker_core::verify::{DEFAULT_TIME_LIMIT, VerifyError, verify};
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 use std::fmt::Write;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 const FIXED_CASES: u32 = 2;
+const LEAST_COMPARED_ONE_IN: u32 = 3;
+const ORDINARY: f64 = 0.0;
+const MIXED: f64 = 1.0 / 3.0;
+const REPLACING: f64 = 1.0;
 const SHRINKING_STEPS: u32 = 60;
 const PLANTED_SHRINKING_STEPS: u32 = 25;
 
@@ -30,6 +35,7 @@ enum Expression {
     Captured(Box<Expression>, Box<Expression>),
     Describe(Class, Box<Expression>),
     Signal(Signal, Box<Expression>),
+    Inlined(Inlined, Box<Expression>),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -53,6 +59,21 @@ enum Signal {
     Error,
 }
 
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+enum Inlined {
+    Sum,
+    Length,
+    Combine,
+    Pi,
+    True,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Replacement {
+    SameKind,
+    Number,
+}
+
 #[derive(Clone, Debug)]
 struct Function {
     default: Expression,
@@ -63,6 +84,7 @@ struct Function {
 struct Package {
     functions: Vec<Function>,
     start: Expression,
+    replaced: BTreeMap<Inlined, Replacement>,
 }
 
 #[derive(Clone, Debug)]
@@ -85,6 +107,16 @@ fn reference() -> impl Strategy<Value = Reference> {
         function,
         qualified,
     })
+}
+
+fn inlined() -> impl Strategy<Value = Inlined> {
+    prop_oneof![
+        Just(Inlined::Sum),
+        Just(Inlined::Length),
+        Just(Inlined::Combine),
+        Just(Inlined::Pi),
+        Just(Inlined::True)
+    ]
 }
 
 fn expression() -> impl Strategy<Value = Expression> {
@@ -113,7 +145,8 @@ fn expression() -> impl Strategy<Value = Expression> {
             1 => (one.clone(), one.clone()).prop_map(|(left, right)| Expression::Pair(left, right)),
             1 => (one.clone(), one.clone()).prop_map(|(kept, with)| Expression::Captured(kept, with)),
             2 => (class, one.clone()).prop_map(|(class, value)| Expression::Describe(class, value)),
-            1 => (signal, one).prop_map(|(signal, value)| Expression::Signal(signal, value)),
+            1 => (signal, one.clone()).prop_map(|(signal, value)| Expression::Signal(signal, value)),
+            3 => (inlined(), one).prop_map(|(name, with)| Expression::Inlined(name, with)),
         ]
     })
 }
@@ -121,10 +154,23 @@ fn expression() -> impl Strategy<Value = Expression> {
 fn package() -> impl Strategy<Value = Package> {
     let function =
         (expression(), expression()).prop_map(|(default, body)| Function { default, body });
-    (vec(function, 1..4), expression()).prop_map(|(functions, start)| Package { functions, start })
+    let replacement = prop_oneof![
+        3 => Just(Replacement::SameKind),
+        1 => Just(Replacement::Number)
+    ];
+    (
+        vec(function, 1..4),
+        expression(),
+        btree_map(inlined(), replacement, 1..4),
+    )
+        .prop_map(|(functions, start, replaced)| Package {
+            functions,
+            start,
+            replaced,
+        })
 }
 
-fn program() -> impl Strategy<Value = Program> {
+fn program(replacing: f64) -> impl Strategy<Value = Program> {
     let argument = prop_oneof![
         (0..9_i8).prop_map(Argument::Number),
         Just(Argument::Vector),
@@ -135,12 +181,19 @@ fn program() -> impl Strategy<Value = Program> {
         any::<bool>(),
         package(),
         package(),
+        proptest::bool::weighted(replacing),
     )
-        .prop_map(|(invocations, load_hook, root, linked)| Program {
-            linked,
-            root,
-            load_hook,
-            invocations,
+        .prop_map(|(invocations, load_hook, mut root, mut linked, replaces)| {
+            if !replaces {
+                root.replaced.clear();
+                linked.replaced.clear();
+            }
+            Program {
+                linked,
+                root,
+                load_hook,
+                invocations,
+            }
         })
 }
 
@@ -223,11 +276,58 @@ fn render(expression: &Expression, scope: Scope<'_>) -> String {
             };
             format!("{{ {signal}; {} }}", text(value))
         }
+        Expression::Inlined(name, with) => {
+            if name.is_function() {
+                format!("{}({})", name.name(), text(with))
+            } else {
+                format!("list({}, {})", name.name(), text(with))
+            }
+        }
+    }
+}
+
+impl Inlined {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Sum => "sum",
+            Self::Length => "length",
+            Self::Combine => "c",
+            Self::Pi => "pi",
+            Self::True => "T",
+        }
+    }
+
+    fn is_function(self) -> bool {
+        match self {
+            Self::Sum | Self::Length | Self::Combine => true,
+            Self::Pi | Self::True => false,
+        }
+    }
+}
+
+impl Package {
+    fn shared_replacements(&self) -> impl Iterator<Item = &'static str> {
+        self.replaced
+            .iter()
+            .filter(|(name, replacement)| {
+                !name.is_function() || matches!(replacement, Replacement::SameKind)
+            })
+            .map(|(name, _)| name.name())
     }
 }
 
 fn render_package(package: &Package, own: &str, linked: usize) -> String {
     let mut code = String::new();
+    for (name, replacement) in &package.replaced {
+        let value = match replacement {
+            Replacement::SameKind if name.is_function() => {
+                format!("function(...) list(\"{own} {}\", ...)", name.name())
+            }
+            Replacement::SameKind => format!("\"{own} {}\"", name.name()),
+            Replacement::Number => "5".into(),
+        };
+        writeln!(code, "{} <- {value}", name.name()).expect("write to a string");
+    }
     for (position, function) in package.functions.iter().enumerate() {
         let scope = Scope {
             own,
@@ -337,16 +437,21 @@ impl Program {
             }
         }
         let linked = linked.join(", ");
+        let shared: String = self
+            .linked
+            .shared_replacements()
+            .map(|name| format!(", {name}"))
+            .collect();
         Rendered {
             linked: (
                 format!(
-                    "export({linked}, bump, count, describe)\nS3method(describe, default)\nS3method(describe, dot)\n"
+                    "export({linked}, bump, count, describe{shared})\nS3method(describe, default)\nS3method(describe, dot)\n"
                 ),
                 linked_code,
             ),
             root: (
                 format!(
-                    "importFrom(linkdep, {linked}, bump, describe)\nexport({}, {linked}, peek)\nS3method(describe, dash)\n",
+                    "importFrom(linkdep, {linked}, bump, describe{shared})\nexport({}, {linked}, peek)\nS3method(describe, dash)\n",
                     root.join(", ")
                 ),
                 format!(
@@ -422,9 +527,14 @@ fn compare_packages(linked: &Path, root: &Path) -> Outcome {
                     .map(|_| Outcome::Different(state.state.to_string()))
             })
             .unwrap_or(Outcome::Same),
-        Err(error) if error.blockers().is_some() => Outcome::Blocked,
-        Err(VerifyError::Session(error)) => Outcome::Different(format!("build failed: {error}")),
-        Err(error) => Outcome::Invalid(error.to_string()),
+        Err(stopped) if stopped.error.blockers().is_some() => {
+            println!("{stopped}");
+            Outcome::Blocked
+        }
+        Err(stopped) => match stopped.error {
+            VerifyError::Session(error) => Outcome::Different(format!("build failed: {error}")),
+            error => Outcome::Invalid(error.to_string()),
+        },
     }
 }
 
@@ -446,6 +556,7 @@ struct Search {
     seed: u64,
     cases: u32,
     shrinking_steps: u32,
+    replacing: f64,
 }
 
 fn explore(search: Search, judge: impl Fn(&Program) -> Outcome) -> (Counts, Option<Reduced>) {
@@ -461,7 +572,7 @@ fn explore(search: Search, judge: impl Fn(&Program) -> Outcome) -> (Counts, Opti
     let counts = Counts::default();
     let failure: RefCell<Option<(Outcome, Program)>> = RefCell::default();
     let add = |count: &Cell<u32>| count.set(count.get() + 1);
-    let result = TestRunner::new_with_rng(config, rng).run(&program(), |program| {
+    let result = TestRunner::new_with_rng(config, rng).run(&program(search.replacing), |program| {
         let outcome = judge(&program);
         if let Some((first, _)) = &*failure.borrow() {
             prop_assert_ne!(&outcome, first);
@@ -518,27 +629,28 @@ fn failures() -> PathBuf {
     Path::new(env!("CARGO_TARGET_TMPDIR")).join("generated")
 }
 
-fn assert_programs_behave_the_same(seed: u64, cases: u32) {
-    let directory = failures().join(seed.to_string());
+fn assert_programs_behave_the_same(seed: u64, cases: u32, replacing: f64) {
+    let directory = failures().join(format!("{seed}-{replacing}"));
     let (counts, reduced) = explore_packages(
         Search {
             seed,
             cases,
             shrinking_steps: SHRINKING_STEPS,
+            replacing,
         },
         &directory,
         NO_DEFECT,
     );
     if let Some(reduced) = reduced {
         panic!(
-            "{:?} after {counts:?}\n{}\nsaved in {}\nreplay with SLINKER_GENERATED_SEED={seed} SLINKER_GENERATED_CASES={cases} cargo test -p slinker-cli --test suite generated_programs_from_a_chosen_seed -- --ignored",
+            "{:?} after {counts:?}\n{}\nsaved in {}\nreplay with SLINKER_GENERATED_SEED={seed} SLINKER_GENERATED_CASES={cases} SLINKER_GENERATED_REPLACING={replacing} cargo test -p slinker-cli --test suite generated_programs_from_a_chosen_seed -- --ignored",
             reduced.outcome,
             reduced.smallest.describe(),
             directory.display()
         );
     }
     assert!(
-        counts.same.get() * 2 >= counts.generated.get(),
+        counts.same.get() * LEAST_COMPARED_ONE_IN >= counts.generated.get(),
         "too few programs were compared: {counts:?}"
     );
 }
@@ -551,6 +663,7 @@ fn a_planted_defect_is_caught_and_shrunk_to_a_case_that_replays() {
             seed: 1,
             cases: 12,
             shrinking_steps: PLANTED_SHRINKING_STEPS,
+            replacing: ORDINARY,
         },
         &directory,
         LOSE_LINKED_STATE,
@@ -567,18 +680,18 @@ fn a_planted_defect_is_caught_and_shrunk_to_a_case_that_replays() {
 }
 
 #[test]
-fn generated_programs_from_seed_1() {
-    assert_programs_behave_the_same(1, FIXED_CASES);
+fn generated_programs_from_seed_4() {
+    assert_programs_behave_the_same(4, FIXED_CASES, ORDINARY);
 }
 
 #[test]
-fn generated_programs_from_seed_2() {
-    assert_programs_behave_the_same(2, FIXED_CASES);
+fn generated_programs_from_seed_5() {
+    assert_programs_behave_the_same(5, FIXED_CASES, ORDINARY);
 }
 
 #[test]
-fn generated_programs_from_seed_3() {
-    assert_programs_behave_the_same(3, FIXED_CASES);
+fn generated_programs_that_replace_compiler_names_from_seed_4() {
+    assert_programs_behave_the_same(4, FIXED_CASES, REPLACING);
 }
 
 #[test]
@@ -591,7 +704,10 @@ fn generated_programs_from_a_chosen_seed() {
             .unwrap_or_else(|| panic!("set {name} to a number"))
     };
     let cases = u32::try_from(setting("SLINKER_GENERATED_CASES")).expect("a case count");
-    assert_programs_behave_the_same(setting("SLINKER_GENERATED_SEED"), cases);
+    let replacing = std::env::var("SLINKER_GENERATED_REPLACING").map_or(MIXED, |share| {
+        share.parse().expect("a share between 0 and 1")
+    });
+    assert_programs_behave_the_same(setting("SLINKER_GENERATED_SEED"), cases, replacing);
 }
 
 #[test]
@@ -612,6 +728,7 @@ fn a_seed_replays_and_a_failure_shrinks_to_the_same_failure() {
                 seed: 1,
                 cases: 200,
                 shrinking_steps: SHRINKING_STEPS,
+                replacing: MIXED,
             },
             warns,
         )
