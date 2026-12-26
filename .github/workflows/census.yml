@@ -1,0 +1,70 @@
+name: CRAN census
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/census.yml
+      - Cargo.lock
+      - Cargo.toml
+      - crates/**
+      - vendor/**
+  pull_request:
+    paths:
+      - .github/workflows/census.yml
+      - crates/slinker-cli/tests/suite/cran_census.rs
+  workflow_dispatch:
+
+concurrency:
+  group: census-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_TERM_COLOR: always
+  SLINKER_CENSUS_CONTAINER: rocker/r-ver:4.6.2@sha256:110cf95959f349835d9885b80772332a2bae4512c19afce99828d4a194ebe84c
+  SLINKER_CENSUS_SNAPSHOT: 2026-12-22
+  SLINKER_CENSUS_DISTRIBUTION: resolute
+  SLINKER_CENSUS_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
+
+jobs:
+  census:
+    name: CRAN census
+    runs-on: ubuntu-latest
+    container: rocker/r-ver:4.6.2@sha256:110cf95959f349835d9885b80772332a2bae4512c19afce99828d4a194ebe84c
+    timeout-minutes: 120
+    steps:
+      - run: |
+          apt-get update
+          apt-get install -y --no-install-recommends build-essential ca-certificates curl git
+
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: false
+
+      - run: cargo test --locked -p slinker-cli --test suite --all-features census_of_named_cran_packages -- --ignored --nocapture
+
+      - if: always()
+        run: |
+          mkdir -p target/tmp/census
+          dpkg-query -W > target/tmp/census/system-packages.txt
+          [ ! -f target/tmp/census/summary.md ] || cat target/tmp/census/summary.md >> "$GITHUB_STEP_SUMMARY"
+
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: cran-census
+          path: target/tmp/census
+          if-no-files-found: error

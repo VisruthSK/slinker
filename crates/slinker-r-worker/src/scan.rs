@@ -77,79 +77,145 @@ pub(super) fn canonical_syntax(original: &str) -> InspectionResult<NormalizedSou
     Ok(NormalizedSource { source, stable })
 }
 
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
 enum Reparsed {
     Exact,
-    CalleeParenthesized,
-    BodyDiffers,
-    DefaultsDiffer,
+    SameCode,
+    LosesHeldData,
+    Different,
+}
+
+struct ReparsedClosure {
+    defaults: Reparsed,
+    body: Reparsed,
+}
+
+impl ReparsedClosure {
+    const UNREADABLE: Self = Self {
+        defaults: Reparsed::Different,
+        body: Reparsed::Different,
+    };
+
+    fn of(closure: libr::SEXP, source: &str) -> InspectionResult<Self> {
+        let Ok(assignment) = harp::parse_expr(source) else {
+            return Ok(Self::UNREADABLE);
+        };
+        let Some((formals, body)) = function_parts(assignment.sexp) else {
+            return Ok(Self::UNREADABLE);
+        };
+        Ok(Self {
+            defaults: Reparsed::of(harp::r::fn_formals(closure), formals)?,
+            body: Reparsed::of(
+                harp::utils::r_bytecode_expr(harp::r::fn_body(closure)),
+                body,
+            )?,
+        })
+    }
+
+    fn is_exact(&self) -> bool {
+        self.defaults == Reparsed::Exact && self.body == Reparsed::Exact
+    }
+
+    fn source_alters_closure(&self) -> bool {
+        self.defaults.max(self.body) > Reparsed::SameCode
+    }
 }
 
 impl Reparsed {
-    fn of(closure: libr::SEXP, source: &str) -> Self {
-        let Ok(assignment) = harp::parse_expr(source) else {
-            return Self::DefaultsDiffer;
-        };
-        let Some((formals, body)) = function_parts(assignment.sexp) else {
-            return Self::DefaultsDiffer;
-        };
-        if !harp::object::is_identical(harp::r::fn_formals(closure), formals) {
-            return Self::DefaultsDiffer;
+    fn of(installed: libr::SEXP, reparsed: libr::SEXP) -> InspectionResult<Self> {
+        if harp::object::is_identical(installed, reparsed) {
+            return Ok(Self::Exact);
         }
-        let installed = harp::utils::r_bytecode_expr(harp::r::fn_body(closure));
-        if harp::object::is_identical(installed, body) {
-            Self::Exact
-        } else if differs_only_in_callee_parentheses(installed, body) {
-            Self::CalleeParenthesized
-        } else {
-            Self::BodyDiffers
+        let kind = harp::utils::r_typeof(installed);
+        if !matches!(kind, libr::LANGSXP | libr::LISTSXP) {
+            return Ok(if is_plain_data(installed)? {
+                Self::LosesHeldData
+            } else {
+                Self::Different
+            });
         }
-    }
-}
-
-fn differs_only_in_callee_parentheses(installed: libr::SEXP, reparsed: libr::SEXP) -> bool {
-    if harp::object::is_identical(installed, reparsed) {
-        return true;
-    }
-    let is_plain_call = |value| {
-        harp::utils::r_typeof(value) == libr::LANGSXP
-            && super::walk::children(value).is_ok_and(|children| {
-                !children
-                    .iter()
-                    .any(|(step, _)| matches!(step, MemberStep::Attribute { .. }))
-            })
-    };
-    if !is_plain_call(installed) || !is_plain_call(reparsed) {
-        return false;
-    }
-    let callee = harp::object::r_node_car(reparsed);
-    let callee = parenthesized(callee).unwrap_or(callee);
-    if !differs_only_in_callee_parentheses(harp::object::r_node_car(installed), callee) {
-        return false;
-    }
-    let mut installed = harp::object::r_node_cdr(installed);
-    let mut reparsed = harp::object::r_node_cdr(reparsed);
-    let is_node = |value| harp::utils::r_typeof(value) == libr::LISTSXP;
-    while is_node(installed) && is_node(reparsed) {
-        if harp::object::r_node_tag(installed) != harp::object::r_node_tag(reparsed)
-            || !differs_only_in_callee_parentheses(
-                harp::object::r_node_car(installed),
-                harp::object::r_node_car(reparsed),
-            )
+        if harp::utils::r_typeof(reparsed) != kind
+            || has_attributes_besides(installed, &SOURCE_REFERENCES)?
+            || has_attributes_besides(reparsed, &SOURCE_REFERENCES)?
         {
-            return false;
+            return Ok(Self::Different);
         }
-        installed = harp::object::r_node_cdr(installed);
-        reparsed = harp::object::r_node_cdr(reparsed);
+        let mut fidelity = Self::SameCode;
+        let mut installed_node = installed;
+        let mut reparsed_node = reparsed;
+        if kind == libr::LANGSXP {
+            let callee = harp::object::r_node_car(reparsed);
+            fidelity = Self::of(harp::object::r_node_car(installed), callee)?;
+            if is_symbol(callee, "function") {
+                let (Some(formals), Some(body)) =
+                    (nth_argument(installed, 1), nth_argument(installed, 2))
+                else {
+                    return Ok(Self::Different);
+                };
+                let (Some(reparsed_formals), Some(reparsed_body)) =
+                    (nth_argument(reparsed, 1), nth_argument(reparsed, 2))
+                else {
+                    return Ok(Self::Different);
+                };
+                return Ok(fidelity
+                    .max(Self::of(formals, reparsed_formals)?)
+                    .max(Self::of(body, reparsed_body)?));
+            }
+            installed_node = harp::object::r_node_cdr(installed);
+            reparsed_node = harp::object::r_node_cdr(reparsed);
+        }
+        while is_node(installed_node) && is_node(reparsed_node) {
+            if harp::object::r_node_tag(installed_node) != harp::object::r_node_tag(reparsed_node) {
+                return Ok(Self::Different);
+            }
+            fidelity = fidelity.max(Self::of(
+                harp::object::r_node_car(installed_node),
+                harp::object::r_node_car(reparsed_node),
+            )?);
+            installed_node = harp::object::r_node_cdr(installed_node);
+            reparsed_node = harp::object::r_node_cdr(reparsed_node);
+        }
+        Ok(if is_node(installed_node) || is_node(reparsed_node) {
+            Self::Different
+        } else {
+            fidelity.max(Self::SameCode)
+        })
     }
-    !is_node(installed) && !is_node(reparsed)
 }
 
-fn parenthesized(call: libr::SEXP) -> Option<libr::SEXP> {
-    let is_parenthesis = harp::utils::r_typeof(call) == libr::LANGSXP
-        && harp::symbol::RSymbol::new(harp::object::r_node_car(call))
-            .is_ok_and(|symbol| symbol == "(");
-    is_parenthesis.then(|| nth_argument(call, 1)).flatten()
+const SOURCE_REFERENCES: [&str; 3] = ["srcref", "srcfile", "wholeSrcref"];
+
+fn has_attributes_besides(value: libr::SEXP, allowed: &[&str]) -> InspectionResult<bool> {
+    Ok(super::walk::children(value)?.iter().any(
+        |(step, _)| matches!(step, MemberStep::Attribute { name, .. } if !allowed.contains(&&**name)),
+    ))
+}
+
+fn is_plain_data(value: libr::SEXP) -> InspectionResult<bool> {
+    if RObject::view(value).is_s4() || has_attributes_besides(value, &["names"])? {
+        return Ok(false);
+    }
+    match harp::utils::r_typeof(value) {
+        libr::NILSXP
+        | libr::LGLSXP
+        | libr::INTSXP
+        | libr::REALSXP
+        | libr::CPLXSXP
+        | libr::STRSXP
+        | libr::RAWSXP => Ok(true),
+        libr::VECSXP => super::walk::children(value)?
+            .into_iter()
+            .try_fold(true, |plain, (_, child)| Ok(plain && is_plain_data(child)?)),
+        _ => Ok(false),
+    }
+}
+
+fn is_node(value: libr::SEXP) -> bool {
+    harp::utils::r_typeof(value) == libr::LISTSXP
+}
+
+fn is_symbol(value: libr::SEXP, name: &str) -> bool {
+    harp::symbol::RSymbol::new(value).is_ok_and(|symbol| symbol == name)
 }
 
 fn function_parts(assignment: libr::SEXP) -> Option<(libr::SEXP, libr::SEXP)> {
@@ -357,8 +423,8 @@ impl<'a> ObjectScanner<'a> {
         match kind {
             libr::CLOSXP => {
                 let reparsed = self.scan_closure(&mut image, value, path, site)?;
-                parsed_code = reparsed == Reparsed::Exact;
-                image.source_alters_body = reparsed == Reparsed::BodyDiffers;
+                parsed_code = reparsed.is_exact();
+                image.source_alters_closure = reparsed.source_alters_closure();
             }
             libr::BUILTINSXP | libr::SPECIALSXP => {
                 image
@@ -413,11 +479,11 @@ impl<'a> ObjectScanner<'a> {
         value: libr::SEXP,
         path: &MemberPath,
         site: Site<'_>,
-    ) -> InspectionResult<Reparsed> {
+    ) -> InspectionResult<ReparsedClosure> {
         let environment = self.environment_ref(harp::r::fn_env(value))?;
         let source = self.deparse(site, value)?;
-        let reparsed = Reparsed::of(value, &source);
-        if reparsed == Reparsed::Exact {
+        let reparsed = ReparsedClosure::of(value, &source)?;
+        if reparsed.is_exact() {
             self.normalizations.push(WorkerNormalization {
                 original: source.clone(),
                 canonical: NormalizedSource {
@@ -431,7 +497,7 @@ impl<'a> ObjectScanner<'a> {
                 canonical,
             });
         }
-        if reparsed == Reparsed::DefaultsDiffer {
+        if reparsed.defaults == Reparsed::Different {
             image.issues.push(member_issue(
                 path,
                 ObjectIssueKind::SourceMismatch,

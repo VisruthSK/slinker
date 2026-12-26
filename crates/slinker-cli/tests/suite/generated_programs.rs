@@ -679,18 +679,18 @@ fn a_planted_defect_is_caught_and_shrunk_to_a_case_that_replays() {
 }
 
 #[test]
-fn generated_programs_from_seed_4() {
-    assert_programs_behave_the_same(4, FIXED_CASES, ORDINARY);
+fn generated_programs_from_seed_1() {
+    assert_programs_behave_the_same(1, FIXED_CASES, ORDINARY);
 }
 
 #[test]
-fn generated_programs_from_seed_5() {
-    assert_programs_behave_the_same(5, FIXED_CASES, ORDINARY);
+fn generated_programs_from_seed_2() {
+    assert_programs_behave_the_same(2, FIXED_CASES, ORDINARY);
 }
 
 #[test]
-fn generated_programs_that_replace_compiler_names_from_seed_4() {
-    assert_programs_behave_the_same(4, FIXED_CASES, REPLACING);
+fn generated_programs_that_replace_compiler_names_from_seed_3() {
+    assert_programs_behave_the_same(3, FIXED_CASES, REPLACING);
 }
 
 #[test]

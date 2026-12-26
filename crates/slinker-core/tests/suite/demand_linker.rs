@@ -341,7 +341,7 @@ impl<'a> PackageFixture<'a> {
                 };
                 let object = ObjectImage {
                     has_attributes: false,
-                    source_alters_body: false,
+                    source_alters_closure: false,
                     closure,
                     ..ObjectImage::of_kind(BindingRepresentation::Value, object_kind)
                 };
@@ -1290,6 +1290,32 @@ fn require_namespace_default_policy_does_not_ingest_optional_package() {
             .any(|diagnostic| diagnostic.code == RejectCode::DynamicPackageDiscovery)
     );
     assert_eq!(counts.lock().unwrap().get("foo").copied().unwrap_or(0), 0);
+}
+
+#[test]
+fn naming_a_namespace_that_description_does_not_list_blocks_installed_or_not() {
+    for call in [
+        "asNamespace(\"foo\")",
+        "getNamespace(\"foo\")",
+        "loadNamespace(\"foo\")",
+        "requireNamespace(\"foo\", quietly = TRUE)",
+    ] {
+        let source = format!("f <- function() {call}");
+        let root = || package("root", &[("f", Some(&source))]);
+        for packages in [vec![root()], vec![root(), package("foo", &[])]] {
+            let plan = analyze_images(packages);
+            assert!(
+                plan.blockers().iter().any(|diagnostic| {
+                    diagnostic.code == RejectCode::DynamicPackageDiscovery
+                        && diagnostic.message.contains(
+                            "which the DESCRIPTION of `root` does not list; add it to Imports or Suggests",
+                        )
+                }),
+                "{call}: {:?}",
+                plan.blockers()
+            );
+        }
+    }
 }
 
 #[test]

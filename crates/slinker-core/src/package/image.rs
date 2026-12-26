@@ -157,7 +157,7 @@ impl HeldClasses {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ObjectImage {
     pub has_attributes: bool,
-    pub source_alters_body: bool,
+    pub source_alters_closure: bool,
     pub representation: BindingRepresentation,
     #[serde(default)]
     pub classes: Vec<ClassName>,
@@ -309,7 +309,7 @@ impl ObjectImage {
     pub fn of_kind(representation: BindingRepresentation, object_kind: ObjectKind) -> Self {
         Self {
             has_attributes: false,
-            source_alters_body: false,
+            source_alters_closure: false,
             representation,
             classes: Vec::new(),
             held_classes: match object_kind {
