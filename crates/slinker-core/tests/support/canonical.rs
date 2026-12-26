@@ -214,25 +214,21 @@ impl<'a> Canonical<'a> {
             root.dynlibs,
             root.on_load.map(|binding| self.binding(binding)),
         ));
-        for (stage, load) in [
-            ("before", root.load.before_bootstrap()),
-            ("after", root.load.after_activation()),
+        for import in root.load.namespace_imports() {
+            lines.insert(format!(
+                "root-load import {} <- {}",
+                import.local,
+                self.binding(import.target)
+            ));
+        }
+        for (stage, registrations) in [
+            ("namespace", root.load.namespace_s3()),
+            ("bootstrap", root.load.bootstrap_s3()),
         ] {
-            for import in load.imports() {
-                lines.insert(format!(
-                    "root-load {stage} import {} <- {}",
-                    import.local,
-                    self.binding(import.target)
-                ));
-            }
-            for registration in load.s3_registrations() {
+            for registration in registrations {
                 lines.insert(format!("root-load {stage} s3 {}", self.s3(*registration)));
             }
         }
-        lines.insert(format!(
-            "root-load removed {:?}",
-            root.load.removed_imports()
-        ));
 
         let mut output = String::new();
         for line in lines {

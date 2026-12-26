@@ -235,7 +235,7 @@ impl PureRStatic {
                 .cloned()
                 .map(Blocker::preflight),
         );
-        for import in program.root_artifact().load.before_bootstrap().imports() {
+        for import in program.root_artifact().load.namespace_imports() {
             let target = program.binding(import.target);
             if target.name != import.local {
                 blockers.push(Blocker::preflight(format!(

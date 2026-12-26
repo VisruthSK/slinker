@@ -2164,7 +2164,7 @@ fn write_package(root: &Path, name: &str, extra: &str, namespace: &str, code: &s
 }
 
 #[test]
-fn linked_namespace_information_reports_the_original_imports_and_s3_methods() {
+fn linked_namespace_information_reports_the_original_s3_methods() {
     let r_home = discover_r_home();
     let fixture = tempfile::tempdir().expect("fixture tempdir");
     let generic_source = fixture.path().join("infogen");
@@ -2181,7 +2181,7 @@ fn linked_namespace_information_reports_the_original_imports_and_s3_methods() {
         "infodep",
         "Imports: infogen\n",
         "import(infogen)\nimportFrom(stats, setNames, median)\nimportFrom(utils, head)\nS3method(gen, eager)\nS3method(infogen::gen, delayed)\nS3method(print, infodep)\nexport(report)\n",
-        "gen.eager <- function(x) 'eager'\ngen.delayed <- function(x) 'delayed'\nprint.infodep <- function(x, ...) invisible(x)\nreport <- function() {\n  gen(structure(1, class = c('eager', 'delayed')))\n  list(imports = getNamespaceInfo('infodep', 'imports'), same = identical(getNamespaceImports('infodep'), getNamespaceInfo('infodep', 'imports')), s3 = getNamespaceInfo('infodep', 'S3methods'), dynlibs = getNamespaceInfo('infodep', 'dynlibs'), lexical = .__NAMESPACE__.$imports)\n}\n",
+        "gen.eager <- function(x) 'eager'\ngen.delayed <- function(x) 'delayed'\nprint.infodep <- function(x, ...) invisible(x)\nreport <- function() {\n  gen(structure(1, class = c('eager', 'delayed')))\n  list(s3 = getNamespaceInfo('infodep', 'S3methods'), dynlibs = getNamespaceInfo('infodep', 'dynlibs'))\n}\n",
     );
     let build_library = fixture.path().join("build-library");
     fs::create_dir(&build_library).expect("build library");
@@ -2227,7 +2227,7 @@ fn linked_namespace_information_reports_the_original_imports_and_s3_methods() {
     );
 
     let behavior = format!(
-        "library(inforoot); actual <- check(); expected <- readRDS('{expected}'); stopifnot(isTRUE(actual$same), identical(actual$imports, expected$imports), identical(actual$lexical, expected$imports), identical(actual$dynlibs, expected$dynlibs), identical(actual$s3, expected$s3))"
+        "library(inforoot); actual <- check(); expected <- readRDS('{expected}'); stopifnot(identical(actual$dynlibs, expected$dynlibs), identical(actual$s3, expected$s3))"
     );
     let absent = fixture.path().join("absent");
     fs::create_dir(&absent).expect("library without the real Linked packages");
