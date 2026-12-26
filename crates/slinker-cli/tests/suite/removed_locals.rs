@@ -360,3 +360,23 @@ fn a_frame_default_builds_whether_or_not_a_caller_uses_it() {
         "stopifnot(identical(linkroot::use(), list(list(a = 1, where = 'environment'), 2)))",
     );
 }
+
+#[test]
+fn a_function_enclosed_in_an_external_namespace_can_call_base_functions() {
+    let fixture = LinkedFixture::with_external(
+        ("export(run)\n", "run <- function() 'linked'\n"),
+        (
+            "export(wrap)\n",
+            "wrap <- function(f) { environment(f) <- new.env(parent = environment(wrap)); f }\n",
+        ),
+        (
+            "export(use)\n",
+            "held <- extdep::wrap(function() { flag <- !FALSE; frame <- environment(); get('flag', envir = frame) })\nuse <- function() list(linkdep::run(), held())\n",
+        ),
+    );
+    assert_success(
+        &fixture.build_with(&["--external", "extdep"]),
+        "build a function enclosed in an External namespace",
+    );
+    fixture.assert_behavior("stopifnot(identical(linkroot::use(), list('linked', TRUE)))");
+}

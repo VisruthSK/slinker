@@ -1624,6 +1624,14 @@ impl<P: PackageProvider> AnalyzerState<P> {
         external: PackageId,
         binding: &str,
     ) -> Result<bool> {
+        if !self
+            .packages
+            .index(external)?
+            .binding_names
+            .contains(binding)
+        {
+            return Ok(!self.packages.is_base_binding(binding));
+        }
         let image = self.packages.binding_image(external, binding)?;
         let Some(closure) = image
             .binding(binding)
