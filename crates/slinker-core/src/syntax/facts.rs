@@ -146,6 +146,12 @@ impl CallSite {
     pub fn qualified_package(&self) -> Option<&str> {
         self.qualification.as_ref().map(QualifiedCall::package)
     }
+    pub fn passes_dots(&self) -> bool {
+        self.arguments.iter().any(
+            |argument| matches!(&argument.value, Some(StaticArg::Symbol(name)) if name == "..."),
+        )
+    }
+
     pub fn arg_count(&self) -> usize {
         self.arguments.len()
     }
@@ -389,6 +395,7 @@ pub struct ParsedExpression {
     pub parameters: Vec<Atom>,
     pub used_parameters: Vec<Atom>,
     pub pinned_defaults: Vec<PinnedDefault>,
+    pub unchanged_parameters: Vec<UnchangedParameter>,
     pub fixed_names: FixedNames,
     pub references: Vec<NameRef>,
     pub quoted_names: Vec<QuotedName>,
@@ -434,6 +441,7 @@ impl ParsedExpression {
             namespace_uses: split(&mut self.namespace_uses, |fact| within(fact.span)),
             member_calls: split(&mut self.member_calls, |fact| within(fact.receiver)),
             pinned_defaults: self.pinned_defaults.clone(),
+            unchanged_parameters: self.unchanged_parameters.clone(),
             parameters: self.parameters.clone(),
             used_parameters: self.used_parameters.clone(),
             fixed_names: self.fixed_names.clone(),
@@ -562,6 +570,12 @@ impl EnvironmentOrigins {
 pub struct FunctionFrame {
     pub scope: LexicalScopeId,
     pub defines_names: bool,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct UnchangedParameter {
+    pub name: Atom,
+    pub counted_default: Option<u16>,
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]

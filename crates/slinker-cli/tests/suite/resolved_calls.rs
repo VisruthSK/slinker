@@ -562,10 +562,13 @@ fn indirect_dispatch_preserves_methods_or_blocks_before_publication() {
         let result = command.output().unwrap();
         if !result.status.success() {
             assert!(!output.exists());
-            assert!(
-                String::from_utf8_lossy(&result.stderr)
-                    .contains("could not establish the callee's S3 dispatch generics")
-            );
+            let reason = if external && generic_call.contains("match.fun") {
+                "External `computeddep::g` may observe its caller frame"
+            } else {
+                "could not establish the callee's S3 dispatch generics"
+            };
+            let stderr = String::from_utf8_lossy(&result.stderr);
+            assert!(stderr.contains(reason), "{generic_call}: {stderr}");
             continue;
         }
         if external {
@@ -1173,7 +1176,7 @@ fn dispatched_and_does_not_prune_a_true_branch() {
         "guardroot",
         "Imports: guarddep\n",
         "export(run)\nS3method(Ops, flag)\n",
-        "Ops.flag <- function(...) TRUE\nrun <- function() { flag <- structure(FALSE, class='flag'); if (flag & requireNamespace('slinkerabsentguardfixture', quietly=TRUE)) guarddep::hidden() else 1L }\n",
+        "Ops.flag <- function(...) TRUE\nrun <- function() { flag <- structure(FALSE, class='flag'); if (flag & requireNamespace('guarddep', quietly=TRUE)) guarddep::hidden() else 1L }\n",
     );
     let r_home = discover_r_home();
     install_packages_using(&r_home, &[&dependency, &source], &original, &original);
@@ -1193,6 +1196,41 @@ fn dispatched_and_does_not_prune_a_true_branch() {
         &installed,
         &format!("loadNamespace('guarddep'); {oracle}"),
     );
+}
+
+#[test]
+fn only_a_dispatched_and_keeps_a_branch_behind_an_unlisted_package() {
+    let blockers = |operator: &str| {
+        let work = tempfile::tempdir().unwrap();
+        let source = work.path().join("guardroot");
+        let library = work.path().join("library");
+        fs::create_dir(&library).unwrap();
+        package(
+            &source,
+            "guardroot",
+            "",
+            "export(run)\nS3method(Ops, flag)\n",
+            &format!(
+                "Ops.flag <- function(...) TRUE\nrun <- function(code) {{ flag <- structure(FALSE, class='flag'); if (flag {operator} requireNamespace('slinkerabsentguardfixture', quietly=TRUE)) eval(code) else 1L }}\n"
+            ),
+        );
+        install_package(&discover_r_home(), &source, &library);
+        let output = work.path().join("output");
+        let result = build(&source, &output, &library, &work.path().join("cache"), "1");
+        assert!(!result.status.success());
+        assert!(!output.exists());
+        String::from_utf8(result.stderr).unwrap()
+    };
+    let unlisted = "requireNamespace() names `slinkerabsentguardfixture`, which the DESCRIPTION of `guardroot` does not list";
+    let inside_the_branch = "eval() executable code and environment are not established";
+
+    let dispatched = blockers("&");
+    assert!(dispatched.contains(unlisted), "{dispatched}");
+    assert!(dispatched.contains(inside_the_branch), "{dispatched}");
+
+    let base = blockers("&&");
+    assert!(base.contains(unlisted), "{base}");
+    assert!(!base.contains(inside_the_branch), "{base}");
 }
 
 #[test]

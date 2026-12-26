@@ -61,7 +61,8 @@ const DEFINITIONS: &[&str] = &[
     "setValidity",
 ];
 
-pub(super) struct ClassUse {
+#[derive(Clone)]
+pub(super) struct FunctionUse {
     pub(super) node: NodeId,
     pub(super) package: PackageId,
     pub(super) binding: Option<BindingName>,
@@ -69,7 +70,7 @@ pub(super) struct ClassUse {
     pub(super) span: Option<Span>,
 }
 
-impl ClassUse {
+impl FunctionUse {
     fn calls_any_of(&self, functions: &[&str]) -> bool {
         self.function
             .as_ref()
@@ -100,13 +101,15 @@ fn describes_s4(binding: &str) -> bool {
 }
 
 impl<P: PackageProvider> AnalyzerState<P> {
-    pub(super) fn observe_external_class_use(&self, provider: PackageId, class_use: ClassUse) {
+    pub(super) fn observe_external_use(&self, provider: PackageId, function_use: FunctionUse) {
         if self.packages.name(provider) == "methods" {
-            self.observe_class_use(class_use);
+            self.observe_class_use(function_use);
+        } else {
+            self.observe_frame_use(provider, function_use);
         }
     }
 
-    pub(super) fn observe_class_use(&self, class_use: ClassUse) {
+    pub(super) fn observe_class_use(&self, class_use: FunctionUse) {
         if !class_use.calls_any_of(INDEPENDENT_OF_CLASSES) {
             self.class_uses.lock().push(class_use);
         }
@@ -185,7 +188,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
         Ok(())
     }
 
-    fn imports_generic(&self, class_use: &ClassUse) -> Result<bool> {
+    fn imports_generic(&self, class_use: &FunctionUse) -> Result<bool> {
         Ok(self
             .packages
             .index(class_use.package)?
@@ -222,7 +225,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
         Ok(None)
     }
 
-    fn with_imports(
+    pub(super) fn with_imports(
         &self,
         packages: impl IntoIterator<Item = PackageId>,
         follow: impl Fn(PackageId) -> bool,

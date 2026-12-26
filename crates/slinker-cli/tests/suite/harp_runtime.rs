@@ -150,10 +150,18 @@ fn relocation_verifier_rejects_syntactically_valid_unplanned_changes() {
     );
 
     let original = "f <- function(x) pkg::g(x)";
-    let sites = [site(original, "pkg::g", "base::get(\"g\", envir = e)")];
-    let deparsed = worker.normalize(&splice(original, &sites));
-    assert!(deparsed.contains("(base::get(\"g\", envir = e))(x)"));
-    reject(&mut worker, original, &deparsed, &sites, UNPLANNED);
+    let replacement = "base::get(\"g\", envir = e)";
+    let sites = [site(original, "pkg::g", replacement)];
+    let rewritten = splice(original, &sites);
+    let parenthesized = format!("({replacement})");
+    assert!(!worker.normalize(&rewritten).contains(&parenthesized));
+    reject(
+        &mut worker,
+        original,
+        &rewritten.replace(replacement, &parenthesized),
+        &sites,
+        UNPLANNED,
+    );
 
     reject(
         &mut worker,
