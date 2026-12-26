@@ -19,7 +19,7 @@ use super::s4::FunctionUse;
 use super::state::{AnalyzerState, Caller, NativeCallbackContext, ParsedSite, SettledProgram};
 use crate::Result;
 use crate::analysis::{EdgeKind, Need, NodeId, RejectCode};
-use crate::ir::NamespaceOperation;
+use crate::ir::{NamespaceOperation, PackageQuestion};
 use crate::package::BindingName;
 use crate::package::EnvironmentLabel;
 use crate::package::PackageRole;
@@ -313,12 +313,8 @@ impl<P: PackageProvider> AnalyzerState<P> {
             ..
         }: Caller<'_>,
         call: &CallSite,
-        name: Option<&str>,
+        name: &str,
     ) {
-        let Some(name) = name else {
-            self.dynamic_package_name(caller, call);
-            return;
-        };
         self.reflection
             .lock()
             .loaded_queries
@@ -1205,6 +1201,10 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     target,
                 );
                 match provider.as_str() {
+                    "utils"
+                        if external_binding.as_str() == "packageVersion"
+                            && static_string_arg(call).is_none()
+                            && self.asked_while_running(site, call, PackageQuestion::Version) => {}
                     "utils" => self.utils_call(caller, call)?,
                     "methods"
                         if matches!(
@@ -1308,6 +1308,12 @@ impl<P: PackageProvider> AnalyzerState<P> {
             "library" | "require" => {
                 self.attachment_call(site.source, from, current, call)?;
             }
+            "requireNamespace"
+                if static_string_arg(call).is_none()
+                    && self.asked_while_running(site, call, PackageQuestion::CanBeLoaded) => {}
+            "asNamespace"
+                if static_string_arg(call).is_none()
+                    && self.namespace_asked_while_running(site, parsed, call)? => {}
             "requireNamespace" => {
                 self.namespace_operation(caller, parsed, call, NamespaceCall::Require)?;
             }
@@ -1375,13 +1381,16 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     Some(StaticArg::String(name)) => Some(name.clone()),
                     _ => None,
                 };
-                self.loaded_query(caller, call, name.as_deref());
+                match name {
+                    Some(name) => self.loaded_query(caller, call, &name),
+                    None => self.dynamic_question(site, call, PackageQuestion::IsLoaded),
+                }
             }
             "%in%" => {
                 if let Some(name) =
                     self.loaded_membership(current, image, lexical_environment, parsed, call)?
                 {
-                    self.loaded_query(caller, call, Some(&name));
+                    self.loaded_query(caller, call, &name);
                 }
             }
             "attachNamespace" | "unloadNamespace" => {
@@ -1416,10 +1425,18 @@ impl<P: PackageProvider> AnalyzerState<P> {
         call: &CallSite,
     ) -> Result<()> {
         let (code, message) = match call.callee.as_str() {
-            ".libPaths" if !self.is_root(site.package) && call.arg_count() == 0 => (
-                RejectCode::DynamicPackageDiscovery,
-                ".libPaths() lets Linked code look for packages whose installation is removed",
-            ),
+            ".libPaths"
+                if !self.is_root(site.package)
+                    && call.arg_count() == 0
+                    && !expression
+                        .library_searches_after_unloaded
+                        .contains(&call.span) =>
+            {
+                (
+                    RejectCode::DynamicPackageDiscovery,
+                    ".libPaths() lets Linked code look for packages whose installation is removed",
+                )
+            }
             "sys.function" if call.arg_count() > 0 => (
                 RejectCode::SemanticAmbiguity,
                 "sys.function() with a frame argument can call its caller with arguments no visible call passes",

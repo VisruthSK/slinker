@@ -7,9 +7,7 @@ use crate::analysis::{Need, NodeId, RejectCode};
 use crate::package::{
     BindingName, EnvironmentLabel, PackageId, PackageName, PackageProvider, PackageRole,
 };
-use crate::syntax::{
-    CallSite, OptionSetting, ParsedExpression, ParsedRFile, Span, StaticArg, TextRange,
-};
+use crate::syntax::{CallSite, OptionSetting, ParsedExpression, ParsedRFile, Span, StaticArg};
 use std::collections::BTreeSet;
 use std::str::FromStr;
 
@@ -253,7 +251,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
         let span = call.span.in_source(site.source);
         if call.callee == "getOption" {
             let query = self.option_query(site, expression, call)?;
-            let lookup = self.lookup_name(site, call);
+            let lookup = self.written_callee(site.source, call);
             self.record_option_read(
                 site.node,
                 site.package,
@@ -394,18 +392,6 @@ impl<P: PackageProvider> AnalyzerState<P> {
             }
         }
         Ok(false)
-    }
-
-    fn lookup_name(&self, site: ParsedSite<'_>, call: &CallSite) -> Option<Span> {
-        let parses = self.parses.lock();
-        let text = &parses.sources().get(&site.source)?.text;
-        let written = text.get(call.span.start..)?;
-        ["getOption", "base::getOption"]
-            .into_iter()
-            .find(|name| written.starts_with(&format!("{name}(")))
-            .map(|name| {
-                TextRange::new(call.span.start, call.span.start + name.len()).in_source(site.source)
-            })
     }
 
     fn has_external_package(&self) -> bool {
