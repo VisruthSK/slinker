@@ -256,7 +256,7 @@ pub fn save_report(
     let path = directory.join(format!("{package}.json"));
     let save = || {
         fs::create_dir_all(&directory)?;
-        let one_writer = fs::File::create(directory.join(".lock"))?;
+        let one_writer = fs::File::create(directory.with_extension("lock"))?;
         one_writer.lock()?;
         let mut file = tempfile::NamedTempFile::new_in(&directory)?;
         file.write_all(report)?;
