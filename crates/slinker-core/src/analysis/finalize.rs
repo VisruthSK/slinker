@@ -95,6 +95,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
             }
         }
         self.finalize_s4()?;
+        self.finalize_external_callers()?;
         self.settle_member_calls()?;
         self.settle_environment_writes();
         self.finalize_process_observations()?;
@@ -402,7 +403,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                             (Some(definition), Some(shape))
                                 if definition.source.environment == namespace_label
                                     && !binding.object.has_attributes
-                                    && !binding.object.source_alters_body =>
+                                    && !binding.object.source_alters_closure =>
                             {
                                 MaterializedSlot::Source(
                                     CodeIr::new(
@@ -854,7 +855,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
             }
             SourceKey::Closure { .. } => return None,
         };
-        if object.source_alters_body {
+        if object.source_alters_closure {
             return None;
         }
         let closure = object.closure.as_ref()?;
