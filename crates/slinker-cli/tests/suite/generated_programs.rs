@@ -35,6 +35,25 @@ enum Expression {
     Describe(Class, Box<Expression>),
     Signal(Signal, Box<Expression>),
     Inlined(Inlined, Box<Expression>),
+    Idiom(Idiom, Box<Expression>, Box<Expression>),
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Idiom {
+    AssignOutward,
+    PrivateTally,
+    OnExit,
+    Switch,
+    SwitchFallsThrough,
+    Missing,
+    MatchArgument,
+    StoredFunction,
+    StoredByName,
+    ErrorThenFinally,
+    ReplacePart,
+    ReplaceNestedPart,
+    Print,
+    Format,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -118,6 +137,25 @@ fn inlined() -> impl Strategy<Value = Inlined> {
     ]
 }
 
+fn idiom() -> impl Strategy<Value = Idiom> {
+    proptest::sample::select(vec![
+        Idiom::AssignOutward,
+        Idiom::PrivateTally,
+        Idiom::OnExit,
+        Idiom::Switch,
+        Idiom::SwitchFallsThrough,
+        Idiom::Missing,
+        Idiom::MatchArgument,
+        Idiom::StoredFunction,
+        Idiom::StoredByName,
+        Idiom::ErrorThenFinally,
+        Idiom::ReplacePart,
+        Idiom::ReplaceNestedPart,
+        Idiom::Print,
+        Idiom::Format,
+    ])
+}
+
 fn expression() -> impl Strategy<Value = Expression> {
     let leaf = prop_oneof![
         2 => Just(Expression::First),
@@ -145,7 +183,8 @@ fn expression() -> impl Strategy<Value = Expression> {
             1 => (one.clone(), one.clone()).prop_map(|(kept, with)| Expression::Captured(kept, with)),
             2 => (class, one.clone()).prop_map(|(class, value)| Expression::Describe(class, value)),
             1 => (signal, one.clone()).prop_map(|(signal, value)| Expression::Signal(signal, value)),
-            3 => (inlined(), one).prop_map(|(name, with)| Expression::Inlined(name, with)),
+            3 => (inlined(), one.clone()).prop_map(|(name, with)| Expression::Inlined(name, with)),
+            6 => (idiom(), one.clone(), one).prop_map(|(idiom, left, right)| Expression::Idiom(idiom, left, right)),
         ]
     })
 }
@@ -222,6 +261,47 @@ impl Scope<'_> {
     }
 }
 
+impl Idiom {
+    fn render(self, own: &str, left: &str, right: &str) -> String {
+        match self {
+            Self::AssignOutward => format!(
+                "(function() {{ kept <- {left}; change <- function(new) kept <<- list(kept, new); change({right}); kept }})()"
+            ),
+            Self::PrivateTally => format!("list({own}_tally({left}), {own}_tally({right}))"),
+            Self::OnExit => format!(
+                "(function() {{ on.exit(cat(\"left\", bump(), \"\\n\")); on.exit(state_note({right}), add = TRUE); {left} }})()"
+            ),
+            Self::Switch => format!(
+                "(function(value) switch(class(value)[[1L]], numeric = {left}, list = {right}, \"other\"))({right})"
+            ),
+            Self::SwitchFallsThrough => {
+                format!("switch(\"first\", first = , second = {left}, {right})")
+            }
+            Self::Missing => format!(
+                "(function(given, other) {{ inner <- function(passed) missing(passed); if (missing(given)) list(inner(given), {left}) else other }})(other = {right})"
+            ),
+            Self::MatchArgument => format!(
+                "(function(kind = c(\"left\", \"right\")) {{ kind <- match.arg(kind); list(kind, {left}, {right}) }})()"
+            ),
+            Self::StoredFunction => format!("{own}_table$keep({left}, {right})"),
+            Self::StoredByName => format!("{own}_table[[\"apply\"]]({left})"),
+            Self::ErrorThenFinally => format!(
+                "tryCatch({{ {left}; stop(\"inside\") }}, error = function(error) list(conditionMessage(error), {right}), finally = cat(\"finally\", bump(), \"\\n\"))"
+            ),
+            Self::ReplacePart => format!(
+                "(function(held) {{ part(held) <- {left}; part(held, \"other\") <- {right}; held }})(list())"
+            ),
+            Self::ReplaceNestedPart => format!(
+                "(function(held) {{ part(held$inner) <- {left}; names(held)[[1L]] <- \"renamed\"; held }})(list(inner = list(1)))"
+            ),
+            Self::Print => {
+                format!("print(structure(list({left}, {right}), class = c(\"shown\", \"listed\")))")
+            }
+            Self::Format => format!("format(structure(list({left}), class = \"shown\"))"),
+        }
+    }
+}
+
 fn render(expression: &Expression, scope: Scope<'_>) -> String {
     let text = |inner: &Expression| render(inner, scope);
     match expression {
@@ -282,6 +362,7 @@ fn render(expression: &Expression, scope: Scope<'_>) -> String {
                 format!("list({}, {})", name.name(), text(with))
             }
         }
+        Expression::Idiom(idiom, left, right) => idiom.render(scope.own, &text(left), &text(right)),
     }
 }
 
@@ -316,7 +397,9 @@ impl Package {
 }
 
 fn render_package(package: &Package, own: &str, linked: usize) -> String {
-    let mut code = String::new();
+    let mut code = format!(
+        "{own}_tally <- local({{\n  seen <- 0\n  function(value) {{\n    seen <<- seen + 1\n    list(seen, value)\n  }}\n}})\n{own}_table <- list(\n  keep = function(left, right) list(\"{own}\", left, right),\n  apply = describe\n)\n"
+    );
     for (name, replacement) in &package.replaced {
         let value = match replacement {
             Replacement::SameKind if name.is_function() => {
@@ -362,6 +445,19 @@ bump <- function() {
   state$count
 }
 count <- function() state$count
+state_note <- function(value) {
+  state$noted <- value
+  invisible(value)
+}
+`part<-` <- function(object, name = "part", value) {
+  object[[name]] <- list(value)
+  object
+}
+print.shown <- function(x, ...) {
+  cat("shown", length(unclass(x)), format(x), "\n")
+  invisible(x)
+}
+format.shown <- function(x, ...) paste(state$count, class(x)[[1L]])
 describe <- function(value) UseMethod("describe")
 describe.default <- function(value) list("default", unclass(value))
 describe.dot <- function(value) list("dot", unclass(value))
@@ -444,13 +540,13 @@ impl Program {
         Rendered {
             linked: (
                 format!(
-                    "export({linked}, bump, count, describe{shared})\nS3method(describe, default)\nS3method(describe, dot)\n"
+                    "export({linked}, bump, count, describe, state_note, \"part<-\"{shared})\nS3method(print, shown)\nS3method(format, shown)\nS3method(describe, default)\nS3method(describe, dot)\n"
                 ),
                 linked_code,
             ),
             root: (
                 format!(
-                    "importFrom(linkdep, {linked}, bump, describe{shared})\nexport({}, {linked}, peek)\nS3method(describe, dash)\n",
+                    "importFrom(linkdep, {linked}, bump, describe, state_note, \"part<-\"{shared})\nexport({}, {linked}, peek)\nS3method(describe, dash)\n",
                     root.join(", ")
                 ),
                 format!(
