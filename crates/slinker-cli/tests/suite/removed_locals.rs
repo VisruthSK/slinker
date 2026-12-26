@@ -237,11 +237,7 @@ fn a_method_that_changes_its_callers_variables_uncovers_the_namespace_binding() 
 
 #[test]
 fn a_callback_that_changes_its_callers_variables_uncovers_the_namespace_binding() {
-    for call in [
-        "change()",
-        "do.call(change, list())",
-        "{ held <- list(change); held[[1]]() }",
-    ] {
+    for call in ["change()", "{ held <- list(change); held[[1]]() }"] {
         let fixture = fixture(&format!(
             "fn <- function(x) 'namespace'\nrun <- function(change) {{ fn <- function(x) 'local'; {call}; fn(1) }}\n"
         ));

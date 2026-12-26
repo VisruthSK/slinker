@@ -316,14 +316,14 @@ fn hides_its_function(call: &CallSite) -> bool {
         })
 }
 
-fn applies_an_unknown_function(call: &CallSite, formal: &str, position: usize) -> bool {
+fn applies_an_unknown_function(call: &CallSite) -> bool {
     let applied = call
         .arguments
         .iter()
-        .find(|argument| argument.name.as_deref() == Some(formal))
+        .find(|argument| argument.name.as_deref() == Some("FUN"))
         .or_else(|| {
             call.arguments
-                .get(position)
+                .get(1)
                 .filter(|argument| argument.name.is_none())
         });
     applied.is_none_or(|argument| {
@@ -544,11 +544,8 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 !self.packages.is_platform(*package)
                     && self.external_may_observe_caller(*package, binding)?
             }
-            Some(Resolution::Static(BindingTarget::Base)) if call.callee == "do.call" => {
-                applies_an_unknown_function(call, "what", 0)
-            }
             Some(Resolution::Static(BindingTarget::Base)) if call.callee == "forceAndCall" => {
-                applies_an_unknown_function(call, "FUN", 1)
+                applies_an_unknown_function(call)
             }
             _ => false,
         })
