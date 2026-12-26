@@ -72,15 +72,20 @@ fn an_inline_claim_takes_a_queued_key_and_the_queued_task_then_skips_it() {
 fn a_claim_by_another_thread_must_be_awaited() {
     let machine = std::sync::Arc::new(Machine::<u32>::default());
     assert_eq!(machine.claim(&7), Claim::Mine);
+    let released = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (refused, was_refused) = std::sync::mpsc::channel();
     let waiter = {
         let machine = std::sync::Arc::clone(&machine);
+        let released = std::sync::Arc::clone(&released);
         std::thread::spawn(move || {
-            assert_eq!(machine.claim(&7), Claim::Wait);
+            refused.send(machine.claim(&7)).unwrap();
             machine.wait_done(&7);
+            assert!(released.load(std::sync::atomic::Ordering::SeqCst));
             machine.claim(&7)
         })
     };
-    std::thread::sleep(std::time::Duration::from_millis(20));
+    assert_eq!(was_refused.recv().unwrap(), Claim::Wait);
+    released.store(true, std::sync::atomic::Ordering::SeqCst);
     machine.release_claim(&7);
     assert_eq!(waiter.join().unwrap(), Claim::AlreadyDone);
 }

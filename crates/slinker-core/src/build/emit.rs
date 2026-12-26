@@ -2,7 +2,7 @@ use super::BuildContextError;
 use super::relocated::RelocatedCode;
 use crate::ir::{
     BindingId, BindingName, CodeForm, CodeId, ExternalBindingAccess, GenericHome, ImportSlotIr,
-    LinkBindingState, Namespace, NamespaceActivationIr, PackageId, PayloadBundleIr,
+    LinkBindingState, Namespace, NamespaceActivationIr, NamespaceLoad, PackageId, PayloadBundleIr,
     PayloadDependency, ProgramIr, RegisteredNamespace, S3RegistrationId,
 };
 use crate::package::BindingOrigin;
@@ -74,6 +74,9 @@ pub(super) fn generate_r_source(
     );
     for namespace in filled_namespaces(program) {
         emit!(out, "{}", names_table(program, namespace));
+    }
+    for activation in program.activations() {
+        emit_activation(&mut out, program, activation);
     }
     emit_bootstrap(&mut out, program);
     out.push_str("})\n");
@@ -303,24 +306,9 @@ fn function_definition<'a>(
 fn emit_bootstrap(out: &mut String, program: &ProgramIr) {
     let root = program.root_namespace();
     out.push_str("bootstrap <- function(libname, pkgname) {\n  root <- asNamespace(pkgname)\n  .slinker_check_target()\n");
-    out.push_str("  on.exit(.slinker_unregister(), add = TRUE)\n");
-    for activation in program.activations() {
-        let package = program.package(program.namespace(activation.namespace).package);
-        let identity = package.identity();
-        emit!(
-            out,
-            "  namespaces[[{key}]] <- .slinker_new_namespace({key}, {}, {})",
-            r_string(&identity.name),
-            r_string(identity.version.as_ref()),
-            key = r_string(package.registered_namespace().as_str()),
-        );
-    }
-    for activation in program.activations() {
-        emit_external_loads(out, program, &activation.external_loads);
-        emit_activation(out, program, activation);
-    }
-    emit_external_loads(out, program, program.root_artifact().load.external_loads());
+    emit_loads(out, program, program.root_artifact().load.loads_first());
     let root_name = r_string(&program.package(root.package).identity().name);
+    out.push_str("  .slinker_registered({\n");
     emit!(out, "  .slinker_import(root, {root_name})");
     if root_sysdata_functions(program).next().is_some() {
         emit!(out, "  .slinker_define(root, functions[[{root_name}]])");
@@ -342,7 +330,7 @@ fn emit_bootstrap(out: &mut String, program: &ProgramIr) {
             s3_matrix(program, &root.s3_registrations, S3Column4::Original)
         );
     }
-    out.push_str("  .slinker_unregister()\n");
+    out.push_str("  })\n");
     if program.root_artifact().on_load.is_some() {
         emit!(
             out,
@@ -354,17 +342,23 @@ fn emit_bootstrap(out: &mut String, program: &ProgramIr) {
     out.push_str("}\n");
 }
 
-fn emit_external_loads(out: &mut String, program: &ProgramIr, packages: &[PackageId]) {
-    if !packages.is_empty() {
-        emit!(
-            out,
-            "  .slinker_load_external({}, libname, pkgname)",
-            r_vector(
-                packages
-                    .iter()
-                    .map(|package| program.package(*package).identity().name.as_str())
-            )
-        );
+fn emit_loads(out: &mut String, program: &ProgramIr, loads: &[NamespaceLoad]) {
+    for load in loads {
+        match load {
+            NamespaceLoad::Linked(namespace) => {
+                let package = program.package(program.namespace(*namespace).package);
+                emit!(
+                    out,
+                    "  .slinker_load({})",
+                    r_string(package.registered_namespace().as_str())
+                );
+            }
+            NamespaceLoad::External(package) => emit!(
+                out,
+                "  .slinker_load_external({})",
+                r_string(&program.package(*package).identity().name)
+            ),
+        }
     }
 }
 
@@ -374,9 +368,13 @@ fn emit_activation(out: &mut String, program: &ProgramIr, activation: &Namespace
     let name = &package.identity().name;
     emit!(
         out,
-        "  local({{\n    ns <- namespaces[[{}]]",
-        r_string(package.registered_namespace().as_str())
+        "activations[[{}]] <- list(name = {}, version = {}, activate = function(ns) {{",
+        r_string(package.registered_namespace().as_str()),
+        r_string(name),
+        r_string(package.identity().version.as_ref())
     );
+    emit_loads(out, program, &activation.loads_first);
+    out.push_str("  .slinker_registered({\n");
     for native in &activation.native_loads {
         let symbols = native
             .symbols
@@ -423,7 +421,7 @@ fn emit_activation(out: &mut String, program: &ProgramIr, activation: &Namespace
     }
     emit!(
         out,
-        "    .slinker_activate(ns, {}, {}, {}, {}, {})\n  }})",
+        "    .slinker_activate(ns, {}, {}, {}, {}, {})\n  }})\n}})",
         r_vector(activation.exports.names().iter().map(BindingName::as_str)),
         s3_matrix(program, &namespace.s3_registrations, S3Column4::Registry),
         s3_matrix(program, &namespace.s3_registrations, S3Column4::Original),
@@ -492,7 +490,7 @@ pub(super) fn namespace_expression(program: &ProgramIr, package: PackageId) -> R
     RExpr::new(match program.package(package).registered_namespace() {
         RegisteredNamespace::Package(name) => format!("base::asNamespace({})", r_string(name)),
         RegisteredNamespace::Private(key) => format!(
-            "base::asNamespace({})[[{}]][[\"namespaces\"]][[{}]]",
+            "base::asNamespace({})[[{}]][[\".slinker_load\"]]({})",
             r_string(&root.identity().name),
             r_string(ROOT_RUNTIME_BINDING),
             r_string(key.as_str())

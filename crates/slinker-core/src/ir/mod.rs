@@ -343,7 +343,10 @@ pub struct Relocation {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum BindingLookup {
-    Exported { name: BindingName },
+    Exported {
+        exporter: PackageId,
+        name: BindingName,
+    },
     Internal,
 }
 
@@ -354,7 +357,7 @@ pub enum RelocationTarget {
         lookup: BindingLookup,
     },
     RequireNamespace {
-        result: bool,
+        loaded: Option<PackageId>,
     },
     Namespace {
         package: PackageId,
@@ -445,11 +448,17 @@ pub struct RootDynLibIr {
 #[derive(Clone, Debug)]
 pub struct NamespaceActivationIr {
     pub namespace: NamespaceId,
-    pub external_loads: Vec<PackageId>,
+    pub loads_first: Vec<NamespaceLoad>,
     pub on_load: Option<BindingId>,
     pub native_loads: Vec<LinkedNativeLoadIr>,
     pub exports: ExportTable,
     pub removed_bindings: Vec<BindingName>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NamespaceLoad {
+    Linked(NamespaceId),
+    External(PackageId),
 }
 
 #[derive(Clone, Debug)]
@@ -465,7 +474,7 @@ pub struct RootArtifactIr {
 pub struct RootLoadIr {
     namespace_imports: Vec<ImportBindingIr>,
     namespace_s3: Vec<S3RegistrationId>,
-    external_loads: Vec<PackageId>,
+    loads_first: Vec<NamespaceLoad>,
     bootstrap_s3: Vec<S3RegistrationId>,
 }
 
@@ -478,8 +487,8 @@ impl RootLoadIr {
         &self.namespace_s3
     }
 
-    pub fn external_loads(&self) -> &[PackageId] {
-        &self.external_loads
+    pub fn loads_first(&self) -> &[NamespaceLoad] {
+        &self.loads_first
     }
 
     pub fn bootstrap_s3(&self) -> &[S3RegistrationId] {
@@ -942,14 +951,14 @@ impl ProgramBuilder {
         registration
     }
 
-    pub fn root_load(&self, root: NamespaceId, external_loads: Vec<PackageId>) -> RootLoadIr {
+    pub fn root_load(&self, root: NamespaceId, loads_first: Vec<NamespaceLoad>) -> RootLoadIr {
         let owner = &self.namespaces[root.index()];
         let bootstrap_registers_unlisted_methods =
-            !external_loads.is_empty() || self.activation_registers_unlisted_methods();
+            loads_an_external(&loads_first) || self.activation_registers_unlisted_methods();
         let mut load = RootLoadIr {
             namespace_imports: Vec::new(),
             namespace_s3: Vec::new(),
-            external_loads,
+            loads_first,
             bootstrap_s3: Vec::new(),
         };
         for (local, slot) in &owner.imports {
@@ -994,7 +1003,7 @@ impl ProgramBuilder {
     fn activation_registers_unlisted_methods(&self) -> bool {
         self.activations
             .iter()
-            .any(|activation| activation.on_load.is_some() || !activation.external_loads.is_empty())
+            .any(|activation| activation.on_load.is_some() || loads_an_external(&activation.loads_first))
             || self.payload_bundles.iter().any(|bundle| {
                 bundle
                     .dependencies
@@ -1309,4 +1318,10 @@ impl ProvenanceIr {
     pub fn missing_packages(&self) -> impl Iterator<Item = NodeId> + '_ {
         self.graph.missing_packages()
     }
+}
+
+fn loads_an_external(loads: &[NamespaceLoad]) -> bool {
+    loads
+        .iter()
+        .any(|load| matches!(load, NamespaceLoad::External(_)))
 }

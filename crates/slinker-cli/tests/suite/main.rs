@@ -14,6 +14,7 @@ mod delayed_bindings;
 mod dependency_images;
 mod existing_generics;
 mod external_callers;
+mod first_use;
 mod frontend;
 mod function_bodies;
 mod function_environments;

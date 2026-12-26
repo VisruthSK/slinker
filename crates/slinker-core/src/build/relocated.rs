@@ -94,24 +94,23 @@ impl Replacement {
     fn planned(program: &ProgramIr, target: &RelocationTarget) -> Self {
         match target {
             RelocationTarget::Binding { target, lookup } => Self::expression(match lookup {
-                BindingLookup::Exported { name } => RExpr::new(format!(
+                BindingLookup::Exported { exporter, name } => RExpr::new(format!(
                     "base::getExportedValue({}, {})",
-                    namespace_expression(
-                        program,
-                        program
-                            .namespace(program.binding_namespace(*target))
-                            .package
-                    ),
+                    namespace_expression(program, *exporter),
                     r_string(name),
                 )),
                 BindingLookup::Internal => namespace_get(program, *target),
             }),
-            RelocationTarget::RequireNamespace { result } => {
-                Self::expression(RExpr::from(if *result {
-                    "base::invisible(TRUE)"
-                } else {
-                    "base::invisible(FALSE)"
-                }))
+            RelocationTarget::RequireNamespace { loaded } => {
+                Self::expression(loaded.map_or_else(
+                    || RExpr::from("base::invisible(FALSE)"),
+                    |package| {
+                        RExpr::new(format!(
+                            "base::invisible(base::tryCatch({{ {}; TRUE }}, error = function(e) FALSE))",
+                            namespace_expression(program, package)
+                        ))
+                    },
+                ))
             }
             RelocationTarget::Namespace { package, .. }
             | RelocationTarget::NamespaceArgument { package } => {
