@@ -440,7 +440,7 @@ fn translate_index(
         &declarations.declarations,
     ));
     issues.extend(rebound_dispatch_state(index, &expressions, &function_calls));
-    issues.extend(shadowed_assignments(context, &expressions));
+    issues.extend(shadowed_assignments(context, root, &expressions));
     issues.extend(shadowed_control_forms(
         context,
         &nodes,
@@ -846,6 +846,7 @@ fn shadowed_control_forms(
 
 fn shadowed_assignments(
     context: &OakParseContext,
+    root: &RRoot,
     expressions: &[AnyRExpression],
 ) -> Vec<SemanticIssue> {
     expressions
@@ -860,7 +861,11 @@ fn shadowed_assignments(
                 "<<-" | "->>" => "<<-",
                 _ => return None,
             };
-            (!context.resolves_to_base(name)).then(|| SemanticIssue {
+            let runs_after_install = || {
+                !statement_expressions(&root.statements())
+                    .any(|statement| statement.syntax() == expression.syntax())
+            };
+            (!context.resolves_to_base(name) && runs_after_install()).then(|| SemanticIssue {
                 kind: SemanticIssueKind::UnsupportedControl,
                 message: format!(
                     "`{name}` is not base R's here, so slinker cannot tell what this assignment does"
