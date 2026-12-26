@@ -8,6 +8,7 @@ pub use library::RemovedPackage;
 pub use suite::{Evidence, Exclusion, Expectation, Scope, ScriptRun, State, TestRun};
 
 use crate::build::BuildReport;
+use crate::ir::DroppedImports;
 use crate::package::{Digest, tree_digest};
 use crate::session::{SessionError, SessionOptions, SourceSession};
 use crate::source::{SourcePackageError, SourcePackageSnapshot, StagingError, install_source};
@@ -294,7 +295,8 @@ pub fn verify(
         libraries: vec![dependencies.directory().to_path_buf()],
         ..options.clone()
     };
-    SourceSession::prepare(staged.snapshot.root(), &build, r_home.clone())?.build(&artifact)?;
+    let dropped =
+        SourceSession::prepare(staged.snapshot.root(), &build, r_home.clone())?.build(&artifact)?;
     let digest = tree_digest(&artifact).map_err(SessionError::from)?;
     let description = Description::parse(&fs::read_to_string(artifact.join("DESCRIPTION"))?);
     let split = dependencies.split(
@@ -322,6 +324,7 @@ pub fn verify(
         generated,
         present,
         removed: &split.packages,
+        dropped,
     };
     let mut runs = Vec::new();
     let compared = installed.compare(&mut runs);
@@ -357,14 +360,17 @@ struct Installed<'a> {
     generated: PathBuf,
     present: [PathBuf; 2],
     removed: &'a [RemovedPackage],
+    dropped: DroppedImports,
 }
 
 impl Installed<'_> {
     fn compare(&self, history: &mut Vec<TestRun>) -> Result<Vec<StateReport>, VerifyError> {
         let unloaded = self.passing_original(State::Installed, history)?;
-        let uses = self
-            .suite
-            .uses(&searched(&self.original, &self.present), self.removed)?;
+        let uses = self.suite.uses(
+            &searched(&self.original, &self.present),
+            self.removed,
+            &self.dropped,
+        )?;
         let mut states = Vec::new();
         for state in State::ALL {
             let (oracle_state, dependencies) = match state {

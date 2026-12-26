@@ -70,7 +70,7 @@ slinker verify path/to/rootpkg --json --no-file
 
 Results from testthat are compared one by one: test, kind and message. That includes tests a script runs directly, without `test_check()`. Other scripts are compared by the output they print. Only memory addresses, temporary paths and printed time differences are ignored. testthat, the package's `Suggests` and every package named by `--external` or `--link` must be installed where slinker looks for packages. A package chosen with `--link` counts as a removed dependency.
 
-A test that uses a removed dependency itself is named in the report and left out. The rest still count. One that names the package, as in `pkg::name()`, is left out only with the dependency absent. One that calls a function by its bare name because the package imports it is left out in every state, since the generated package no longer has that import.
+A test that uses a removed dependency itself is named in the report and left out. The rest still count. One that names the package, as in `pkg::name()`, is left out only with the dependency absent. One that calls a function by its bare name because the package imports it is left out in every state when the generated package dropped that import, which it does when none of the package's own code needs it. A test that uses an import the generated package kept still counts.
 
 `verify` fails with an error when there is nothing to compare: the build is blocked or removes no dependency, the package has no tests, every test is skipped or left out, or the original fails its own tests or gives different results each time.
 

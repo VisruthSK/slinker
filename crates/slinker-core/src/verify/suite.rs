@@ -2,6 +2,7 @@ use super::VerifyError;
 use super::library::RemovedPackage;
 use super::process::{Finished, run_within};
 use crate::filesystem::copy_followed;
+use crate::ir::DroppedImports;
 use crate::package::PackageName;
 use regex::{Captures, Regex};
 use serde::Serialize;
@@ -325,6 +326,7 @@ impl Suite<'_> {
         &self,
         libraries: &[PathBuf],
         removed: &[RemovedPackage],
+        dropped: &DroppedImports,
     ) -> Result<Vec<Exclusion>, VerifyError> {
         let names = removed.iter().map(|removed| r_string(&removed.package));
         let execution = self.evaluate(
@@ -337,6 +339,8 @@ impl Suite<'_> {
                         .map(|library| r_string(&library.to_string_lossy())),
                 ),
                 r_vector(names),
+                r_vector(dropped.keys().map(|name| r_string(name))),
+                r_vector(dropped.values().map(|import| r_string(&import.package))),
             ],
             libraries,
         )?;

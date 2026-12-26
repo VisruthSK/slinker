@@ -210,6 +210,20 @@ pub enum ImportSlotIr {
     Removed(RemovedImportIr),
 }
 
+pub type DroppedImports = BTreeMap<BindingName, RemovedImportIr>;
+
+impl Namespace {
+    pub fn dropped_imports(&self) -> DroppedImports {
+        self.imports
+            .iter()
+            .filter_map(|(local, slot)| match slot {
+                ImportSlotIr::Removed(removed) => Some((local.clone(), removed.clone())),
+                ImportSlotIr::Bound(_) => None,
+            })
+            .collect()
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct RemovedImportIr {
     pub package: PackageName,

@@ -1,11 +1,6 @@
-function(package, libraries, removed, record) {
+function(package, libraries, removed, dropped, dropped_from, record) {
   .libPaths(libraries, include.site = FALSE)
-  imports <- getNamespaceImports(package)
-  imports <- imports[names(imports) %in% removed]
-  imported <- setNames(
-    rep(names(imports), lengths(imports)),
-    unlist(lapply(imports, names), use.names = FALSE)
-  )
+  imported <- setNames(dropped_from, dropped)
   kept <- c(getNamespaceExports(package), ls(asNamespace(package), all.names = TRUE))
   imported <- imported[!names(imported) %in% kept]
   naming <- c(

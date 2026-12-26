@@ -7,8 +7,8 @@ use std::fs;
 use std::process::{Command, Output};
 
 const LINKED: (&str, &str) = (
-    "export(twice, bump)\n",
-    "state <- new.env()\nstate$count <- 0\ntwice <- function(x) 2 * x\nbump <- function() {\n  state$count <- state$count + 1\n  state$count\n}\n",
+    "export(twice, unused, bump)\n",
+    "state <- new.env()\nstate$count <- 0\ntwice <- function(x) 2 * x\nunused <- function() 1\nbump <- function() {\n  state$count <- state$count + 1\n  state$count\n}\n",
 );
 const ROOT: (&str, &str) = (
     "export(four, bump)\n",
@@ -272,10 +272,10 @@ fn verify_saves_every_failed_test_from_both_packages() {
 }
 
 #[test]
-fn verify_leaves_out_tests_that_use_what_the_root_imports_from_a_removed_package() {
+fn verify_leaves_out_only_tests_that_use_an_import_the_generated_package_dropped() {
     let fixture = package(
         (
-            "importFrom(linkdep, twice)\nimportFrom(linkdep, bump)\nexport(four, bump)\n",
+            "importFrom(linkdep, twice)\nimportFrom(linkdep, unused)\nimportFrom(linkdep, bump)\nexport(four, bump)\n",
             "four <- function() twice(2)\n",
         ),
         &[
@@ -285,6 +285,7 @@ fn verify_leaves_out_tests_that_use_what_the_root_imports_from_a_removed_package
                 "test_that('own', expect_equal(four(), 4))\n\
                  test_that('exported', expect_true(bump() > 0))\n\
                  test_that('imported', expect_equal(twice(2), 4))\n\
+                 test_that('dropped', expect_equal(unused(), 1))\n\
                  test_that('replaced', {\n  local_mocked_bindings(twice = function(x) 5)\n  expect_true(four() > 0)\n})\n",
             ),
             (
@@ -296,20 +297,14 @@ fn verify_leaves_out_tests_that_use_what_the_root_imports_from_a_removed_package
     let verified = verify(&fixture, &["--json"]);
     verified.assert_succeeds();
     for state in verified.json()["states"].as_array().expect("states") {
-        assert_eq!(state["compared"], 3, "{state:#}");
+        assert_eq!(state["compared"], 5, "{state:#}");
         let excluded: Vec<_> = state["excluded"]
             .as_array()
             .expect("exclusions")
             .iter()
             .map(|each| (each["test"].as_str(), each["import"].as_str()))
             .collect();
-        assert_eq!(
-            excluded,
-            [
-                (Some("imported"), Some("twice")),
-                (Some("replaced"), Some("twice"))
-            ]
-        );
+        assert_eq!(excluded, [(Some("dropped"), Some("unused"))]);
     }
 }
 
