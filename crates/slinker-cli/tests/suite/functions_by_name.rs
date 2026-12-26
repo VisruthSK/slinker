@@ -267,6 +267,7 @@ fn a_test_that_does_not_cover_the_use_does_not_accept_it() {
             "{ check <- function() stopifnot(is.function(given)); lapply(1, given) }",
             "{ stopifnot <- function(...) NULL; stopifnot(is.function(given)); lapply(1, given) }",
             "{ quote(stopifnot(is.function(given))); lapply(1, given) }",
+            "{ return <- function(...) NULL; if (!is.function(given)) return(1); lapply(1, given) }",
             "{ stopifnot(is.character(given)); lapply(1, given) }",
         ],
         |_| String::new(),

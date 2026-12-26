@@ -1,10 +1,11 @@
-use super::census::{IfRegion, node_range};
+use super::census::{IfRegion, node_range, statement_expressions};
 use super::context::OakParseContext;
+use super::enclosures::call_name;
 use super::proofs::is_base_call;
 use crate::syntax::facts::{CallSite, Calls, FixedNames, LexicalBindingId, StaticArg};
 use crate::syntax::source::TextRange;
 use air_r_syntax::{AnyRExpression, RBinaryExpression, RSyntaxKind};
-use biome_rowan::{AstNode, AstNodeList};
+use biome_rowan::AstNode;
 use oak_semantic::semantic_index::SemanticIndex;
 
 pub(super) fn mark_checked_functions(
@@ -27,7 +28,7 @@ pub(super) fn mark_checked_functions(
     for expression in expressions {
         match expression {
             AnyRExpression::RBinaryExpression(binary) => checks.in_right_operand(binary),
-            AnyRExpression::RBracedExpressions(_) => {
+            AnyRExpression::RBracedStatements(_) => {
                 checks.after_statements(expression, if_regions);
             }
             _ => {}
@@ -58,7 +59,7 @@ struct Checks<'a> {
     found: Vec<Check>,
 }
 
-impl Checks<'_> {
+impl<'a> Checks<'a> {
     fn in_branches(&mut self, region: &IfRegion) {
         if !self.is_base_syntax("if", &region.condition) {
             return;
@@ -86,14 +87,14 @@ impl Checks<'_> {
     }
 
     fn after_statements(&mut self, block: &AnyRExpression, if_regions: &[IfRegion]) {
-        let AnyRExpression::RBracedExpressions(braces) = block else {
+        let AnyRExpression::RBracedStatements(braces) = block else {
             return;
         };
         if !self.is_base_syntax("{", block) {
             return;
         }
         let end = node_range(block).end;
-        for statement in braces.expressions().iter() {
+        for statement in statement_expressions(&braces.statements()) {
             let span = node_range(&statement);
             let rest = TextRange::new(span.end, end);
             if let AnyRExpression::RIfStatement(branches) = &statement {
@@ -203,15 +204,21 @@ impl Checks<'_> {
             return false;
         };
         match statement {
-            AnyRExpression::RBracedExpressions(braces) => {
+            AnyRExpression::RBracedStatements(braces) => {
                 self.is_base_syntax("{", statement)
-                    && self.never_finishes(&braces.expressions().iter().last())
+                    && self.never_finishes(&statement_expressions(&braces.statements()).last())
             }
-            _ => self.base_call(statement, &["stop", "return"]).is_some(),
+            AnyRExpression::RCall(call)
+                if matches!(call.function(), Ok(AnyRExpression::RIdentifier(_)))
+                    && call_name(call).as_deref() == Some("return") =>
+            {
+                self.is_base_syntax("return", statement)
+            }
+            _ => self.base_call(statement, &["stop"]).is_some(),
         }
     }
 
-    fn base_call(&self, expression: &AnyRExpression, names: &[&str]) -> Option<&CallSite> {
+    fn base_call(&self, expression: &AnyRExpression, names: &[&str]) -> Option<&'a CallSite> {
         self.calls.spanning(node_range(expression)).filter(|call| {
             names.contains(&call.callee.as_str()) && is_base_call(self.context, call)
         })
