@@ -20,6 +20,7 @@ mod functions_by_name;
 mod generated_programs;
 mod harp_runtime;
 mod import_loading;
+mod installed_functions;
 mod known_callees;
 mod load_hooks;
 mod load_members;

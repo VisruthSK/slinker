@@ -343,6 +343,14 @@ impl LinkedFixture {
         self.directory.path().join("generated")
     }
 
+    pub fn path_for_r(&self, name: &str) -> String {
+        self.directory
+            .path()
+            .join(name)
+            .to_string_lossy()
+            .replace('\\', "/")
+    }
+
     pub fn build(&self) -> Output {
         self.build_with(&[])
     }
