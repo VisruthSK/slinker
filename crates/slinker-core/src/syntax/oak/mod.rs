@@ -61,7 +61,7 @@ use namespace::{
 };
 use options::{collect_option_reads, collect_option_settings};
 use proofs::is_base_call;
-use quoted_calls::quoted_local_calls;
+use quoted_calls::{own_argument_captures, quoted_local_calls};
 use removal::{Removals, rebound_dispatch_state};
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -469,6 +469,8 @@ fn translate_index(
         &fixed_names,
         &mut calls,
     );
+    let own_argument_captures =
+        own_argument_captures(context, index, &expressions, &fixed_names, &calls);
     let pinned_defaults = pinned_defaults(root, &fixed_names);
     Ok(ParsedRFile {
         source,
@@ -484,6 +486,7 @@ fn translate_index(
                 references: exact(references),
                 quoted_names,
                 quoted_local_calls,
+                own_argument_captures,
                 package_refs: exact(package_refs),
                 resource_refs: exact(resource_refs),
                 calls,

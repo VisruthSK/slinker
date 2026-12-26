@@ -1,6 +1,8 @@
 use super::ast_span;
-use super::declarations::{callable_name, literal_strings};
-use crate::syntax::facts::QuotedName;
+use super::context::OakParseContext;
+use super::declarations::{callable_name, literal_strings, sole_positional_argument};
+use super::proofs::is_base_call;
+use crate::syntax::facts::{Calls, FixedNames, QuotedName};
 use crate::syntax::source::TextRange;
 use air_r_syntax::{AnyRExpression, RCall};
 use biome_rowan::{AstNode, AstSeparatedList};
@@ -59,6 +61,47 @@ pub(super) fn quoted_local_calls(
             }),
             _ => false,
         })
+        .map(ast_span)
+        .collect()
+}
+
+pub(super) fn own_argument_captures(
+    context: &OakParseContext,
+    index: &SemanticIndex,
+    expressions: &[AnyRExpression],
+    fixed_names: &FixedNames,
+    calls: &Calls,
+) -> Vec<TextRange> {
+    let is_base = |expression: &AnyRExpression, name: &str| {
+        calls
+            .spanning(ast_span(expression))
+            .is_some_and(|call| call.callee == name && is_base_call(context, call))
+    };
+    let evaluates_to_base = |callee: &AnyRExpression, name: &str| {
+        let scope = index
+            .scope_at(callee.syntax().text_trimmed_range().start())
+            .0;
+        callable_name(callee)
+            .is_some_and(|callable| callable.package.is_none() && callable.name.as_str() == name)
+            && context.resolves_to_base(name)
+            && index.resolve(name, scope).is_none()
+            && fixed_names.contains(name)
+    };
+    let captures_dots = |evaluation: &AnyRExpression| -> Option<bool> {
+        let substitution = sole_positional_argument(evaluation.as_r_call()?)?;
+        let list = sole_positional_argument(substitution.as_r_call()?)?;
+        let list = list.as_r_call()?;
+        let captured = sole_positional_argument(list)?;
+        Some(
+            is_base(evaluation, "eval")
+                && is_base(&substitution, "substitute")
+                && evaluates_to_base(&list.function().ok()?, "alist")
+                && captured.syntax().text_trimmed() == "...",
+        )
+    };
+    expressions
+        .iter()
+        .filter(|expression| captures_dots(expression) == Some(true))
         .map(ast_span)
         .collect()
 }
