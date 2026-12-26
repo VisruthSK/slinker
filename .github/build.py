@@ -31,7 +31,7 @@ def bench(name, command, prepare=None, env=None, cwd=None, runs=8):
     if prepare: cmd += ['--prepare', prepare]
     q = lambda a: '"' + str(a).replace('\\', '/') + '"'
     p = subprocess.run(cmd + [' '.join(q(a) for a in command)], env={**base, **(env or {})}, cwd=cwd, capture_output=True, text=True)
-    if not out.exists(): print(name, 'FAILED', p.stdout[-300:], p.stderr[-500:]); return
+    if p.returncode or not out.exists() or not out.stat().st_size: out.unlink(missing_ok=True); print(name, 'FAILED', p.stdout[-300:], p.stderr[-500:]); return
     d = json.loads(out.read_text())['results'][0]; out.unlink()
     m = d['measurements']; w = [x['time_wall_clock']['value'] for x in m]; mean = sum(w) / len(w)
     print(f"{name:58s} {mean*1000:7.0f} ms  best {min(w)*1000:6.0f}  exits {sorted({x['exit_code'] for x in m})}", flush=True)
@@ -70,9 +70,18 @@ for name, (src, l) in roots.items():
         for d in (s2, wd): shutil.rmtree(d); d.mkdir()
         p = subprocess.run([r, 'CMD', 'R', '--no-restore', '--no-echo', '-f', str(here / 'merged.R'), '--args', str(src), str(s2), str(c)], env={**base, **merged}, cwd=wd, capture_output=True, text=True); print(p.stdout[-800:], p.stderr[-1500:])
         continue
-    x, y = tree(next(b.iterdir())), tree(next(c.iterdir()))
-    print('  only in the full install:', sorted({k.split('/')[0] + '/' + (k.split('/')[1] if k.startswith('Meta') else '*') for k in x.keys() - y.keys()}))
-    print('  only in the merged one:', sorted(y.keys() - x.keys())[:5], ' differ:', [k for k in x.keys() & y.keys() if x[k] != y[k]])
+    p1 = work / f'{name}-same'
+    def install(kind):
+        shutil.rmtree(p1, ignore_errors=True); p1.mkdir()
+        if kind == 'today': cmd, v = [r, 'CMD', 'INSTALL', '--no-test-load', f'--library={p1.as_posix()}', frozen], e
+        else:
+            for d in (s2, wd): subprocess.run([sys.executable, str(clean), str(d)])
+            cmd, v = [r, 'CMD', 'R', '--no-restore', '--no-echo', '-f', here / 'merged.R', '--args', src, s2, p1], merged
+        subprocess.run([str(z) for z in cmd], env={**base, **v}, cwd=wd, capture_output=True); return tree(next(p1.iterdir()))
+    x, again, y = install('today'), install('today'), install('merged')
+    print('  only in the full install:', sorted({k.split('/')[0] + '/' + (k.split('/')[1] if k.startswith('Meta') else '*') for k in x.keys() - y.keys()}), ' only in the merged one:', sorted(y.keys() - x.keys())[:5])
+    print('  two installs of today differ:', [k for k in x.keys() & again.keys() if x[k] != again[k]])
+    print('  today and merged differ:', [k for k in x.keys() & y.keys() if x[k] != y[k]])
     fx, fy = tree(frozen), tree(next(s2.iterdir()))
     print('  frozen sources differ:', [k for k in fx.keys() | fy.keys() if fx.get(k) != fy.get(k)])
     given = [z for q in l for z in ('--lib', q)]
