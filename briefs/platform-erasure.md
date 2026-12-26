@@ -28,8 +28,25 @@ text such as `OS.type`, `sysname` and `is_windows`. 110 tests in 15 packages.
 | cli | 13 | openssl | 2 |
 | rmarkdown, xfun | 10 each | fs, sys, withr | 1 each |
 
-How many blockers sit behind these tests has not been measured. Measure that first,
-along with how much of the existing pruning of namespace guards can be reused.
+## What it would clear
+
+Blockers on Windows with each package Linked and nothing External, before and after replacing the
+tests Windows fixes with constants, 25 December 2026:
+
+| Package | Tests replaced | Before | After |
+| --- | --- | --- | --- |
+| cli | 8 | 93 | 92 |
+| processx | 14 | 108 | 108 |
+| ps | 2 | 14 | 14 |
+| callr | 5 | 268 | 268 |
+| pkgbuild | 8 | 404 | 402 |
+| xfun | 11 | 32 | 31 |
+| rmarkdown | 10 | 773 | 772 |
+
+Linux was not counted, and neither were the tests in ps on `ps_os_type()[["WINDOWS"]]`.
+
+Namespace guards already attach a condition to most facts and skip them when it is false, which
+can be reused. The rest is estimated at 500 to 700 lines plus tests on three systems.
 
 ## What R already does
 
@@ -78,7 +95,7 @@ blockers. Its text stays in the function, so `body(f)` and printing do not chang
   package was built for.
 - An External package that only the other platform uses leaves the generated `DESCRIPTION` when
   only Linked code asked for it. It stays when the Root declares it.
-- This goes into 0.1.0 if the first measurement shows it is easy, and after it otherwise.
+- This goes in after 0.1.0.
 
 ## Acceptance
 
