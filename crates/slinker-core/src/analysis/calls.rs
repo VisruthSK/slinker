@@ -751,7 +751,9 @@ impl<P: PackageProvider> AnalyzerState<P> {
         let Some(index) = index else {
             return Ok(default_function(&call.callee));
         };
-        if declared_callables(parsed, call, index).is_some() {
+        if declared_callables(parsed, call, index).is_some()
+            || call.arguments[index].is_checked_function
+        {
             return Ok(true);
         }
         let Some(functions) = call.arg_functions(index) else {
@@ -1622,6 +1624,14 @@ impl<P: PackageProvider> AnalyzerState<P> {
         external: PackageId,
         binding: &str,
     ) -> Result<bool> {
+        if !self
+            .packages
+            .index(external)?
+            .binding_names
+            .contains(binding)
+        {
+            return Ok(!self.packages.is_base_binding(binding));
+        }
         let image = self.packages.binding_image(external, binding)?;
         let Some(closure) = image
             .binding(binding)

@@ -1,5 +1,7 @@
 use super::BuildContextError;
-use super::emit::{RExpr, namespace_expression, namespace_get, native_library, r_string};
+use super::emit::{
+    RExpr, generated_file, namespace_expression, namespace_get, native_library, r_string,
+};
 use crate::ir::{BindingLookup, CodeId, ProgramIr, RelocationTarget};
 use crate::package::{CanonicalSyntax, SyntaxValidation};
 use crate::syntax::TextRange;
@@ -145,10 +147,7 @@ impl Replacement {
                     expression: r_string(&package.identity().name),
                     appended_argument: Some(AppendedArgument {
                         name: "lib.loc",
-                        value: RExpr::new(format!(
-                            "base::system.file(\"slinker\", \"resources\", package = {})",
-                            r_string(&program.package(program.root_package()).identity().name)
-                        )),
+                        value: generated_file(program, &["resources"]),
                     }),
                 }
             }
@@ -163,10 +162,7 @@ impl Replacement {
                 expression: r_string(&program.package(*package).identity().name),
                 appended_argument: Some(AppendedArgument {
                     name: "lib.loc",
-                    value: RExpr::new(format!(
-                        "base::system.file(\"slinker\", \"datalib\", package = {})",
-                        r_string(&program.package(program.root_package()).identity().name)
-                    )),
+                    value: generated_file(program, &["datalib"]),
                 }),
             },
             RelocationTarget::PackageVersion { version } => Self::expression(RExpr::new(format!(
@@ -195,12 +191,10 @@ impl Replacement {
             RelocationTarget::Resource { target } => {
                 let resource = program.resource(*target);
                 let package = program.package(resource.package).identity();
-                Self::expression(RExpr::new(format!(
-                    "base::system.file(\"slinker\", \"resources\", {}, {}, package = {})",
-                    r_string(&package.name),
-                    r_string(&resource.path),
-                    r_string(&program.package(program.root_package()).identity().name)
-                )))
+                Self::expression(generated_file(
+                    program,
+                    &["resources", &package.name, &resource.path],
+                ))
             }
         }
     }

@@ -91,15 +91,17 @@ activations <- list()
   required <- if (file.exists(metadata)) readRDS(metadata)$Imports
   loadNamespace(package, libraries, versionCheck = required[[package]])
 }
+.slinker_file <- function(...) {
+  root <- getNamespaceInfo(.slinker_root_package, "path")
+  candidates <- file.path(c(root, file.path(root, "inst")), "slinker", ...)
+  present <- candidates[file.exists(candidates)]
+  if (length(present) == 0L) {
+    stop("slinker file is missing: ", candidates[[1L]])
+  }
+  present[[1L]]
+}
 .slinker_lazydata <- function(namespace, package) {
-  directory <- system.file(
-    "slinker",
-    "datalib",
-    package,
-    "data",
-    package = .slinker_root_package,
-    mustWork = TRUE
-  )
+  directory <- .slinker_file("datalib", package, "data")
   lazyLoad(
     file.path(directory, "Rdata"),
     envir = getNamespaceInfo(namespace, "lazydata")
@@ -113,14 +115,7 @@ activations <- list()
   library,
   symbols
 ) {
-  path <- system.file(
-    "slinker",
-    "resources",
-    package,
-    library,
-    package = .slinker_root_package,
-    mustWork = TRUE
-  )
+  path <- .slinker_file("resources", package, library)
   dll <- dyn.load(path, local = TRUE)
   dlls <- getNamespaceInfo(namespace, "DLLs")
   dlls[[component]] <- dll
@@ -221,13 +216,7 @@ activations <- list()
   for (dependency in external) {
     loadNamespace(dependency)
   }
-  bundle <- system.file(
-    "slinker",
-    "payload",
-    paste0(package, ".rds"),
-    package = .slinker_root_package,
-    mustWork = TRUE
-  )
+  bundle <- .slinker_file("payload", paste0(package, ".rds"))
   table <- tables[[package]]
   values <- readRDS(bundle)[c(table$stored, table$sysdata)]
   invisible(list2env(values, envir = namespace))

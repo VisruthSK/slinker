@@ -237,9 +237,17 @@ fn a_method_that_changes_its_callers_variables_uncovers_the_namespace_binding() 
 
 #[test]
 fn a_callback_that_changes_its_callers_variables_uncovers_the_namespace_binding() {
-    for call in ["change()", "{ held <- list(change); held[[1]]() }"] {
+    for (frame, call) in [
+        ("parent.frame()", "change()"),
+        ("parent.frame()", "{ held <- list(change); held[[1]]() }"),
+        ("parent.frame()", "tryCatch(change(), error = identity)"),
+        ("parent.frame()", "for (each in list(change)) each()"),
+        ("parent.frame(2)", "pass_on(change)"),
+        ("sys.frame(-2)", "pass_on(change)"),
+        ("sys.frames()[[sys.nframe() - 2]]", "pass_on(change)"),
+    ] {
         let fixture = fixture(&format!(
-            "make <- function() {{ force(1); function(frame) {{ frame$fn <- 1 }} }}\nwriter <- function() {{ write <- make(); write(parent.frame()) }}\nfn <- function(x) 'namespace'\napply_it <- function(change) {{ fn <- function(x) 'local'; {call}; fn(1) }}\nrun <- function() apply_it(writer)\n"
+            "make <- function() {{ force(1); function(frame) {{ frame$fn <- 1 }} }}\nwriter <- function() {{ write <- make(); write({frame}) }}\npass_on <- function(change) change()\nfn <- function(x) 'namespace'\napply_it <- function(change) {{ fn <- function(x) 'local'; {call}; fn(1) }}\nrun <- function() apply_it(writer)\n"
         ));
         assert_success(&fixture.build(), call);
         fixture.assert_behavior("stopifnot(identical(linkroot::use(), 'namespace'))");
@@ -351,4 +359,24 @@ fn a_frame_default_builds_whether_or_not_a_caller_uses_it() {
     used.assert_behavior(
         "stopifnot(identical(linkroot::use(), list(list(a = 1, where = 'environment'), 2)))",
     );
+}
+
+#[test]
+fn a_function_enclosed_in_an_external_namespace_can_call_base_functions() {
+    let fixture = LinkedFixture::with_external(
+        ("export(run)\n", "run <- function() 'linked'\n"),
+        (
+            "export(wrap)\n",
+            "wrap <- function(f) { environment(f) <- new.env(parent = environment(wrap)); f }\n",
+        ),
+        (
+            "export(use)\n",
+            "held <- extdep::wrap(function() { flag <- !FALSE; frame <- environment(); get('flag', envir = frame) })\nuse <- function() list(linkdep::run(), held())\n",
+        ),
+    );
+    assert_success(
+        &fixture.build_with(&["--external", "extdep"]),
+        "build a function enclosed in an External namespace",
+    );
+    fixture.assert_behavior("stopifnot(identical(linkroot::use(), list('linked', TRUE)))");
 }
