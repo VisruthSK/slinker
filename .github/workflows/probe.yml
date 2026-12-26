@@ -1,0 +1,110 @@
+name: Same-machine probe
+
+on:
+  push:
+    branches: [ci-ab-probe]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_PROFILE_TEST_DEBUG: line-tables-only
+
+jobs:
+  probe:
+    name: Broken slinker (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: false
+          shared-key: r-release-test
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: nextest
+
+      - uses: r-lib/actions/setup-r@v2
+        with:
+          r-version: release
+          use-public-rspm: true
+
+      - if: runner.os == 'Linux'
+        run: sudo apt-get install -y libuv1-dev libpng-dev
+
+      - uses: r-lib/actions/setup-r-dependencies@v2
+        with:
+          packages: |
+            any::rlang
+            any::testthat
+            any::rebus.numbers
+            any::RFormatter
+            any::CTTvis
+            any::covequal
+            any::transformer
+            any::islandcodes
+            any::rslurm
+            any::represtools
+            any::qrcode
+            any::pkgcond
+            any::doubt
+            any::config
+            any::here
+            any::voucher
+            any::whisker
+            any::conflicted
+            any::covr
+            any::fs
+            any::httr
+            any::jpeg
+            any::knitr
+            any::markdown
+            any::palmerpenguins
+            any::plyr
+            any::png
+            any::readr
+            any::rmarkdown
+            any::rsvg
+            any::uuid
+            any::withr
+
+      - env:
+          OPENBLAS_NUM_THREADS: 1
+        run: |
+          run() {
+            label=$1; shift
+            env "$@" cargo nextest run --color never --locked --workspace --tests --all-features --no-fail-fast > "$label.log" 2>&1 || true
+            { grep -E '^ +(FAIL|TIMEOUT|SIG)' "$label.log" || true; } | sed -E 's/.*\) //' | sort -u > "$label.failed"
+            echo "PROOF $label: $(grep -E '^ +Summary' "$label.log" | tail -1)"
+            sed "s/^/PROOF $label failed: /" "$label.failed"
+            grep -qE '^ +Summary' "$label.log" || { tail -30 "$label.log"; exit 1; }
+          }
+          run good
+          python3 - <<'PY'
+          def swap(path, old, new):
+              text = open(path).read()
+              assert text.count(old) == 1, path
+              open(path, 'w').write(text.replace(old, new))
+          swap('crates/slinker-core/src/analysis/calls.rs', 'let (code, message) = match call.callee.as_str() {', 'let (code, message) = match "" {')
+          swap('crates/slinker-core/src/build/runtime.R', '  registerS3methods(s3, unname(getNamespaceName(namespace)), namespace)\n', '')
+          PY
+          git diff --stat -- crates
+          run broken-reusing
+          run broken-installing PROBE_FRESH=1
+          test -s broken-installing.failed
+          diff broken-reusing.failed broken-installing.failed && echo "PROOF same failures"

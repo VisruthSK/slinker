@@ -14,8 +14,9 @@ pub struct InstallSettings<'a> {
 }
 
 pub fn install(r_home: &Path, packages: &[&Path], library: &Path, settings: &InstallSettings) {
-    let reusable =
-        settings.variable.is_none() && packages.iter().all(|package| result_is_reusable(package));
+    let reusable = std::env::var_os("PROBE_FRESH").is_none()
+        && settings.variable.is_none()
+        && packages.iter().all(|package| result_is_reusable(package));
     if !reusable {
         return run_install(r_home, packages, library, settings);
     }
