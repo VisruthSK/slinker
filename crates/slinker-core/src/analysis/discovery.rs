@@ -2,7 +2,7 @@ use super::invocation::PinnedUse;
 use super::relocation::{DefaultedResource, PendingRelocation};
 use super::resolution::{BindingTarget, ReferenceUse, Resolution};
 use super::s3::CallableId;
-use super::s4::ClassUse;
+use super::s4::FunctionUse;
 use super::state::{AnalyzerState, Caller, ParsedSite};
 use crate::Result;
 use crate::analysis::{EdgeKind, Need, NodeId, RejectCode};
@@ -77,9 +77,9 @@ impl<P: PackageProvider> AnalyzerState<P> {
         }
         if self.packages.is_external(foreign) {
             self.external.lock().insert(foreign);
-            self.observe_external_class_use(
+            self.observe_external_use(
                 foreign,
-                ClassUse {
+                FunctionUse {
                     node: from,
                     package: current,
                     binding: None,
@@ -487,6 +487,28 @@ impl<P: PackageProvider> AnalyzerState<P> {
         );
     }
 
+    pub(super) fn undeclared_package_call(
+        &self,
+        source_id: crate::syntax::SourceId,
+        from: NodeId,
+        current: PackageId,
+        call: &CallSite,
+        name: &str,
+    ) {
+        self.diagnostic(
+            from,
+            current,
+            None,
+            RejectCode::DynamicPackageDiscovery,
+            format!(
+                "{}() names `{name}`, which the DESCRIPTION of `{}` does not list; add it to Imports or Suggests",
+                call.callee,
+                self.packages.name(current)
+            ),
+            Some(call.span.in_source(source_id)),
+        );
+    }
+
     pub(super) fn discovered_package(
         &self,
         source_id: crate::syntax::SourceId,
@@ -529,18 +551,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
             return Ok(Discovered::Settled);
         }
         if !selected && !self.package_is_required(current, name)? {
-            self.diagnostic(
-                from,
-                current,
-                None,
-                RejectCode::DynamicPackageDiscovery,
-                format!(
-                    "{}() names `{name}`, which is installed but not a declared dependency of `{}`",
-                    call.callee,
-                    self.packages.name(current)
-                ),
-                Some(call.span.in_source(source_id)),
-            );
+            self.undeclared_package_call(source_id, from, current, call, name);
             return Ok(Discovered::Settled);
         }
         Ok(Discovered::Linked(target))
