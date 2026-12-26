@@ -341,7 +341,7 @@ impl<'a> PackageFixture<'a> {
                 };
                 let object = ObjectImage {
                     has_attributes: false,
-                    source_alters_body: false,
+                    source_alters_closure: false,
                     closure,
                     ..ObjectImage::of_kind(BindingRepresentation::Value, object_kind)
                 };
