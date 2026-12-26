@@ -98,6 +98,7 @@ pub struct WorkerTarget {
     pub libraries: Vec<PathBuf>,
     pub base_bindings: Vec<BindingName>,
     pub base_values: Vec<BindingName>,
+    pub compiler_names: Vec<BindingName>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
