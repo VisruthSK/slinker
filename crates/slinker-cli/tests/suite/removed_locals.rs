@@ -239,12 +239,10 @@ fn a_method_that_changes_its_callers_variables_uncovers_the_namespace_binding() 
 fn a_callback_that_changes_its_callers_variables_uncovers_the_namespace_binding() {
     for call in ["change()", "{ held <- list(change); held[[1]]() }"] {
         let fixture = fixture(&format!(
-            "fn <- function(x) 'namespace'\nrun <- function(change) {{ fn <- function(x) 'local'; {call}; fn(1) }}\n"
+            "make <- function() {{ force(1); function(frame) {{ frame$fn <- 1 }} }}\nwriter <- function() {{ write <- make(); write(parent.frame()) }}\nfn <- function(x) 'namespace'\napply_it <- function(change) {{ fn <- function(x) 'local'; {call}; fn(1) }}\nrun <- function() apply_it(writer)\n"
         ));
         assert_success(&fixture.build(), call);
-        fixture.assert_behavior(
-            "stopifnot(identical(linkroot::use(function() assign('fn', 1, envir = parent.frame())), 'namespace'))",
-        );
+        fixture.assert_behavior("stopifnot(identical(linkroot::use(), 'namespace'))");
     }
 }
 
