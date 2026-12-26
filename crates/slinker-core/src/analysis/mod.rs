@@ -21,6 +21,7 @@ mod namespace_use;
 mod native;
 pub mod need;
 mod options;
+mod package_questions;
 mod parse_cache;
 mod process;
 mod reflection;

@@ -27,6 +27,7 @@ mod load_members;
 mod load_methods;
 mod native_soundness;
 mod non_function_callees;
+mod package_questions;
 mod primitive_dispatch;
 mod private_options;
 mod publication;

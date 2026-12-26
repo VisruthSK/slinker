@@ -8,6 +8,7 @@ use super::namespace::NamespaceBuilder;
 use super::native::NativeBindingIndex;
 use super::need::{Schedule, WorkKey};
 use super::options::{OptionModel, PrivateOption};
+use super::package_questions::PackageQuestions;
 use super::parse_cache::ParseCache;
 use super::reflection::ReflectionFacts;
 use super::relocation::RelocationPlan;
@@ -100,6 +101,10 @@ impl SettledProgram {
         self.linked.get(name).copied()
     }
 
+    pub(super) fn linked_packages(&self) -> impl Iterator<Item = PackageId> {
+        self.linked.values().copied()
+    }
+
     pub(super) fn links_packages(&self) -> bool {
         !self.linked.is_empty()
     }
@@ -115,6 +120,7 @@ pub(crate) struct AnalyzerState<P: PackageProvider> {
     pub(super) linked_packages: HashSet<PackageName>,
     pub(super) private_options: BTreeSet<PrivateOption>,
     pub(super) options: Guarded<OptionModel>,
+    pub(super) questions: Guarded<PackageQuestions>,
     pub(super) explicit_external_packages: HashSet<PackageName>,
     pub(super) threads: usize,
     pub(super) schedule: Schedule,
@@ -172,6 +178,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
             linked_packages: options.linked_packages,
             private_options: options.private_options,
             options: Guarded::default(),
+            questions: Guarded::default(),
             explicit_external_packages: options.explicit_external_packages,
             threads: options.threads.max(1),
             schedule: options.schedule,
@@ -276,6 +283,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 self.settle_skipped_values();
                 let program = self.settled_program();
                 self.settle_linked_reads(&program);
+                self.settle_package_questions(&program)?;
                 return self.settle_loaded_queries(&program);
             }
             for resource in resources {
