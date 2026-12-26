@@ -31,6 +31,7 @@ mod contradictions;
 mod declarations;
 mod enclosures;
 mod environments;
+mod function_checks;
 mod guards;
 mod local_callers;
 mod namespace;
@@ -54,6 +55,7 @@ use contradictions::contradicted_declarations;
 use declarations::{Declarations, callable_name, collect_declarations, sole_positional_argument};
 use enclosures::{FunctionSources, modified_name, replacement_target};
 use environments::Environments;
+use function_checks::mark_checked_functions;
 use guards::{apply_guard_regions, hook_guard_regions, if_guard_regions};
 use namespace::{
     collect_active_bindings, collect_member_calls, collect_namespace_info_reads,
@@ -476,6 +478,14 @@ fn translate_index(
         ),
     };
     resolve_functions_passed_to_parameters(index, root.syntax(), &fixed_names, &mut calls);
+    mark_checked_functions(
+        context,
+        index,
+        &expressions,
+        &if_regions,
+        &fixed_names,
+        &mut calls,
+    );
     let pinned_defaults = pinned_defaults(root, &fixed_names);
     Ok(ParsedRFile {
         source,
@@ -810,6 +820,7 @@ fn syntax_call_facts(
                             span: Some(ast_span(&operand)),
                             functions: None,
                             is_function_literal: false,
+                            is_checked_function: false,
                         }
                     })
                     .into()
@@ -1178,6 +1189,7 @@ fn call_arguments(
                             | AnyRExpression::RNamespaceExpression(_)
                     )
                 ),
+                is_checked_function: false,
             })
         })
         .collect::<Option<Vec<_>>>()?;

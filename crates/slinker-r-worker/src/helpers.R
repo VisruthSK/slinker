@@ -107,19 +107,8 @@ invisible(loadNamespace("tools", lib.loc = R.home("library")))
   ) {
     lazy_environments$sysdata <- load_database(sysdata_db)$environments
     sysdata_names <- setdiff(ls(image_env, all.names = TRUE), before)
-    compiler <- asNamespace("compiler")
-    compiler_names <- intersect(
-      sysdata_names,
-      c(
-        ls(compiler$inlineHandlers, all.names = TRUE),
-        compiler$foldFuns,
-        compiler$languageFuns,
-        compiler$constNames
-      )
-    )
   } else {
     sysdata_names <- character()
-    compiler_names <- character()
   }
 
   data_directory <- file.path(root, "data")
@@ -149,7 +138,6 @@ invisible(loadNamespace("tools", lib.loc = R.home("library")))
       c(".__NAMESPACE__.", ".__S3MethodsTable__.", ".packageName")
     )),
     sysdata_names = sort(sysdata_names),
-    compiler_names = compiler_names,
     data_sets = data_sets[sort(names(data_sets))],
     data_files = data_files
   )
@@ -679,6 +667,16 @@ invisible(loadNamespace("tools", lib.loc = R.home("library")))
     return(list(known = TRUE, generics = unique(c(generics, unlist(aliased)))))
   }
   list(known = FALSE, generics = character())
+}
+
+.slinker_compiler_names <- function() {
+  compiler <- asNamespace("compiler")
+  unique(c(
+    ls(compiler$inlineHandlers, all.names = TRUE),
+    compiler$foldFuns,
+    compiler$languageFuns,
+    compiler$constNames
+  ))
 }
 
 .slinker_base_values <- function() {

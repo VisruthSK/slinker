@@ -74,7 +74,7 @@ pub(super) fn require_evidence(
                     }
                 }
             }
-            Evidence::Output { expressions, .. } => {
+            Evidence::Expressions(expressions) => {
                 compared += usize::from(*expressions > 0 && run.loaded_package);
             }
         }
@@ -141,20 +141,9 @@ fn script_difference(
                 }
             }
         }
-        (
-            Evidence::Output {
-                expressions: left_count,
-                stdout: left_out,
-                stderr: left_err,
-            },
-            Evidence::Output {
-                expressions: right_count,
-                stdout: right_out,
-                stderr: right_err,
-            },
-        ) => {
-            if let Some(difference) = lines_difference(left_out, right_out)
-                .or_else(|| lines_difference(left_err, right_err))
+        (Evidence::Expressions(left_count), Evidence::Expressions(right_count)) => {
+            if let Some(difference) = lines_difference(&original.stdout, &generated.stdout)
+                .or_else(|| lines_difference(&original.stderr, &generated.stderr))
                 .and_then(|(left, right)| whole(left, right))
             {
                 return Some(difference);
@@ -170,7 +159,8 @@ fn script_difference(
             );
         }
     }
-    if !partial && original.error != generated.error {
+    let interrupted = original.finished != generated.finished;
+    if (interrupted || !partial) && original.error != generated.error {
         return whole(status(original), status(generated));
     }
     if original.loaded_package != generated.loaded_package {
@@ -211,7 +201,7 @@ fn described(expectation: Option<&Expectation>, run: &ScriptRun) -> String {
 fn kind(run: &ScriptRun) -> &'static str {
     match run.evidence {
         Evidence::Expectations(_) => "ran testthat;",
-        Evidence::Output { .. } => "ran no testthat tests;",
+        Evidence::Expressions(_) => "ran no testthat tests;",
     }
 }
 

@@ -58,6 +58,28 @@ slinker check path/to/rootpkg --json
 
 `check` runs `build` through preflight, prints the result, and writes no generated package. It exits zero only when `build` would produce a package.
 
+## Verify
+
+```text
+slinker verify
+slinker verify path/to/rootpkg
+slinker verify path/to/rootpkg --json --no-file
+```
+
+`verify` builds the package in a temporary directory and runs the package's own tests, the scripts in `tests`, on the original and on the generated package. It does this with the removed dependencies absent, installed and already loaded, and compares every result in order. It exits zero only when all of them match.
+
+Results from testthat are compared one by one: test, kind and message. That includes tests a script runs directly, without `test_check()`. Other scripts are compared by the output they print. Only memory addresses, temporary paths and printed time differences are ignored. testthat, the package's `Suggests` and every package named by `--external` or `--link` must be installed where slinker looks for packages. A package chosen with `--link` counts as a removed dependency.
+
+A test that uses a removed dependency itself is named in the report and left out. The rest still count. One that names the package, as in `pkg::name()`, is left out only with the dependency absent. One that calls a function by its bare name because the package imports it is left out in every state when the generated package dropped that import, which it does when none of the package's own code needs it. A test that uses an import the generated package kept still counts.
+
+`verify` fails with an error when there is nothing to compare: the build is blocked or removes no dependency, the package has no tests, every test is skipped or left out, or the original fails its own tests or gives different results each time.
+
+Each test script may run for 30 minutes. `--time-limit SECONDS` changes that. A script that reaches the limit is stopped, and `verify` fails with an error. Only scripts in `tests` are run, as `R CMD check` does.
+
+The latest full report for each package is saved in slinker's cache, and its path is printed. `--no-file` turns that off. If the report cannot be saved, the result is still printed, and `verify` fails; with `--json`, the error is in `file_error`. It holds the versions, the digests of the source and the generated package, and every test result and all printed output from both.
+
+A report is also saved when `verify` stops after tests have run, such as when the original fails its own tests, gives different results each time or reaches the time limit. It holds the error and every result up to then, as `runs`.
+
 ## Analyze
 
 ```text
@@ -91,12 +113,13 @@ slinker never installs, rebuilds, or downloads packages outside staging the sour
 
 ## JSON output
 
-`build`, `check`, and `analyze` take `--json`. With it, stdout carries exactly one JSON document and slinker writes nothing to stderr (the target R process may still write its own diagnostics there), so output can be redirected and compared without cleanup. The exit status is unchanged: zero on success, non-zero otherwise. `why` and `path` print text only.
+`build`, `check`, `verify`, and `analyze` take `--json`. With it, stdout carries exactly one JSON document and slinker writes nothing to stderr (the target R process may still write its own diagnostics there), so output can be redirected and compared without cleanup. The exit status is unchanged: zero on success, non-zero otherwise. `why` and `path` print text only.
 
 | Command | Success | Blocked | Any other failure |
 | --- | --- | --- | --- |
 | `build` | `{"status": "built", "package", "output"}` | `{"status": "blocked", "groups"}` | `{"status": "error", "message", "causes"}` |
 | `check` | `{"status": "ok", "package", "version"}` | `{"status": "blocked", "groups"}` | `{"status": "error", "message", "causes"}` |
+| `verify` | the full report, with `"status": "same"` and the `file` it was saved to | `{"status": "blocked", "groups"}` | the report with `"status": "different"`, or `{"status": "error", "message", "causes"}`, with the report's versions, `runs` and `file` if tests had run |
 | `analyze` | the explanation DAG | the explanation DAG | `{"status": "error", "message", "causes"}` |
 
 `groups` lists blockers by rejection code; each blocker carries its package, binding, message, source `location` (source, line, column), and `reached_from`.
@@ -124,7 +147,7 @@ Slinker caches package indexes, binding images, private environments, syntax nor
 ```text
 slinker cache dir              print the cache directory
 slinker cache size             print the cache size
-slinker cache clean            delete everything; the next run rebuilds it
+slinker cache clean            delete everything, saved reports included
 slinker cache clean PKG...     delete everything cached for the named packages
 slinker cache prune            delete only leftovers from other slinker versions
 ```

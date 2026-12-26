@@ -280,7 +280,7 @@ fn writable_names(
         .collect()
 }
 
-fn call_name(call: &RCall) -> Option<String> {
+pub(super) fn call_name(call: &RCall) -> Option<String> {
     match call.function().ok()? {
         AnyRExpression::RNamespaceExpression(access) => node_name(&access.right().ok()?),
         function => node_name(&function),

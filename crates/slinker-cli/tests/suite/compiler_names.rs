@@ -364,22 +364,25 @@ for (time in 1:4) stopifnot(identical(linkroot::use(), list(3, 'linked')))
 #[test]
 fn loading_in_the_session_that_ran_the_code_leaves_no_placeholder() {
     let fixture = LinkedFixture::new(
-        ("export(cumsum)\n", "cumsum <- function(...) 'linked'\n"),
         (
-            "importFrom(linkdep, cumsum)\nexport(use)\n",
-            "sum <- 5\nuse <- function() list(sum, sum(1, 2), cumsum(1))\n",
+            "export(cumsum, note)\n",
+            "cumsum <- function(...) 'linked'\nnote <- function() readLines(system.file('note.txt', package = 'linkdep'))\n",
+        ),
+        (
+            "importFrom(linkdep, cumsum, note)\nexport(use)\n",
+            "sum <- 5\nuse <- function() list(sum, sum(1, 2), cumsum(1), note())\n",
         ),
     );
+    fixture.install_linked_file("note.txt", "from the file\n");
     assert_success(&fixture.build(), "build");
     run_r_with_site_profile(
         &discover_r_home(),
         &format!(
             r#"
 package <- "{}"
-stopifnot(file.copy(file.path(package, "inst", "slinker"), package, recursive = TRUE))
 pkgload::load_all(package, quiet = TRUE, helpers = FALSE)
 stopifnot(
-  identical(linkroot::use(), list(5, 3, "linked")),
+  identical(linkroot::use(), list(5, 3, "linked", "from the file")),
   !"sum" %in% ls(parent.env(asNamespace("linkroot")))
 )
 "#,
@@ -409,4 +412,34 @@ fn linked_data_that_r_compiles_past_blocks() {
         report.contains("`linkdep` keeps `pi` in R/sysdata.rda") && !report.contains("`width`"),
         "{report}"
     );
+}
+
+#[test]
+fn a_linked_load_hook_that_creates_what_r_compiles_past_blocks() {
+    for write in [
+        "assign('sum', own, envir = topenv())",
+        "{ namespace <- topenv(); namespace$sum <- own }",
+        "{ namespace <- topenv(); namespace[['sum']] <- own }",
+    ] {
+        let fixture = LinkedFixture::new(
+            (
+                "export(total)\n",
+                &format!(
+                    "total <- function() sum(1, 2)\nown <- function(...) 'own'\n.onLoad <- function(libname, pkgname) {write}\n"
+                ),
+            ),
+            (
+                "importFrom(linkdep, total)\nexport(use)\n",
+                "use <- function() total()\n",
+            ),
+        );
+        fixture.assert_original_behavior("stopifnot(identical(linkroot::use(), 3))");
+        let output = fixture.build();
+        assert!(!output.status.success());
+        let report = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            report.contains("`sum` is created after R has compiled"),
+            "{report}"
+        );
+    }
 }
