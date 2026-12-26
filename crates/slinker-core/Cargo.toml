@@ -26,6 +26,7 @@ rustc-hash.workspace = true
 regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sysinfo.workspace = true
 rusqlite.workspace = true
 blake3.workspace = true
 tempfile.workspace = true

@@ -1,6 +1,7 @@
 use clap::{Args, Subcommand};
 use slinker_core::cache::{
-    Cache, CacheLocation, cache_root, clear_schemas, prune_schemas, schema_directories,
+    Cache, CacheLocation, cache_root, clear_reports, clear_schemas, prune_schemas, remove_report,
+    report_bytes, schema_directories,
 };
 use slinker_core::package::PackageName;
 use std::error::Error;
@@ -35,14 +36,15 @@ pub fn run(args: &CacheArgs, location: &CacheLocation) -> Result<(), Box<dyn Err
             println!("{}", root.display());
         }
         CacheCommand::Size => {
-            let bytes = schema_directories(location)
+            let schemas: u64 = schema_directories(location)
                 .iter()
                 .map(|schema| schema.bytes)
                 .sum();
-            println!("{}", size(bytes));
+            println!("{}", size(schemas + report_bytes(location)));
         }
         CacheCommand::Clean { packages } if packages.is_empty() => {
-            println!("removed {}", size(clear_schemas(location)?));
+            let removed = clear_schemas(location)? + clear_reports(location)?;
+            println!("removed {}", size(removed));
         }
         CacheCommand::Clean { packages } => {
             let mut removed = 0;
@@ -51,6 +53,9 @@ pub fn run(args: &CacheArgs, location: &CacheLocation) -> Result<(), Box<dyn Err
                 for package in packages {
                     removed += cache.remove_package(package)?;
                 }
+            }
+            for package in packages {
+                removed += usize::from(remove_report(location, package)?);
             }
             println!("removed {removed} entries");
         }

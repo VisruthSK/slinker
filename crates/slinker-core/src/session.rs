@@ -7,6 +7,7 @@ use crate::analysis::data_scripts::data_script_issues;
 use crate::analysis::{LinkIr, Linker};
 use crate::build::{BuildContext, OutputLease, PureRStatic, materialize};
 use crate::cache::CacheLocation;
+use crate::ir::DroppedImports;
 use crate::package::store::NativeSummaryManifest;
 use crate::package::{PackageName, PackageStore};
 use crate::source::{SourcePackageSnapshot, StagedRoot, stage_root};
@@ -190,7 +191,7 @@ pub struct PreparedSource {
 
 impl PreparedSource {
     /// Stage the frozen source, analyze it, and publish a checked package.
-    pub fn build(self, output: &Path) -> Result<(), SessionError> {
+    pub fn build(self, output: &Path) -> Result<DroppedImports, SessionError> {
         let output = OutputLease::acquire(output)?;
         if let Ok(relative) = output.path().strip_prefix(self.snapshot.original_root())
             && self.snapshot.root().join(relative).exists()
@@ -202,7 +203,7 @@ impl PreparedSource {
         let context = session.into_build_context()?;
         let buildable = PureRStatic::check(&ir, &context)?;
         materialize(buildable, output)?.publish()?;
-        Ok(())
+        Ok(ir.program().root_namespace().dropped_imports())
     }
 
     pub fn snapshot(&self) -> &SourcePackageSnapshot {

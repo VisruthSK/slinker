@@ -4,7 +4,7 @@ use slinker_core::analysis::ANALYSIS_STACK_BYTES;
 use slinker_core::cache::CacheLocation;
 use slinker_core::package::PackageName;
 use slinker_core::session::{SessionOptions, SourceSession};
-use slinker_core::verify::{Verdict, check_original, verify};
+use slinker_core::verify::{DEFAULT_TIME_LIMIT, Verdict, check_original, verify};
 use std::ffi::OsStr;
 use std::fs;
 use std::num::NonZeroUsize;
@@ -229,7 +229,12 @@ impl LinkedSuite<'_> {
         let provisioned = self.provision(&r_home);
         if !matches!(self.tests, Tests::Unchecked) {
             on_analysis_stack(|| {
-                check_original(&provisioned.source, &provisioned.options, r_home.clone())
+                check_original(
+                    &provisioned.source,
+                    &provisioned.options,
+                    r_home.clone(),
+                    DEFAULT_TIME_LIMIT,
+                )
             })
             .unwrap_or_else(|error| panic!("{}: {error}", self.package));
         }
@@ -258,9 +263,15 @@ impl LinkedSuite<'_> {
     fn assert_links(&self) {
         let r_home = discover_r_home();
         let provisioned = self.provision(&r_home);
-        let report =
-            on_analysis_stack(|| verify(&provisioned.source, &provisioned.options, r_home))
-                .unwrap_or_else(|error| panic!("{}: {error}", self.package));
+        let report = on_analysis_stack(|| {
+            verify(
+                &provisioned.source,
+                &provisioned.options,
+                r_home,
+                DEFAULT_TIME_LIMIT,
+            )
+        })
+        .unwrap_or_else(|error| panic!("{}: {error}", self.package));
         for linked in self.linked {
             assert!(
                 report

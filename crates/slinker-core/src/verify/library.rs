@@ -2,6 +2,7 @@ use super::VerifyError;
 use crate::filesystem::copy_followed;
 use crate::metadata::{RelationField, relations};
 use crate::package::PackageName;
+use crate::session::SessionOptions;
 use crate::{Description, Version};
 use r_metadata::Priority;
 use serde::Serialize;
@@ -34,6 +35,7 @@ struct Installed {
 pub(super) struct StagedLibrary {
     directory: PathBuf,
     packages: BTreeMap<PackageName, Installed>,
+    linked: Vec<PackageName>,
 }
 
 pub(super) struct SplitLibrary {
@@ -48,11 +50,13 @@ impl StagedLibrary {
         libraries: &[PathBuf],
         r_home: &Path,
         directory: PathBuf,
+        options: &SessionOptions,
     ) -> Result<Self, VerifyError> {
         fs::create_dir(&directory)?;
         let base = dunce::canonicalize(r_home.join("library"))?;
         let mut pending = required(root)?;
         pending.extend(named(root, RelationField::Suggests)?);
+        pending.extend(options.external.iter().chain(&options.linked).cloned());
         let mut packages = BTreeMap::new();
         while let Some(name) = pending.pop() {
             if packages.contains_key(&name) {
@@ -85,6 +89,7 @@ impl StagedLibrary {
         Ok(Self {
             directory,
             packages,
+            linked: options.linked.clone(),
         })
     }
 
@@ -92,8 +97,7 @@ impl StagedLibrary {
         &self.directory
     }
 
-    fn closure(&self, description: &Description) -> Result<BTreeSet<PackageName>, VerifyError> {
-        let mut pending = required(description)?;
+    fn closure(&self, mut pending: Vec<PackageName>) -> BTreeSet<PackageName> {
         let mut found = BTreeSet::new();
         while let Some(name) = pending.pop() {
             if let Some(installed) = self.packages.get(&name)
@@ -102,7 +106,7 @@ impl StagedLibrary {
                 pending.extend(installed.requires.iter().cloned());
             }
         }
-        Ok(found)
+        found
     }
 
     pub(super) fn split(
@@ -112,9 +116,11 @@ impl StagedLibrary {
         removed: PathBuf,
         kept: PathBuf,
     ) -> Result<SplitLibrary, VerifyError> {
-        let needed = self.closure(generated)?;
+        let needed = self.closure(required(generated)?);
+        let mut roots = required(original)?;
+        roots.extend(self.linked.iter().cloned());
         let gone: BTreeSet<PackageName> = self
-            .closure(original)?
+            .closure(roots)
             .into_iter()
             .filter(|name| !needed.contains(name))
             .collect();
