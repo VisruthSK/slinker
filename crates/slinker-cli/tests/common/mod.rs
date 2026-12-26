@@ -1,7 +1,12 @@
 #![allow(dead_code)]
 
+use slinker_core::WorkerExecutable;
+use slinker_core::analysis::ANALYSIS_STACK_BYTES;
+use slinker_core::cache::CacheLocation;
+use slinker_core::session::SessionOptions;
 use std::ffi::{OsStr, OsString};
 use std::fs;
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -84,6 +89,30 @@ fn r_script_output(
         .arg(script.path())
         .output()
         .expect("run target R")
+}
+
+pub fn on_analysis_stack<T: Send>(work: impl FnOnce() -> T + Send) -> T {
+    std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .stack_size(ANALYSIS_STACK_BYTES)
+            .spawn_scoped(scope, work)
+            .expect("analysis thread")
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    })
+}
+
+pub fn session_options(libraries: Vec<PathBuf>) -> SessionOptions {
+    SessionOptions {
+        libraries,
+        external: Vec::new(),
+        linked: Vec::new(),
+        private_options: Vec::new(),
+        threads: NonZeroUsize::new(4).expect("nonzero"),
+        cache: CacheLocation::Disabled,
+        worker_executable: WorkerExecutable::Standalone(env!("CARGO_BIN_EXE_slinker").into()),
+        native_summaries: None,
+    }
 }
 
 pub fn discover_r_home() -> PathBuf {
@@ -429,4 +458,12 @@ pub fn build_native(command: impl Fn() -> Command, package: &str, summaries: &Pa
     )
     .expect("write the native summary");
     build(Some(summaries))
+}
+
+pub fn r_string(value: impl AsRef<OsStr>) -> String {
+    r_text(&value.as_ref().to_string_lossy().replace('\\', "/"))
+}
+
+pub fn r_text(value: &str) -> String {
+    format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
 }
