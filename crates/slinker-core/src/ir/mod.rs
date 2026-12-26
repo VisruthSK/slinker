@@ -5,7 +5,7 @@ pub use crate::package::{
     PackageIdentity, PackageName, PackageRole, ResourcePath,
 };
 
-use crate::package::{DataSetId, Digest, SymbolName};
+use crate::package::{BindingOrigin, DataSetId, Digest, SymbolName};
 use crate::package::{NativeInterface, NativeRegistration, NativeSymbolBinding};
 use crate::syntax::TextRange;
 use serde::{Deserialize, Serialize};
@@ -133,9 +133,11 @@ pub enum LinkBindingState {
     Source {
         namespace: NamespaceId,
         code: CodeId,
+        origin: BindingOrigin,
     },
     Payload {
         namespace: NamespaceId,
+        origin: BindingOrigin,
     },
     External {
         namespace: NamespaceId,
@@ -461,43 +463,27 @@ pub struct RootArtifactIr {
 
 #[derive(Clone, Debug)]
 pub struct RootLoadIr {
-    removed_imports: BTreeMap<BindingName, RemovedImportIr>,
-    before_bootstrap: RootLoadStage,
+    namespace_imports: Vec<ImportBindingIr>,
+    namespace_s3: Vec<S3RegistrationId>,
     external_loads: Vec<PackageId>,
-    after_activation: RootLoadStage,
+    bootstrap_s3: Vec<S3RegistrationId>,
 }
 
 impl RootLoadIr {
-    pub fn removed_imports(&self) -> &BTreeMap<BindingName, RemovedImportIr> {
-        &self.removed_imports
+    pub fn namespace_imports(&self) -> &[ImportBindingIr] {
+        &self.namespace_imports
     }
 
-    pub fn before_bootstrap(&self) -> &RootLoadStage {
-        &self.before_bootstrap
+    pub fn namespace_s3(&self) -> &[S3RegistrationId] {
+        &self.namespace_s3
     }
 
     pub fn external_loads(&self) -> &[PackageId] {
         &self.external_loads
     }
 
-    pub fn after_activation(&self) -> &RootLoadStage {
-        &self.after_activation
-    }
-}
-
-#[derive(Clone, Debug, Default)]
-pub struct RootLoadStage {
-    imports: Vec<ImportBindingIr>,
-    s3_registrations: Vec<S3RegistrationId>,
-}
-
-impl RootLoadStage {
-    pub fn imports(&self) -> &[ImportBindingIr] {
-        &self.imports
-    }
-
-    pub fn s3_registrations(&self) -> &[S3RegistrationId] {
-        &self.s3_registrations
+    pub fn bootstrap_s3(&self) -> &[S3RegistrationId] {
+        &self.bootstrap_s3
     }
 }
 
@@ -710,7 +696,7 @@ impl ProgramIr {
         match &self.binding(id).state {
             LinkBindingState::Unbound { namespace }
             | LinkBindingState::Source { namespace, .. }
-            | LinkBindingState::Payload { namespace }
+            | LinkBindingState::Payload { namespace, .. }
             | LinkBindingState::External { namespace, .. } => *namespace,
         }
     }
@@ -752,8 +738,8 @@ pub struct FinalizedNamespace {
 #[derive(Clone, Debug)]
 pub enum MaterializedSlot {
     Unbound,
-    Source(CodeIr),
-    Payload,
+    Source(CodeIr, BindingOrigin),
+    Payload(BindingOrigin),
 }
 
 impl ProgramBuilder {
@@ -831,14 +817,17 @@ impl ProgramBuilder {
         let mut bindings = BTreeMap::new();
         let mut payload = Vec::new();
         for (name, slot) in slots {
-            let carried = matches!(slot, MaterializedSlot::Payload);
+            let carried = matches!(slot, MaterializedSlot::Payload(_));
             let state = match slot {
                 MaterializedSlot::Unbound => LinkBindingState::Unbound { namespace },
-                MaterializedSlot::Source(code) => LinkBindingState::Source {
+                MaterializedSlot::Source(code, origin) => LinkBindingState::Source {
                     namespace,
                     code: self.add_code(code),
+                    origin,
                 },
-                MaterializedSlot::Payload => LinkBindingState::Payload { namespace },
+                MaterializedSlot::Payload(origin) => {
+                    LinkBindingState::Payload { namespace, origin }
+                }
             };
             let binding = self.add_binding(Binding {
                 name: name.clone(),
@@ -958,27 +947,19 @@ impl ProgramBuilder {
         let bootstrap_registers_unlisted_methods =
             !external_loads.is_empty() || self.activation_registers_unlisted_methods();
         let mut load = RootLoadIr {
-            removed_imports: BTreeMap::new(),
-            before_bootstrap: RootLoadStage::default(),
+            namespace_imports: Vec::new(),
+            namespace_s3: Vec::new(),
             external_loads,
-            after_activation: RootLoadStage::default(),
+            bootstrap_s3: Vec::new(),
         };
         for (local, slot) in &owner.imports {
-            match slot {
-                ImportSlotIr::Bound(target) => {
-                    let stage = if self.is_imported_by_namespace(*target) {
-                        &mut load.before_bootstrap
-                    } else {
-                        &mut load.after_activation
-                    };
-                    stage.imports.push(ImportBindingIr {
-                        local: local.clone(),
-                        target: *target,
-                    });
-                }
-                ImportSlotIr::Removed(removed) => {
-                    load.removed_imports.insert(local.clone(), removed.clone());
-                }
+            if let ImportSlotIr::Bound(target) = slot
+                && self.is_imported_by_namespace(*target)
+            {
+                load.namespace_imports.push(ImportBindingIr {
+                    local: local.clone(),
+                    target: *target,
+                });
             }
         }
         for &id in &owner.s3_registrations {
@@ -1001,11 +982,11 @@ impl ProgramBuilder {
                 && generic_bound
                 && self.bound_before_bootstrap(root, self.binding_name(registration.method))
             {
-                &mut load.before_bootstrap
+                &mut load.namespace_s3
             } else {
-                &mut load.after_activation
+                &mut load.bootstrap_s3
             };
-            stage.s3_registrations.push(id);
+            stage.push(id);
         }
         load
     }
@@ -1045,7 +1026,7 @@ impl ProgramBuilder {
             .get(name)
             .map(|binding| &self.bindings[binding.index()].state)
         {
-            Some(LinkBindingState::Source { .. }) => true,
+            Some(LinkBindingState::Source { origin, .. }) => *origin == BindingOrigin::Code,
             Some(LinkBindingState::Payload { .. }) => false,
             _ => match owner.imports.get(name) {
                 None => true,
@@ -1225,7 +1206,7 @@ impl ProgramBuilder {
         match &self.bindings[binding.index()].state {
             LinkBindingState::Unbound { namespace }
             | LinkBindingState::Source { namespace, .. }
-            | LinkBindingState::Payload { namespace }
+            | LinkBindingState::Payload { namespace, .. }
             | LinkBindingState::External { namespace, .. } => *namespace,
         }
     }
