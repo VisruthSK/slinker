@@ -27,7 +27,17 @@ pub fn install_package(r_home: &Path, package: &Path, library: &Path) {
 }
 
 pub fn install_packages(r_home: &Path, packages: &[&Path], library: &Path) {
+    install_packages_with(r_home, packages, library, None);
+}
+
+fn install_packages_with(
+    r_home: &Path,
+    packages: &[&Path],
+    library: &Path,
+    variable: Option<(&str, &str)>,
+) {
     let output = Command::new(r_executable(r_home))
+        .envs(variable)
         .args(["CMD", "INSTALL", "--no-test-load"])
         .arg(format!("--library={}", library.display()))
         .args(packages)
@@ -164,6 +174,8 @@ pub struct LinkedFixture {
     external: Option<PathBuf>,
     root: PathBuf,
     external_needs_linked: bool,
+    linked_base: Option<PathBuf>,
+    install_variable: Option<(&'static str, &'static str)>,
 }
 
 impl LinkedFixture {
@@ -174,6 +186,8 @@ impl LinkedFixture {
             linked: directory.path().join("linkdep"),
             external: None,
             external_needs_linked: false,
+            linked_base: None,
+            install_variable: None,
             root: directory.path().join("linkroot"),
             directory,
         };
@@ -189,6 +203,46 @@ impl LinkedFixture {
         write_package(&fixture.root, "linkroot", "linkdep, extdep", root);
         fixture.external = Some(package);
         fixture
+    }
+
+    pub fn with_linked_base(base: (&str, &str), linked: (&str, &str), root: (&str, &str)) -> Self {
+        let mut fixture = Self::new(linked, root);
+        let package = fixture.directory.path().join("linkbase");
+        write_package(&package, "linkbase", "tools", base);
+        fixture.declare_linked_imports("linkbase");
+        fixture.linked_base = Some(package);
+        fixture
+    }
+
+    pub fn reinstalled(self) -> Self {
+        for library in ["original", "absent", "installed"] {
+            fs::remove_dir_all(self.directory.path().join(library)).expect("installed library");
+        }
+        self
+    }
+
+    pub fn install_with(&mut self, name: &'static str, value: &'static str) {
+        self.install_variable = Some((name, value));
+    }
+
+    pub fn save_root_sysdata(&self, code: &str) {
+        self.save_sysdata(&self.root, code);
+    }
+
+    pub fn save_linked_sysdata(&self, code: &str) {
+        self.save_sysdata(&self.linked, code);
+    }
+
+    fn save_sysdata(&self, package: &Path, code: &str) {
+        let path = package.join("R/sysdata.rda");
+        let path = path.to_string_lossy().replace('\\', "/");
+        run_r(
+            &self.r_home,
+            "",
+            &format!(
+                "data <- new.env(); local({{ {code} }}, data); save(list = ls(data), envir = data, file = '{path}')"
+            ),
+        );
     }
 
     pub fn declare_root_dependencies(&self, fields: &str) {
@@ -232,7 +286,12 @@ impl LinkedFixture {
                 let position = usize::from(self.external_needs_linked);
                 packages.insert(position, external);
             }
-            install_packages(&self.r_home, &packages, &library);
+            if let Some(base) = &self.linked_base
+                && packages.contains(&self.linked.as_path())
+            {
+                packages.insert(0, base);
+            }
+            install_packages_with(&self.r_home, &packages, &library, self.install_variable);
         }
         library
     }
@@ -276,9 +335,25 @@ impl LinkedFixture {
         run_r(&self.r_home, &absent, behavior);
     }
 
-    pub fn assert_behavior(&self, behavior: &str) {
+    pub fn assert_generated_behavior_beside(
+        &self,
+        name: &str,
+        package: (&str, &str),
+        behavior: &str,
+    ) {
+        let other = self.directory.path().join("other").join(name);
+        write_package(&other, name, "tools", package);
+        let library = self.library("beside", &[&other, &self.output()]);
+        run_r(&self.r_home, &library, behavior);
+    }
+
+    pub fn assert_original_behavior(&self, behavior: &str) {
         let original = self.library("original", &[&self.linked, &self.root]);
         run_r(&self.r_home, &original, behavior);
+    }
+
+    pub fn assert_behavior(&self, behavior: &str) {
+        self.assert_original_behavior(behavior);
         self.assert_generated_behavior_in_every_state(behavior);
     }
 
