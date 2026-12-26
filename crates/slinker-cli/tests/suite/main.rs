@@ -38,6 +38,7 @@ mod reexports;
 mod removed_locals;
 mod reports;
 mod resolved_calls;
+mod reused_installs;
 mod s4;
 mod soundness;
 mod source_ownership;
