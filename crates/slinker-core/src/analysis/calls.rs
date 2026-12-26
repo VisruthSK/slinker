@@ -24,7 +24,8 @@ use crate::package::EnvironmentLabel;
 use crate::package::PackageRole;
 use crate::package::{NativeSafety, PackageId, PackageImage, PackageProvider};
 use crate::syntax::{
-    CallSite, CalledFunction, FunctionOrigin, ParsedExpression, ParsedRFile, Span, StaticArg,
+    CallArgument, CallSite, CalledFunction, FunctionOrigin, ParsedExpression, ParsedRFile, Span,
+    StaticArg,
 };
 
 impl<P: PackageProvider> AnalyzerState<P> {
@@ -724,6 +725,38 @@ impl<P: PackageProvider> AnalyzerState<P> {
             .collect())
     }
 
+    fn returns_its_own_dots(
+        &self,
+        site: ParsedSite<'_>,
+        expression: &ParsedExpression,
+        evaluation: &CallSite,
+    ) -> Result<bool> {
+        let mut outer = evaluation;
+        for callee in ["substitute", "alist"] {
+            let Some(inner) = sole_argument(outer)
+                .and_then(|argument| argument.span)
+                .and_then(|span| expression.calls.spanning(span))
+            else {
+                return Ok(false);
+            };
+            if inner.callee != callee
+                || !self.call_resolves_definitely_to_base(
+                    site.source,
+                    site.package,
+                    site.image,
+                    site.lexical_environment,
+                    inner,
+                )?
+            {
+                return Ok(false);
+            }
+            outer = inner;
+        }
+        Ok(sole_argument(outer).is_some_and(
+            |argument| matches!(&argument.value, Some(StaticArg::Symbol(name)) if name == "..."),
+        ))
+    }
+
     fn argument_is_known_function(
         &self,
         site: ParsedSite<'_>,
@@ -1264,6 +1297,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 package: current,
                 binding: binding.into(),
             })?,
+            "eval" if self.returns_its_own_dots(site, expression, call)? => {}
             "eval" | "eval.parent" => self.diagnostic(
                 from, current, Some(binding), RejectCode::SemanticAmbiguity,
                 format!("{}() executable code and environment are not established by the target frontend", call.callee),
@@ -2024,4 +2058,11 @@ fn code_arguments<'a>(expression: &'a ParsedExpression, call: &CallSite) -> Vec<
 
 fn reads_syntax(name: &str) -> bool {
     matches!(name, "deparse" | "substitute" | "match.call")
+}
+
+fn sole_argument(call: &CallSite) -> Option<&CallArgument> {
+    match &*call.arguments {
+        [argument] if argument.name.is_none() => Some(argument),
+        _ => None,
+    }
 }
