@@ -1,4 +1,6 @@
-use crate::common::{LinkedFixture, assert_success, discover_r_home, r_executable, run_r};
+use crate::common::{
+    LinkedFixture, assert_success, discover_r_home, r_executable, run_r, run_r_with_site_profile,
+};
 use std::fs;
 use std::process::Command;
 
@@ -356,6 +358,33 @@ stopifnot(grepl('halfway', failure), !isNamespaceLoaded('linkroot'))
 options(linkroot.stop = FALSE)
 for (time in 1:4) stopifnot(identical(linkroot::use(), list(3, 'linked')))
 "#,
+    );
+}
+
+#[test]
+fn loading_in_the_session_that_ran_the_code_leaves_no_placeholder() {
+    let fixture = LinkedFixture::new(
+        ("export(cumsum)\n", "cumsum <- function(...) 'linked'\n"),
+        (
+            "importFrom(linkdep, cumsum)\nexport(use)\n",
+            "sum <- 5\nuse <- function() list(sum, sum(1, 2), cumsum(1))\n",
+        ),
+    );
+    assert_success(&fixture.build(), "build");
+    run_r_with_site_profile(
+        &discover_r_home(),
+        &format!(
+            r#"
+package <- "{}"
+stopifnot(file.copy(file.path(package, "inst", "slinker"), package, recursive = TRUE))
+pkgload::load_all(package, quiet = TRUE, helpers = FALSE)
+stopifnot(
+  identical(linkroot::use(), list(5, 3, "linked")),
+  !"sum" %in% ls(parent.env(asNamespace("linkroot")))
+)
+"#,
+            fixture.output().to_string_lossy().replace('\\', "/")
+        ),
     );
 }
 

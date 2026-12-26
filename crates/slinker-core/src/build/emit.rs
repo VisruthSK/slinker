@@ -346,10 +346,10 @@ fn emit_bootstrap(out: &mut String, program: &ProgramIr) {
     if program.root_artifact().on_load.is_some() {
         emit!(
             out,
-            "  assign(\".onLoad\", get({}, envir = root, inherits = FALSE), envir = root)",
+            "  fun <- get({}, envir = root, inherits = FALSE)",
             r_string(ROOT_ON_LOAD_BINDING)
         );
-        out.push_str("  get(\".onLoad\", envir = root, inherits = FALSE)(libname, pkgname)\n");
+        out.push_str("  assign(\".onLoad\", fun, envir = root)\n  fun(libname, pkgname)\n");
     }
     out.push_str("}\n");
 }

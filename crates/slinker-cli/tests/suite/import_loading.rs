@@ -180,3 +180,16 @@ fn root_namespace_metadata_lists_methods_as_installed() {
         "methods <- linkroot::methods(); stopifnot(identical(methods[, 2L], c('first', 'second', 'third', 'fourth', 'fifth')), identical(methods[, 4L], c(NA, NA, 'tinylate', NA, 'linkdep')))",
     );
 }
+
+#[test]
+fn the_root_hook_sees_the_call_that_r_makes() {
+    let fixture = LinkedFixture::new(
+        ("export(run)\n", "run <- function() 1\n"),
+        (
+            "importFrom(linkdep, run)\nexport(use)\n",
+            "state <- new.env()\n.onLoad <- function(libname, pkgname) state$call <- deparse(sys.call())\nuse <- function() { run(); state$call }\n",
+        ),
+    );
+    assert_success(&fixture.build(), "build a Root hook that reads its call");
+    fixture.assert_behavior("stopifnot(identical(linkroot::use(), 'fun(libname, pkgname)'))");
+}

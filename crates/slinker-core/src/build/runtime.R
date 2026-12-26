@@ -122,18 +122,24 @@ tables <- list()
     }
   }
 }
+.slinker_placeholder <- function(...) NULL
 .slinker_expect <- function(namespace, package) {
   table <- tables[[package]]
   imports <- parent.env(namespace)
   arriving <- .slinker_record(namespace, table)
   for (name in arriving[!arriving %in% ls(imports, all.names = TRUE)]) {
-    assign(name, function(...) NULL, envir = imports)
+    assign(name, .slinker_placeholder, envir = imports)
   }
 }
 .slinker_import <- function(namespace, package) {
   table <- tables[[package]]
   imports <- parent.env(namespace)
-  .slinker_record(namespace, table)
+  arriving <- .slinker_record(namespace, table)
+  for (name in arriving[arriving %in% ls(imports, all.names = TRUE)]) {
+    if (identical(imports[[name]], .slinker_placeholder)) {
+      rm(list = name, envir = imports)
+    }
+  }
   for (source in names(table$direct)) {
     from <- namespaces[[source]]
     if (is.null(from)) {
