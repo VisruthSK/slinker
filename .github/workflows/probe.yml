@@ -24,7 +24,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
@@ -38,7 +38,7 @@ jobs:
       - if: runner.os == 'Linux'
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y libuv1-dev libpng-dev bpftrace
+          sudo apt-get install -y libuv1-dev libpng-dev bpftrace linux-tools-common linux-tools-$(uname -r)
       - uses: r-lib/actions/setup-r-dependencies@v2
         with:
           packages: |
@@ -83,7 +83,7 @@ jobs:
         with:
           tool: nextest
       - run: cargo nextest run --locked --workspace --tests --all-features --no-run --timings
-      - run: python3 .github/probe.py || python .github/probe.py
+
       - if: runner.os == 'Linux'
         run: bash .github/trace.sh
       - uses: actions/upload-artifact@v7
