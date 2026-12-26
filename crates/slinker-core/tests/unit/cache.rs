@@ -166,3 +166,26 @@ fn disabled_cache_never_retains_entries() {
     assert_eq!(cache.read::<Entry>(&key("entry")), None);
     assert_eq!(cache.remove_package(&PackageName::from("any")).unwrap(), 0);
 }
+
+#[test]
+fn concurrent_reports_of_one_package_are_all_saved_whole() {
+    let directory = tempfile::tempdir().expect("cache directory");
+    let location = CacheLocation::Directory(directory.path().to_path_buf());
+    let reports = (b'a'..b'i')
+        .map(|letter| vec![letter; 4096])
+        .collect::<Vec<_>>();
+    std::thread::scope(|scope| {
+        for report in &reports {
+            scope.spawn(|| {
+                for _ in 0..50 {
+                    save_report(&location, "linkroot", report).expect("save report");
+                }
+            });
+        }
+    });
+    let path = save_report(&location, "other", b"other")
+        .expect("save report")
+        .expect("report path");
+    let saved = std::fs::read(path.with_file_name("linkroot.json")).expect("saved report");
+    assert!(reports.contains(&saved));
+}
