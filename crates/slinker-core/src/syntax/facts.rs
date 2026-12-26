@@ -241,6 +241,7 @@ pub enum FunctionSource {
     Named(CallableName),
     Returned(CallId),
     Member(CallId, Atom),
+    OwnMember(Atom),
     TopLevel,
 }
 

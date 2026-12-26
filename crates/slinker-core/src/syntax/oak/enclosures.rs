@@ -209,6 +209,9 @@ impl<'a> FunctionSources<'a> {
                 .expressions
                 .iter()
                 .map(|origin| match origin {
+                    AnyRExpression::RCall(call) if self.calls_the_outer_function(call) => {
+                        Some(FunctionSource::OwnMember(Atom::from(name.as_str())))
+                    }
                     AnyRExpression::RCall(_) => calls
                         .spanning(node_range(origin))
                         .map(|call| FunctionSource::Member(call.id(), Atom::from(name.as_str()))),
@@ -217,6 +220,21 @@ impl<'a> FunctionSources<'a> {
                 .collect::<Option<Vec<_>>>()
         };
         producers().map_or_else(|| vec![None], |found| found.into_iter().map(Some).collect())
+    }
+
+    fn calls_the_outer_function(&self, call: &RCall) -> bool {
+        let origins = call
+            .function()
+            .ok()
+            .and_then(|callee| self.origins(&callee));
+        origins.is_some_and(|origins| {
+            origins.free_names.is_empty()
+                && matches!(
+                    origins.expressions.as_slice(),
+                    [AnyRExpression::RFunctionDefinition(function)]
+                        if is_assigned_at_top_level(function)
+                )
+        })
     }
 
     pub(super) fn is_outer_function(&self, scope: LexicalScopeId) -> bool {
@@ -437,7 +455,13 @@ impl<'a> FunctionSources<'a> {
                 && !loop_names.contains(name)
                 && held.get(name).is_some_and(|values| {
                     values.iter().all(|value| {
-                        self.is_plain_data(name, value, calls) && !run_values.contains(value)
+                        self.is_plain_data(name, value, calls)
+                            && !self
+                                .values
+                                .of(value)
+                                .expressions
+                                .iter()
+                                .any(|origin| run_values.contains(origin))
                     })
                 })
         }
@@ -457,6 +481,16 @@ impl<'a> FunctionSources<'a> {
                 .ok()
                 .and_then(|object| node_name(&object))
                 .is_some_and(|object| object == name),
+            AnyRExpression::RIdentifier(_) => {
+                let origins = self.values.of(value);
+                origins.is_complete
+                    && origins.free_names.is_empty()
+                    && !origins.expressions.is_empty()
+                    && origins.expressions.iter().all(|origin| {
+                        !matches!(origin, AnyRExpression::RIdentifier(_))
+                            && self.is_plain_data(name, origin, calls)
+                    })
+            }
             AnyRExpression::RCall(call) => calls.spanning(ast_span(call)).is_some_and(|call| {
                 is_base_call(self.context, call)
                     && RETURNS_PLAIN_DATA.contains(&call.callee.as_str())
