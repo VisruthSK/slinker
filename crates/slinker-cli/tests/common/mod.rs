@@ -1,5 +1,8 @@
 #![allow(dead_code)]
 
+pub mod installed_packages;
+
+use installed_packages::InstallSettings;
 use slinker_core::WorkerExecutable;
 use slinker_core::analysis::ANALYSIS_STACK_BYTES;
 use slinker_core::cache::CacheLocation;
@@ -32,23 +35,7 @@ pub fn install_package(r_home: &Path, package: &Path, library: &Path) {
 }
 
 pub fn install_packages(r_home: &Path, packages: &[&Path], library: &Path) {
-    install_packages_with(r_home, packages, library, None);
-}
-
-fn install_packages_with(
-    r_home: &Path,
-    packages: &[&Path],
-    library: &Path,
-    variable: Option<(&str, &str)>,
-) {
-    let output = Command::new(r_executable(r_home))
-        .envs(variable)
-        .args(["CMD", "INSTALL", "--no-test-load"])
-        .arg(format!("--library={}", library.display()))
-        .args(packages)
-        .output()
-        .expect("R CMD INSTALL");
-    assert_success(&output, "R CMD INSTALL");
+    installed_packages::install(r_home, packages, library, &InstallSettings::default());
 }
 
 pub fn run_r(r_home: &Path, libraries: impl AsRef<OsStr>, expression: &str) {
@@ -163,14 +150,11 @@ pub fn install_packages_using(
     library: &Path,
     libraries: impl AsRef<OsStr>,
 ) {
-    let output = Command::new(r_executable(r_home))
-        .args(["CMD", "INSTALL", "--no-test-load"])
-        .arg(format!("--library={}", library.display()))
-        .args(packages)
-        .env("R_LIBS", libraries.as_ref())
-        .output()
-        .expect("R CMD INSTALL");
-    assert_success(&output, "R CMD INSTALL");
+    let settings = InstallSettings {
+        libraries: Some(libraries.as_ref()),
+        variable: None,
+    };
+    installed_packages::install(r_home, packages, library, &settings);
 }
 
 pub fn tree(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
@@ -344,7 +328,11 @@ impl LinkedFixture {
             {
                 packages.insert(0, base);
             }
-            install_packages_with(&self.r_home, &packages, &library, self.install_variable);
+            let settings = InstallSettings {
+                libraries: None,
+                variable: self.install_variable,
+            };
+            installed_packages::install(&self.r_home, &packages, &library, &settings);
         }
         library
     }
