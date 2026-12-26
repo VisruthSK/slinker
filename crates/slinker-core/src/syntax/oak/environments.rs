@@ -123,6 +123,7 @@ impl<'a> Environments<'a> {
                 flows.written.push(written);
             }
             flows.passed.extend(environments.passed_by(expression));
+            flows.runs_a_computed_function |= runs_a_computed_function(expression);
             flows.handed.extend(environments.handed_by(expression));
             flows.handed.extend(environments.stored_by(expression));
         }
@@ -593,12 +594,7 @@ impl<'a> Environments<'a> {
         let AnyRExpression::RCall(call) = expression else {
             return None;
         };
-        let function = call.function().ok()?;
-        let is_named = matches!(
-            function,
-            AnyRExpression::RIdentifier(_) | AnyRExpression::RNamespaceExpression(_)
-        );
-        if is_named || is_function_literal(&function) {
+        if !runs_a_computed_function(expression) {
             return None;
         }
         let mut origins = EnvironmentOrigins::default();
@@ -733,6 +729,19 @@ impl<'a> Environments<'a> {
             .filter(|passed| !passed.origins.is_empty())
             .collect()
     }
+}
+
+fn runs_a_computed_function(expression: &AnyRExpression) -> bool {
+    let AnyRExpression::RCall(call) = expression else {
+        return false;
+    };
+    call.function().is_ok_and(|function| {
+        let is_named = matches!(
+            function,
+            AnyRExpression::RIdentifier(_) | AnyRExpression::RNamespaceExpression(_)
+        );
+        !is_named && !is_function_literal(&function)
+    })
 }
 
 fn is_function_literal(function: &AnyRExpression) -> bool {

@@ -66,6 +66,10 @@ pub(super) struct LoadReach {
 }
 
 impl Dependencies {
+    pub(super) fn registers_methods_while_running(&self) -> bool {
+        !self.dispatched.is_empty()
+    }
+
     pub(super) fn record(&mut self, from: NodeId, to: NodeId, span: Option<&Span>) {
         let reads_one_member = span.is_some_and(|span| {
             self.member_calls
