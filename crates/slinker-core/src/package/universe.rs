@@ -134,6 +134,10 @@ impl<P: PackageResolver> TargetUniverse<P> {
         is_platform(&self.entry(id).package)
     }
 
+    pub fn is_special_to_compiler(&self, name: &str) -> bool {
+        self.target_environment().compiler_names.contains(name)
+    }
+
     pub fn is_base_function(&self, name: &str) -> bool {
         self.is_base_binding(name) && !self.target_environment().base_values.contains(name)
     }

@@ -15,6 +15,9 @@ fn testthat(expectations: Vec<Expectation>) -> Vec<ScriptRun> {
     vec![ScriptRun {
         script: "testthat.R".into(),
         evidence: Evidence::Expectations(expectations),
+        stdout: String::new(),
+        stderr: String::new(),
+        finished: true,
         error: None,
         loaded_package: true,
     }]
@@ -23,11 +26,10 @@ fn testthat(expectations: Vec<Expectation>) -> Vec<ScriptRun> {
 fn script(stdout: &str) -> Vec<ScriptRun> {
     vec![ScriptRun {
         script: "script.R".into(),
-        evidence: Evidence::Output {
-            expressions: 1,
-            stdout: stdout.into(),
-            stderr: String::new(),
-        },
+        evidence: Evidence::Expressions(1),
+        stdout: stdout.into(),
+        stderr: String::new(),
+        finished: true,
         error: None,
         loaded_package: true,
     }]
@@ -39,6 +41,7 @@ fn uses(scope: Scope, path: &str, test: Option<&str>) -> Exclusion {
         path: path.into(),
         test: test.map(str::to_owned),
         package: PackageName::from("dep"),
+        import: None,
     }
 }
 
@@ -78,11 +81,7 @@ fn a_change_in_output_error_or_loading_is_a_difference() {
 fn a_run_without_results_is_never_evidence() {
     let skipped = testthat(vec![expectation("one", "skip", "no")]);
     let mut empty_script = script("");
-    empty_script[0].evidence = Evidence::Output {
-        expressions: 0,
-        stdout: String::new(),
-        stderr: String::new(),
-    };
+    empty_script[0].evidence = Evidence::Expressions(0);
     let mut unloaded = testthat(vec![expectation("one", "success", "")]);
     unloaded[0].loaded_package = false;
     for runs in [
@@ -122,4 +121,16 @@ fn an_excluded_test_is_left_out_and_the_rest_still_count() {
     ] {
         assert!(require_evidence(State::Absent, &original, &[everything]).is_err());
     }
+}
+
+#[test]
+fn a_crash_is_a_difference_even_when_some_tests_are_left_out() {
+    let one = expectation("one", "success", "fine");
+    let uses_dep = expectation("uses dep", "success", "fine");
+    let original = testthat(vec![one.clone(), uses_dep]);
+    let mut crashed = testthat(vec![one]);
+    crashed[0].finished = false;
+    crashed[0].error = Some("R stopped".into());
+    let excluded = [uses(Scope::Test, "testthat/test-a.R", Some("uses dep"))];
+    assert!(first_difference(&original, &crashed, &excluded).is_some());
 }

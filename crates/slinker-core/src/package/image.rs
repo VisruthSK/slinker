@@ -10,7 +10,7 @@ use std::sync::Arc;
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum BindingOrigin {
     Code,
-    Sysdata { special_to_compiler: bool },
+    Sysdata,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]

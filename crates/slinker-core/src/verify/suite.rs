@@ -1,14 +1,17 @@
 use super::VerifyError;
 use super::library::RemovedPackage;
+use super::process::{Finished, run_within};
 use crate::filesystem::copy_followed;
+use crate::ir::DroppedImports;
 use crate::package::PackageName;
 use regex::{Captures, Regex};
 use serde::Serialize;
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::Command;
 use std::sync::LazyLock;
+use std::time::Duration;
 
 const RUN: &str = include_str!("run.R");
 const USES: &str = include_str!("uses.R");
@@ -61,11 +64,7 @@ impl Expectation {
 #[serde(rename_all = "snake_case")]
 pub enum Evidence {
     Expectations(Vec<Expectation>),
-    Output {
-        expressions: usize,
-        stdout: String,
-        stderr: String,
-    },
+    Expressions(usize),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -73,6 +72,9 @@ pub struct ScriptRun {
     pub script: String,
     #[serde(flatten)]
     pub evidence: Evidence,
+    pub stdout: String,
+    pub stderr: String,
+    pub finished: bool,
     pub error: Option<String>,
     pub loaded_package: bool,
 }
@@ -93,6 +95,14 @@ impl ScriptRun {
     }
 }
 
+/// Every script's result from one run of a package's tests.
+#[derive(Clone, Debug, Serialize)]
+pub struct TestRun {
+    pub package: &'static str,
+    pub state: State,
+    pub scripts: Vec<ScriptRun>,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Scope {
@@ -108,9 +118,16 @@ pub struct Exclusion {
     pub path: String,
     pub test: Option<String>,
     pub package: PackageName,
+    pub import: Option<String>,
 }
 
 impl Exclusion {
+    /// A name the Root no longer imports is missing in every state. Any other use works
+    /// while the removed package is installed.
+    pub(super) fn applies(&self, state: State) -> bool {
+        self.import.is_some() || state == State::Absent
+    }
+
     pub(super) fn covers_script(&self, script: &str) -> bool {
         self.scope == Scope::Script && self.path == script
     }
@@ -132,7 +149,10 @@ impl fmt::Display for Exclusion {
         if let Some(test) = &self.test {
             write!(formatter, ", test `{test}`")?;
         }
-        write!(formatter, " uses `{}`", self.package)
+        match &self.import {
+            Some(name) => write!(formatter, " uses `{name}` from `{}`", self.package),
+            None => write!(formatter, " uses `{}`", self.package),
+        }
     }
 }
 
@@ -141,9 +161,11 @@ pub(super) struct Suite<'a> {
     pub(super) package: &'a str,
     pub(super) tests: PathBuf,
     pub(super) work: &'a Path,
+    pub(super) time_limit: Duration,
 }
 
 pub(super) struct Runtime<'a> {
+    pub(super) package: &'static str,
     pub(super) root_library: &'a Path,
     pub(super) libraries: Vec<PathBuf>,
     pub(super) removed: &'a [RemovedPackage],
@@ -151,8 +173,9 @@ pub(super) struct Runtime<'a> {
 }
 
 struct Execution {
-    output: Output,
-    records: Option<Vec<Vec<String>>>,
+    output: Finished,
+    records: Vec<Vec<String>>,
+    finished: bool,
 }
 
 impl Suite<'_> {
@@ -176,14 +199,48 @@ impl Suite<'_> {
         Ok(scripts)
     }
 
-    pub(super) fn run(&self, runtime: &Runtime<'_>) -> Result<Vec<ScriptRun>, VerifyError> {
-        self.scripts()?
-            .into_iter()
-            .map(|script| self.run_script(runtime, script))
-            .collect()
+    /// Runs every script. What was run is added to `history` even when a script stops the run.
+    pub(super) fn run(
+        &self,
+        runtime: &Runtime<'_>,
+        history: &mut Vec<TestRun>,
+    ) -> Result<Vec<ScriptRun>, VerifyError> {
+        let mut scripts = Vec::new();
+        let result = self.run_scripts(runtime, &mut scripts);
+        history.push(TestRun {
+            package: runtime.package,
+            state: runtime.state,
+            scripts: scripts.clone(),
+        });
+        result.map(|()| scripts)
     }
 
-    fn run_script(&self, runtime: &Runtime<'_>, script: String) -> Result<ScriptRun, VerifyError> {
+    fn run_scripts(
+        &self,
+        runtime: &Runtime<'_>,
+        runs: &mut Vec<ScriptRun>,
+    ) -> Result<(), VerifyError> {
+        for script in self.scripts()? {
+            let (run, timed_out) = self.run_script(runtime, script)?;
+            let script = run.script.clone();
+            runs.push(run);
+            if timed_out {
+                return Err(VerifyError::TimedOut {
+                    package: runtime.package,
+                    state: runtime.state,
+                    script,
+                    limit: self.time_limit,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    fn run_script(
+        &self,
+        runtime: &Runtime<'_>,
+        script: String,
+    ) -> Result<(ScriptRun, bool), VerifyError> {
         let libraries = runtime
             .libraries
             .iter()
@@ -204,22 +261,6 @@ impl Suite<'_> {
             &runtime.libraries,
         )?;
         let clean = |text: &str| normalize(text, runtime.root_library);
-        let output = |expressions| Evidence::Output {
-            expressions,
-            stdout: clean(&String::from_utf8_lossy(&execution.output.stdout)),
-            stderr: clean(&String::from_utf8_lossy(&execution.output.stderr)),
-        };
-        let Some(records) = &execution.records else {
-            return Ok(ScriptRun {
-                script,
-                evidence: output(0),
-                error: Some(format!(
-                    "R stopped before the script finished ({})",
-                    execution.output.status
-                )),
-                loaded_package: false,
-            });
-        };
         let invalid = |message| VerifyError::InvalidRun {
             state: runtime.state,
             message,
@@ -230,7 +271,7 @@ impl Suite<'_> {
         let mut expressions = 0;
         let mut loaded_package = false;
         let mut error = None;
-        for record in records {
+        for record in &execution.records {
             let fields: Vec<&str> = record.iter().map(String::as_str).collect();
             match fields.as_slice() {
                 ["invalid", message] => return Err(invalid((*message).to_owned())),
@@ -258,31 +299,67 @@ impl Suite<'_> {
                 _ => return Err(malformed(record)),
             }
         }
-        Ok(ScriptRun {
+        if !execution.finished {
+            error = Some(match execution.output.status {
+                Some(status) => format!("R stopped before the script finished ({status})"),
+                None => format!("stopped after {} seconds", self.time_limit.as_secs()),
+            });
+        }
+        let run = ScriptRun {
             script,
             evidence: if uses_testthat {
                 Evidence::Expectations(expectations)
             } else {
-                output(expressions)
+                Evidence::Expressions(expressions)
             },
+            stdout: clean(&String::from_utf8_lossy(&execution.output.stdout)),
+            stderr: clean(&String::from_utf8_lossy(&execution.output.stderr)),
+            finished: execution.finished,
             error,
             loaded_package,
-        })
+        };
+        Ok((run, execution.output.status.is_none()))
     }
 
-    pub(super) fn uses(&self, removed: &[RemovedPackage]) -> Result<Vec<Exclusion>, VerifyError> {
+    /// Finds the tests that use a removed package themselves, with the original installed.
+    pub(super) fn uses(
+        &self,
+        libraries: &[PathBuf],
+        removed: &[RemovedPackage],
+        dropped: &DroppedImports,
+    ) -> Result<Vec<Exclusion>, VerifyError> {
         let names = removed.iter().map(|removed| r_string(&removed.package));
-        let execution = self.evaluate(USES, &[r_vector(names)], &[])?;
-        let records = execution.records.ok_or_else(|| {
-            VerifyError::Runner(format!(
+        let execution = self.evaluate(
+            USES,
+            &[
+                r_string(self.package),
+                r_vector(
+                    libraries
+                        .iter()
+                        .map(|library| r_string(&library.to_string_lossy())),
+                ),
+                r_vector(names),
+                r_vector(dropped.keys().map(|name| r_string(name))),
+                r_vector(dropped.values().map(|import| r_string(&import.package))),
+            ],
+            libraries,
+        )?;
+        if execution.output.status.is_none() {
+            return Err(VerifyError::Runner(
+                "reading the package's tests took too long".into(),
+            ));
+        }
+        if !execution.finished {
+            return Err(VerifyError::Runner(format!(
                 "could not read the package's tests:\n{}",
                 String::from_utf8_lossy(&execution.output.stderr)
-            ))
-        })?;
-        records
+            )));
+        }
+        execution
+            .records
             .iter()
             .map(|record| {
-                let [scope, path, test, package] = record.as_slice() else {
+                let [scope, path, test, package, import] = record.as_slice() else {
                     return Err(malformed(record));
                 };
                 let scope = match scope.as_str() {
@@ -297,6 +374,7 @@ impl Suite<'_> {
                     path: path.clone(),
                     test: (scope == Scope::Test).then(|| test.clone()),
                     package: PackageName::from(package.as_str()),
+                    import: (!import.is_empty()).then(|| import.clone()),
                 })
             })
             .collect()
@@ -330,25 +408,29 @@ impl Suite<'_> {
             .ok_or_else(|| VerifyError::Runner("the selected R has no executable".into()))?;
         let search = std::env::join_paths(libraries)
             .map_err(|error| VerifyError::Runner(error.to_string()))?;
-        let output = Command::new(executable)
+        let mut command = Command::new(executable);
+        command
             .args(["--vanilla", "--no-echo", "-f"])
             .arg(&program)
             .current_dir(&tests)
-            .stdin(Stdio::null())
             .env("R_LIBS", search)
             .env("NOT_CRAN", "true")
             .env_remove("R_HOME")
             .env_remove("R_LIBS_USER")
             .env_remove("R_LIBS_SITE")
             .env_remove("TESTTHAT")
-            .env_remove("TESTTHAT_PKG")
-            .output()?;
-        let records = match fs::read_to_string(&record) {
-            Ok(text) => decode(&text),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            .env_remove("TESTTHAT_PKG");
+        let output = run_within(&mut command, run.path(), self.time_limit)?;
+        let (records, finished) = match fs::read(&record) {
+            Ok(text) => decode(&String::from_utf8_lossy(&text)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (Vec::new(), false),
             Err(error) => return Err(error.into()),
         };
-        Ok(Execution { output, records })
+        Ok(Execution {
+            output,
+            records,
+            finished,
+        })
     }
 }
 
@@ -356,14 +438,16 @@ fn malformed(record: &[String]) -> VerifyError {
     VerifyError::Runner(format!("R wrote an unreadable test record: {record:?}"))
 }
 
-fn decode(text: &str) -> Option<Vec<Vec<String>>> {
-    let mut lines: Vec<&str> = text.lines().collect();
-    (lines.pop()? == "end").then(|| {
-        lines
-            .into_iter()
-            .map(|line| line.split('\t').map(unescape).collect())
-            .collect()
-    })
+/// Reads the complete lines of a record and whether R wrote all of it.
+fn decode(text: &str) -> (Vec<Vec<String>>, bool) {
+    let written = text.rfind('\n').map_or("", |end| &text[..end]);
+    let mut lines: Vec<&str> = written.lines().collect();
+    let finished = lines.pop_if(|line| *line == "end").is_some();
+    let records = lines
+        .into_iter()
+        .map(|line| line.split('\t').map(unescape).collect())
+        .collect();
+    (records, finished)
 }
 
 fn unescape(field: &str) -> String {

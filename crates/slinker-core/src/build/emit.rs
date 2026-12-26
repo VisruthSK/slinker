@@ -183,7 +183,7 @@ fn names_table(program: &ProgramIr, namespace: &Namespace) -> RExpr {
     }));
     let stored = |sysdata: bool| {
         r_vector(namespace.bindings.iter().filter_map(|(name, &binding)| {
-            matches!(program.binding(binding).state, LinkBindingState::Payload { origin, .. } if matches!(origin, BindingOrigin::Sysdata { .. }) == sysdata)
+            matches!(program.binding(binding).state, LinkBindingState::Payload { origin, .. } if matches!(origin, BindingOrigin::Sysdata) == sysdata)
                 .then_some(name.as_str())
         }))
     };
@@ -271,7 +271,7 @@ fn comes_from_sysdata(program: &ProgramIr, binding: BindingId) -> bool {
     matches!(
         program.binding(binding).state,
         LinkBindingState::Source {
-            origin: BindingOrigin::Sysdata { .. },
+            origin: BindingOrigin::Sysdata,
             ..
         }
     )
@@ -615,6 +615,15 @@ pub(super) fn native_library(program: &ProgramIr, package: PackageId, component:
         "base::getNamespaceInfo({}, \"DLLs\")[[{}]]",
         namespace_expression(program, package),
         r_string(component)
+    ))
+}
+
+pub(super) fn generated_file(program: &ProgramIr, path: &[&str]) -> RExpr {
+    RExpr::new(format!(
+        "base::get(\".slinker_file\", envir = base::get({}, envir = {}))({})",
+        r_string(ROOT_RUNTIME_BINDING),
+        namespace_expression(program, program.root_package()),
+        comma_separated(path.iter().map(|part| r_string(part)))
     ))
 }
 

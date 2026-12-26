@@ -1,13 +1,11 @@
-use crate::common::{discover_r_home, run_r_with_site_profile};
-use slinker_core::WorkerExecutable;
-use slinker_core::analysis::ANALYSIS_STACK_BYTES;
+use crate::common::{
+    discover_r_home, on_analysis_stack, r_string, r_text, run_r_with_site_profile, session_options,
+};
 use slinker_core::cache::CacheLocation;
 use slinker_core::package::PackageName;
 use slinker_core::session::{SessionOptions, SourceSession};
-use slinker_core::verify::{Verdict, check_original, verify};
-use std::ffi::OsStr;
+use slinker_core::verify::{DEFAULT_TIME_LIMIT, Verdict, check_original, verify};
 use std::fs;
-use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 
 #[test]
@@ -229,7 +227,12 @@ impl LinkedSuite<'_> {
         let provisioned = self.provision(&r_home);
         if !matches!(self.tests, Tests::Unchecked) {
             on_analysis_stack(|| {
-                check_original(&provisioned.source, &provisioned.options, r_home.clone())
+                check_original(
+                    &provisioned.source,
+                    &provisioned.options,
+                    r_home.clone(),
+                    DEFAULT_TIME_LIMIT,
+                )
             })
             .unwrap_or_else(|error| panic!("{}: {error}", self.package));
         }
@@ -258,9 +261,15 @@ impl LinkedSuite<'_> {
     fn assert_links(&self) {
         let r_home = discover_r_home();
         let provisioned = self.provision(&r_home);
-        let report =
-            on_analysis_stack(|| verify(&provisioned.source, &provisioned.options, r_home))
-                .unwrap_or_else(|error| panic!("{}: {error}", self.package));
+        let report = on_analysis_stack(|| {
+            verify(
+                &provisioned.source,
+                &provisioned.options,
+                r_home,
+                DEFAULT_TIME_LIMIT,
+            )
+        })
+        .unwrap_or_else(|error| panic!("{}: {error}", self.package));
         for linked in self.linked {
             assert!(
                 report
@@ -355,30 +364,12 @@ impl LinkedSuite<'_> {
         Provisioned {
             source,
             options: SessionOptions {
-                libraries: vec![library],
                 external,
-                linked: Vec::new(),
-                private_options: Vec::new(),
-                threads: NonZeroUsize::new(4).expect("nonzero"),
                 cache: CacheLocation::Directory(cache.join("analysis")),
-                worker_executable: WorkerExecutable::Standalone(
-                    env!("CARGO_BIN_EXE_slinker").into(),
-                ),
-                native_summaries: None,
+                ..session_options(vec![library])
             },
         }
     }
-}
-
-fn on_analysis_stack<T: Send>(work: impl FnOnce() -> T + Send) -> T {
-    std::thread::scope(|scope| {
-        std::thread::Builder::new()
-            .stack_size(ANALYSIS_STACK_BYTES)
-            .spawn_scoped(scope, work)
-            .expect("analysis thread")
-            .join()
-            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
-    })
 }
 
 fn cache(package: &str) -> PathBuf {
@@ -392,14 +383,6 @@ fn fixture(package: &str) -> Option<PathBuf> {
         .join("tests/fixtures")
         .join(package);
     source.is_dir().then_some(source)
-}
-
-fn r_string(value: impl AsRef<OsStr>) -> String {
-    r_text(&value.as_ref().to_string_lossy().replace('\\', "/"))
-}
-
-fn r_text(value: &str) -> String {
-    format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
 fn r_vector(values: &[&str]) -> String {
