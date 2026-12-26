@@ -22,3 +22,16 @@ pub(crate) fn copy_entry(source: &Path, target: &Path) -> std::io::Result<()> {
     }
     Ok(())
 }
+
+pub(crate) fn copy_followed(source: &Path, target: &Path) -> std::io::Result<()> {
+    if fs::metadata(source)?.is_dir() {
+        fs::create_dir_all(target)?;
+        for entry in fs::read_dir(source)? {
+            let entry = entry?;
+            copy_followed(&entry.path(), &target.join(entry.file_name()))?;
+        }
+    } else {
+        fs::copy(source, target)?;
+    }
+    Ok(())
+}

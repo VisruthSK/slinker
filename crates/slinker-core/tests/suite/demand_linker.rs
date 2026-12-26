@@ -2426,13 +2426,10 @@ fn synthetic_namespace_metadata_reads_block_for_linked_packages() {
     assert!(blocked(&analyze(
         "f <- function() { dep::x(); getNamespaceInfo('dep', 'path') }"
     )));
-    for field in ["imports", "dynlibs", "S3methods"] {
+    for field in ["dynlibs", "S3methods"] {
         let source = format!("f <- function() {{ dep::x(); getNamespaceInfo('dep', '{field}') }}");
         assert!(!blocked(&analyze(&source)), "{field}");
     }
-    assert!(!blocked(&analyze(
-        "f <- function() { dep::x(); getNamespaceImports('dep') }"
-    )));
     assert!(!blocked(&analyze(
         "f <- function() { dep::x(); getNamespaceInfo('dep', 'spec') }"
     )));
@@ -2827,7 +2824,6 @@ fn namespace_info_reads_accept_only_reproduced_fields() {
         .to_vec()
     };
     for accepted in [
-        "f <- function() asNamespace('dep')$.__NAMESPACE__.$imports",
         "f <- function() .__NAMESPACE__.$dynlibs",
         "f <- function(ns) ns$.__NAMESPACE__.$S3methods",
         "f <- function() asNamespace('dep')$.__NAMESPACE__.$exports",
@@ -2850,7 +2846,7 @@ fn namespace_info_reads_accept_only_reproduced_fields() {
     let root_only = Linker::new(
         FakeProvider::new(vec![package(
             "root",
-            &[("f", Some("f <- function(ns) ns$.__NAMESPACE__.$imports"))],
+            &[("f", Some("f <- function(ns) ns$.__NAMESPACE__.$dynlibs"))],
         )]),
         1,
     )
@@ -2861,6 +2857,58 @@ fn namespace_info_reads_accept_only_reproduced_fields() {
         "{:?}",
         root_only.blockers()
     );
+}
+
+#[test]
+fn import_record_reads_block_for_the_root_and_linked_packages() {
+    let blocked = |package_with_read: &str, source: &str| {
+        let root = if package_with_read == "root" {
+            package(
+                "root",
+                &[("f", Some(source)), ("g", Some("g <- function() dep::x()"))],
+            )
+        } else {
+            root_calling("dep", "f")
+        };
+        let dep = package(
+            "dep",
+            &[("f", Some(source)), ("x", Some("x <- function() 1"))],
+        );
+        let plan = Linker::new(FakeProvider::new(vec![root, dep]), 1)
+            .analyze("root")
+            .unwrap();
+        plan.blockers().iter().any(|diagnostic| {
+            diagnostic
+                .message
+                .contains("can read the import records of")
+        })
+    };
+    for reader in ["root", "dep"] {
+        for source in [
+            "f <- function() getNamespaceImports('root')",
+            "f <- function() getNamespaceImports('dep')",
+            "f <- function() getNamespaceInfo('root', 'imports')",
+            "f <- function() getNamespaceInfo('dep', 'imports')",
+            "f <- function(which) getNamespaceInfo('dep', which)",
+            "f <- function() asNamespace('dep')$.__NAMESPACE__.$imports",
+            "f <- function() asNamespace('root')$.__NAMESPACE__.$imports",
+            "f <- function(ns) ns$.__NAMESPACE__.$imports",
+            "f <- function(ns) ns[['.__NAMESPACE__.']][['imports']]",
+            "f <- function() .__NAMESPACE__.$imports",
+        ] {
+            assert!(blocked(reader, source), "{reader}: {source}");
+        }
+    }
+    assert!(blocked(
+        "root",
+        "f <- function() { info <- .__NAMESPACE__.; info$imports }"
+    ));
+    for source in [
+        "f <- function() getNamespaceImports('stats')",
+        "f <- function() getNamespaceInfo('dep', 'spec')",
+    ] {
+        assert!(!blocked("root", source), "{source}");
+    }
 }
 
 #[test]

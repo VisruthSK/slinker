@@ -32,6 +32,7 @@ pub mod profile;
 pub mod session;
 pub mod source;
 pub mod syntax;
+pub mod verify;
 
 pub use metadata::{Description, Relation, RelationField, Version};
 pub use target_env::{

@@ -3,8 +3,9 @@ use super::relocated::RelocatedCode;
 use crate::ir::{
     BindingId, BindingName, CodeForm, CodeId, ExternalBindingAccess, GenericHome, ImportSlotIr,
     LinkBindingState, Namespace, NamespaceActivationIr, PackageId, PayloadBundleIr,
-    PayloadDependency, ProgramIr, RegisteredNamespace, RemovedImportIr, S3RegistrationId,
+    PayloadDependency, ProgramIr, RegisteredNamespace, S3RegistrationId,
 };
+use crate::package::BindingOrigin;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -71,36 +72,150 @@ pub(super) fn generate_r_source(
         ".slinker_root_package <- {}",
         r_string(&program.package(program.root_package()).identity().name)
     );
+    for namespace in filled_namespaces(program) {
+        emit!(out, "{}", names_table(program, namespace));
+    }
     emit_bootstrap(&mut out, program);
     out.push_str("})\n");
     let mut files = BTreeMap::from([(RUNTIME_FILE.to_owned(), out)]);
     for activation in program.activations() {
         let namespace = program.namespace(activation.namespace);
         let name = &program.package(namespace.package).identity().name;
-        if let Some(source) = linked_functions_source(program, code, namespace, name)? {
+        let functions = namespace_functions(program, namespace);
+        if let Some(source) = delayed_definitions_source(program, code, functions, name)? {
             files.insert(format!("10-linked-{name}.R"), source);
         }
     }
+    let root_name = &program.package(program.root_package()).identity().name;
     let mut root = root_closures_source(program, code)?;
-    root.push_str(&format!("base::assign(\".onLoad\", function(libname, pkgname) {{\n  {ROOT_RUNTIME_BINDING}[[\"bootstrap\"]](base::asNamespace(pkgname), libname, pkgname)\n}})\n"));
-    files.insert(
-        format!(
-            "20-{}.R",
-            program.package(program.root_package()).identity().name
-        ),
+    if let Some(source) =
+        delayed_definitions_source(program, code, root_sysdata_functions(program), root_name)?
+    {
+        root.push_str(&source);
+    }
+    emit!(
         root,
+        "base::assign(\".onLoad\", base::get(\"bootstrap\", envir = {ROOT_RUNTIME_BINDING}))"
     );
+    emit!(
+        root,
+        "base::get(\".slinker_expect\", envir = {ROOT_RUNTIME_BINDING})(base::environment(), {})",
+        r_string(root_name)
+    );
+    files.insert(format!("20-{root_name}.R"), root);
     Ok(files)
 }
 
-fn linked_functions_source(
+fn filled_namespaces(program: &ProgramIr) -> impl Iterator<Item = &Namespace> {
+    program
+        .activations()
+        .iter()
+        .map(|activation| program.namespace(activation.namespace))
+        .chain(std::iter::once(program.root_namespace()))
+}
+
+fn names_table(program: &ProgramIr, namespace: &Namespace) -> RExpr {
+    let mut direct = BTreeMap::<&str, Vec<(&BindingName, &str)>>::new();
+    let mut exported = BTreeMap::<&str, Vec<(&BindingName, &str)>>::new();
+    let mut removed = Vec::new();
+    let declared = if namespace.package == program.root_package() {
+        program.root_artifact().load.namespace_imports()
+    } else {
+        &[]
+    }
+    .iter()
+    .map(|import| import.local.as_str())
+    .collect::<BTreeSet<_>>();
+    for (local, slot) in &namespace.imports {
+        if declared.contains(local.as_str()) {
+            continue;
+        }
+        match slot {
+            ImportSlotIr::Bound(target) => {
+                let binding = program.binding(*target);
+                let package = program
+                    .namespace(program.binding_namespace(*target))
+                    .package;
+                let sources = match binding.state {
+                    LinkBindingState::External {
+                        access: ExternalBindingAccess::Exported,
+                        ..
+                    } => &mut exported,
+                    _ => &mut direct,
+                };
+                sources
+                    .entry(program.package(package).registered_namespace().as_str())
+                    .or_default()
+                    .push((local, binding.name.as_str()));
+            }
+            ImportSlotIr::Removed(target) => removed.push(format!(
+                "{} = c({}, {})",
+                r_string(local),
+                r_string(&target.package),
+                r_string(&target.binding)
+            )),
+        }
+    }
+    let sources = |sources: BTreeMap<&str, Vec<(&BindingName, &str)>>| {
+        comma_separated(sources.into_iter().map(|(source, names)| {
+            format!(
+                "{} = {}",
+                r_string(source),
+                named_strings(
+                    names
+                        .into_iter()
+                        .map(|(local, name)| (local.as_str(), name))
+                )
+            )
+        }))
+    };
+    let records = comma_separated(namespace.import_records.iter().map(|record| {
+        format!(
+            "{} = {}",
+            r_string(&record.package),
+            named_strings(
+                record
+                    .names
+                    .iter()
+                    .map(|(local, remote)| (local.as_str(), remote.as_str()))
+            )
+        )
+    }));
+    let stored = |sysdata: bool| {
+        r_vector(namespace.bindings.iter().filter_map(|(name, &binding)| {
+            matches!(program.binding(binding).state, LinkBindingState::Payload { origin, .. } if matches!(origin, BindingOrigin::Sysdata { .. }) == sysdata)
+                .then_some(name.as_str())
+        }))
+    };
+    RExpr::new(format!(
+        "tables[[{}]] <- list(\n  records = list({records}),\n  direct = list({}),\n  exported = list({}),\n  removed = list({}),\n  declared = {},\n  stored = {},\n  sysdata = {}\n)",
+        r_string(&program.package(namespace.package).identity().name),
+        sources(direct),
+        sources(exported),
+        comma_separated(removed),
+        r_vector(declared.into_iter()),
+        stored(false),
+        stored(true),
+    ))
+}
+
+fn named_strings<'a>(names: impl Iterator<Item = (&'a str, &'a str)> + Clone) -> RExpr {
+    RExpr::new(format!(
+        "structure({}, names = {})",
+        r_vector(names.clone().map(|(_, value)| value)),
+        r_vector(names.map(|(name, _)| name))
+    ))
+}
+
+fn delayed_definitions_source<'a>(
     program: &ProgramIr,
     code: &RelocatedCode,
-    namespace: &Namespace,
+    functions: impl Iterator<Item = (&'a BindingName, BindingId, CodeId)>,
     package: &str,
 ) -> Result<Option<String>, BuildContextError> {
-    let definitions = namespace_functions(program, namespace)
-        .map(|(name, _, code_id)| {
+    let definitions = functions
+        .map(|(name, binding, code_id)| {
+            let name = generated_name(program, name, binding);
             let definition = function_definition(program, code, code_id, name)?;
             Ok(match program.code(code_id).form() {
                 CodeForm::Function => format!("{} = {definition}", r_string(name)),
@@ -123,22 +238,12 @@ fn root_closures_source(
     program: &ProgramIr,
     code: &RelocatedCode,
 ) -> Result<String, BuildContextError> {
-    let root_on_load = program.root_artifact().on_load;
     let mut source = String::new();
-    let bound_at_load = names_bound_at_load(program);
-    if !bound_at_load.is_empty() {
-        emit!(
-            source,
-            "{ROOT_RUNTIME_BINDING}[[\".slinker_declare\"]](base::environment(), {})\n",
-            r_vector(bound_at_load.into_iter().map(BindingName::as_str))
-        );
-    }
     for (name, binding, code_id) in namespace_functions(program, program.root_namespace()) {
-        let name = if Some(binding) == root_on_load {
-            ROOT_ON_LOAD_BINDING
-        } else {
-            name.as_str()
-        };
+        if comes_from_sysdata(program, binding) {
+            continue;
+        }
+        let name = generated_name(program, name, binding);
         let definition = function_definition(program, code, code_id, name)?;
         match program.code(code_id).form() {
             CodeForm::Function => {
@@ -154,26 +259,29 @@ fn root_closures_source(
     Ok(source)
 }
 
-fn names_bound_at_load(program: &ProgramIr) -> BTreeSet<&BindingName> {
-    let imports = program
-        .root_artifact()
-        .load
-        .after_activation()
-        .imports()
-        .iter()
-        .map(|import| &import.local);
-    let restored = program
-        .root_namespace()
-        .bindings
-        .iter()
-        .filter(|(_, binding)| {
-            !matches!(
-                program.binding(**binding).state,
-                LinkBindingState::Source { .. }
-            )
-        })
-        .map(|(name, _)| name);
-    imports.chain(restored).collect()
+fn generated_name<'a>(program: &ProgramIr, name: &'a BindingName, binding: BindingId) -> &'a str {
+    if Some(binding) == program.root_artifact().on_load {
+        ROOT_ON_LOAD_BINDING
+    } else {
+        name.as_str()
+    }
+}
+
+fn comes_from_sysdata(program: &ProgramIr, binding: BindingId) -> bool {
+    matches!(
+        program.binding(binding).state,
+        LinkBindingState::Source {
+            origin: BindingOrigin::Sysdata { .. },
+            ..
+        }
+    )
+}
+
+fn root_sysdata_functions(
+    program: &ProgramIr,
+) -> impl Iterator<Item = (&BindingName, BindingId, CodeId)> {
+    namespace_functions(program, program.root_namespace())
+        .filter(|(_, binding, _)| comes_from_sysdata(program, *binding))
 }
 
 fn function_definition<'a>(
@@ -194,15 +302,8 @@ fn function_definition<'a>(
 
 fn emit_bootstrap(out: &mut String, program: &ProgramIr) {
     let root = program.root_namespace();
-    out.push_str("bootstrap <- function(root, libname, pkgname) {\n  .slinker_check_target()\n");
+    out.push_str("bootstrap <- function(libname, pkgname) {\n  root <- asNamespace(pkgname)\n  .slinker_check_target()\n");
     out.push_str("  on.exit(.slinker_unregister(), add = TRUE)\n");
-    for (local, removed) in program.root_artifact().load.removed_imports() {
-        emit!(
-            out,
-            "  .slinker_stub(parent.env(root), {})",
-            removed_import(local, removed)
-        );
-    }
     for activation in program.activations() {
         let package = program.package(program.namespace(activation.namespace).package);
         let identity = package.identity();
@@ -219,28 +320,20 @@ fn emit_bootstrap(out: &mut String, program: &ProgramIr) {
         emit_activation(out, program, activation);
     }
     emit_external_loads(out, program, program.root_artifact().load.external_loads());
-    emit!(
-        out,
-        "  setNamespaceInfo(root, \"imports\", {})",
-        imports_info(root)
-    );
-    let after_activation = program.root_artifact().load.after_activation();
-    for import in after_activation.imports() {
-        emit!(
-            out,
-            "  {}",
-            import_binding(program, "parent.env(root)", &import.local, import.target)
-        );
+    let root_name = r_string(&program.package(root.package).identity().name);
+    emit!(out, "  .slinker_import(root, {root_name})");
+    if root_sysdata_functions(program).next().is_some() {
+        emit!(out, "  .slinker_define(root, functions[[{root_name}]])");
     }
     if let Some(bundle) = payload_bundle(program, root) {
         emit!(
             out,
             "  .slinker_populate(root, {}, {})",
-            r_string(&program.package(root.package).identity().name),
+            root_name,
             external_payload_dependencies(program, bundle)
         );
     }
-    let activated_s3 = after_activation.s3_registrations();
+    let activated_s3 = program.root_artifact().load.bootstrap_s3();
     if !activated_s3.is_empty() {
         emit!(
             out,
@@ -281,7 +374,7 @@ fn emit_activation(out: &mut String, program: &ProgramIr, activation: &Namespace
     let name = &package.identity().name;
     emit!(
         out,
-        "  local({{\n    ns <- namespaces[[{}]]\n    imports <- parent.env(ns)",
+        "  local({{\n    ns <- namespaces[[{}]]",
         r_string(package.registered_namespace().as_str())
     );
     for native in &activation.native_loads {
@@ -312,25 +405,7 @@ fn emit_activation(out: &mut String, program: &ProgramIr, activation: &Namespace
     {
         emit!(out, "    .slinker_lazydata(ns, {})", r_string(name));
     }
-    emit!(
-        out,
-        "    setNamespaceInfo(ns, \"imports\", {})",
-        imports_info(namespace)
-    );
-    for (local, slot) in &namespace.imports {
-        match slot {
-            ImportSlotIr::Bound(target) => emit!(
-                out,
-                "    {}",
-                import_binding(program, "imports", local, *target)
-            ),
-            ImportSlotIr::Removed(removed) => emit!(
-                out,
-                "    .slinker_stub(imports, {})",
-                removed_import(local, removed)
-            ),
-        }
-    }
+    emit!(out, "    .slinker_import(ns, {})", r_string(name));
     if namespace_functions(program, namespace).next().is_some() {
         emit!(
             out,
@@ -399,57 +474,6 @@ fn external_payload_dependencies(program: &ProgramIr, bundle: &PayloadBundleIr) 
     }))
 }
 
-fn import_binding(
-    program: &ProgramIr,
-    imports: &str,
-    local: &BindingName,
-    target: BindingId,
-) -> RExpr {
-    let copies_unevaluated = match program.binding(target).state {
-        LinkBindingState::Source { code, .. } => program.code(code).form() == CodeForm::Delayed,
-        LinkBindingState::External { access, .. } => access == ExternalBindingAccess::Exported,
-        _ => false,
-    };
-    RExpr::new(if copies_unevaluated {
-        format!(
-            "importIntoEnv({imports}, {}, {}, {})",
-            r_string(local),
-            namespace_expression(
-                program,
-                program.namespace(program.binding_namespace(target)).package
-            ),
-            r_string(&program.binding(target).name)
-        )
-    } else {
-        format!(
-            "assign({}, {}, envir = {imports})",
-            r_string(local),
-            binding_reference(program, target)
-        )
-    })
-}
-
-pub(super) fn binding_reference(program: &ProgramIr, binding: BindingId) -> RExpr {
-    let namespace = program.namespace(program.binding_namespace(binding));
-    let package = program.package(namespace.package);
-    let exported_external = matches!(
-        program.binding(binding).state,
-        LinkBindingState::External {
-            access: ExternalBindingAccess::Exported,
-            ..
-        }
-    );
-    if exported_external {
-        RExpr::new(format!(
-            "base::getExportedValue({}, {})",
-            r_string(&package.identity().name),
-            r_string(&program.binding(binding).name)
-        ))
-    } else {
-        namespace_get(program, binding)
-    }
-}
-
 pub(super) fn namespace_get(program: &ProgramIr, binding: BindingId) -> RExpr {
     RExpr::new(format!(
         "base::get({}, envir = {}, inherits = FALSE)",
@@ -512,21 +536,6 @@ fn s3_matrix(program: &ProgramIr, registrations: &[S3RegistrationId], column4: S
     ))
 }
 
-fn imports_info(namespace: &Namespace) -> RExpr {
-    let records = namespace.import_records.iter().map(|record| {
-        let locals = comma_separated(record.names.iter().map(|(local, _)| r_string(local)));
-        let remotes = comma_separated(record.names.iter().map(|(_, remote)| r_string(remote)));
-        format!(
-            "{} = structure(as.character(c({remotes})), names = as.character(c({locals})))",
-            r_string(&record.package)
-        )
-    });
-    let entries = std::iter::once("base = TRUE".to_owned())
-        .chain(records)
-        .collect::<Vec<_>>();
-    RExpr::new(format!("list({})", entries.join(", ")))
-}
-
 fn r_vector<'a>(values: impl Iterator<Item = &'a str>) -> RExpr {
     RExpr::new(format!(
         "as.character(c({}))",
@@ -535,12 +544,12 @@ fn r_vector<'a>(values: impl Iterator<Item = &'a str>) -> RExpr {
 }
 
 pub(super) fn render_namespace(program: &ProgramIr) -> String {
-    let before_bootstrap = program.root_artifact().load.before_bootstrap();
+    let load = &program.root_artifact().load;
     let mut out = String::new();
     for name in program.root_artifact().exports.names() {
         emit!(out, "export({})", r_string(name));
     }
-    for import in before_bootstrap.imports() {
+    for import in load.namespace_imports() {
         let package = program
             .namespace(program.binding_namespace(import.target))
             .package;
@@ -576,7 +585,7 @@ pub(super) fn render_namespace(program: &ProgramIr) -> String {
                 .join(", ")
         );
     }
-    for registration in before_bootstrap.s3_registrations() {
+    for registration in load.namespace_s3() {
         let registration = program.s3_registration(*registration);
         let generic = match &registration.generic.home {
             GenericHome::Program(package) => format!(
@@ -607,15 +616,6 @@ pub(super) fn native_library(program: &ProgramIr, package: PackageId, component:
         namespace_expression(program, package),
         r_string(component)
     ))
-}
-
-fn removed_import(local: &str, removed: &RemovedImportIr) -> String {
-    format!(
-        "{}, {}, {}",
-        r_string(local),
-        r_string(&removed.package),
-        r_string(&removed.binding)
-    )
 }
 
 pub(super) fn r_string(value: &str) -> RExpr {

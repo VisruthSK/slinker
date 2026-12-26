@@ -47,6 +47,12 @@ pub(super) struct LoadedQuery {
     pub(super) call: CallSite,
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum ImportRecordsOf<'a> {
+    Package(&'a str),
+    Computed,
+}
+
 pub(super) struct LinkedRead {
     pub(super) name: PackageName,
     pub(super) observation: ProcessObservation,

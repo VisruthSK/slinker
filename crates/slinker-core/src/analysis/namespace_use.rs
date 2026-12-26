@@ -82,7 +82,6 @@ fn argument_action(call: &CallSite, index: usize, name: &str) -> NamespaceAction
         "getNamespaceName"
         | "getNamespaceVersion"
         | "getNamespaceInfo"
-        | "getNamespaceImports"
         | "getNamespaceExports"
         | "isNamespace"
         | "environmentName" => {
