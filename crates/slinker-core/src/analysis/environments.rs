@@ -18,6 +18,12 @@ use std::rc::Rc;
 #[derive(Default)]
 pub(super) struct EnvironmentModel {
     functions: Vec<FunctionEnvironments>,
+    callers_of_values: BTreeSet<SourceId>,
+}
+
+struct UnidentifiedCalls {
+    of_values: bool,
+    of_externals: bool,
 }
 
 struct FunctionEnvironments {
@@ -412,10 +418,19 @@ impl<P: PackageProvider> AnalyzerState<P> {
             sources.known.include_own(origins, site.source);
             handed.push(sources);
         }
-        if flows.reads_own_variables && self.runs_unknown_code(site, expression)? {
-            let mut sources = Sources::default();
-            sources.known.frames.insert(Frame::OwnOf(site.source));
-            handed.push(sources);
+        if flows.reads_own_variables {
+            let calls = self.unidentified_calls(site, expression)?;
+            if calls.of_externals {
+                let mut sources = Sources::default();
+                sources.known.frames.insert(Frame::OwnOf(site.source));
+                handed.push(sources);
+            }
+            if calls.of_values {
+                self.environments
+                    .lock()
+                    .callers_of_values
+                    .insert(site.source);
+            }
         }
         let mut passed = Vec::new();
         for pass in &flows.passed {
@@ -509,46 +524,39 @@ impl<P: PackageProvider> AnalyzerState<P> {
         Ok(())
     }
 
-    fn runs_unknown_code(
+    fn unidentified_calls(
         &self,
         site: ParsedSite<'_>,
         expression: &ParsedExpression,
-    ) -> Result<bool> {
-        if expression.environments.runs_a_computed_function {
-            return Ok(true);
-        }
+    ) -> Result<UnidentifiedCalls> {
+        let mut found = UnidentifiedCalls {
+            of_values: expression.environments.runs_a_computed_function,
+            of_externals: false,
+        };
         for call in &expression.calls {
-            if self.guards_active(site, &call.guards, &call.span.in_source(site.source))?
-                && self.may_run_unknown_code(site, call)?
-            {
-                return Ok(true);
+            if !self.guards_active(site, &call.guards, &call.span.in_source(site.source))? {
+                continue;
+            }
+            let fact = self.resolved_call(
+                site.source,
+                site.package,
+                site.image,
+                site.lexical_environment,
+                call,
+            )?;
+            match fact.target() {
+                Some(Resolution::Static(BindingTarget::External { package, binding })) => {
+                    found.of_externals |= !self.packages.is_platform(*package)
+                        && self.external_may_observe_caller(*package, binding)?;
+                }
+                Some(Resolution::OpenDynamic(_)) => found.of_values = true,
+                Some(Resolution::Static(BindingTarget::Base)) if call.callee == "forceAndCall" => {
+                    found.of_values |= applies_an_unknown_function(call);
+                }
+                _ => found.of_values |= hides_its_function(call),
             }
         }
-        Ok(false)
-    }
-
-    fn may_run_unknown_code(&self, site: ParsedSite<'_>, call: &CallSite) -> Result<bool> {
-        let fact = self.resolved_call(
-            site.source,
-            site.package,
-            site.image,
-            site.lexical_environment,
-            call,
-        )?;
-        if hides_its_function(call) {
-            return Ok(true);
-        }
-        Ok(match fact.target() {
-            Some(Resolution::OpenDynamic(_)) => true,
-            Some(Resolution::Static(BindingTarget::External { package, binding })) => {
-                !self.packages.is_platform(*package)
-                    && self.external_may_observe_caller(*package, binding)?
-            }
-            Some(Resolution::Static(BindingTarget::Base)) if call.callee == "forceAndCall" => {
-                applies_an_unknown_function(call)
-            }
-            _ => false,
-        })
+        Ok(found)
     }
 
     fn environment_sources(
@@ -632,6 +640,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 frames.extend(reached.received(generic, part).frames);
             }
         }
+        drop(model);
         self.functions_owning(&frames)
     }
 
@@ -661,6 +670,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
         let mut called = HashSet::new();
         let mut called_nodes = HashSet::new();
         let mut known_nodes = HashSet::new();
+        let mut may_be_called_as_a_value = false;
         for frame in frames {
             let source = match frame {
                 Frame::OwnOf(source) => source,
@@ -670,6 +680,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                             let is_open = invocations.coverage(&callable).open();
                             reachable.every |=
                                 is_open && dependencies.registers_methods_while_running();
+                            may_be_called_as_a_value |= is_open;
                             let node = self.need_node(&Need::Binding {
                                 package: callable.package,
                                 binding: callable.binding.clone(),
@@ -690,6 +701,11 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 }
             };
             reachable.functions.insert(sources.origin(source).clone());
+        }
+        if may_be_called_as_a_value {
+            for source in &self.environments.lock().callers_of_values {
+                reachable.functions.insert(sources.origin(source).clone());
+            }
         }
         for call in self.calls.lock().values() {
             let is_caller = call
