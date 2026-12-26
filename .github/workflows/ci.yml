@@ -113,10 +113,32 @@ jobs:
             r: devel
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
+    env:
+      OPENBLAS_NUM_THREADS: 1
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          key: r-${{ matrix.r }}
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: nextest
+
+      - name: Start compiling the tests
+        run: |
+          mkdir -p target
+          (
+            status=0
+            cargo nextest run --locked --workspace --tests --all-features --no-run || status=$?
+            echo "$status" > target/compile.status
+          ) > target/compile.log 2>&1 < /dev/null &
 
       - uses: r-lib/actions/setup-r@v2
         with:
@@ -162,16 +184,11 @@ jobs:
             any::uuid
             any::withr
 
-      - uses: dtolnay/rust-toolchain@stable
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-          key: r-${{ matrix.r }}
-
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: nextest
+      - name: Wait for the tests to compile
+        run: |
+          until [ -f target/compile.status ]; do sleep 1; done
+          cat target/compile.log
+          exit "$(cat target/compile.status)"
 
       - run: cargo nextest run --locked --workspace --tests --all-features --no-fail-fast
 
