@@ -1730,7 +1730,9 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 return Ok(());
             }
             Discovered::Missing => {
-                if operation == NamespaceCall::Require {
+                if !self.package_is_required(current, name)? {
+                    self.undeclared_package_call(caller.source, from, current, call, name);
+                } else if operation == NamespaceCall::Require {
                     self.relocations
                         .lock()
                         .push(PendingRelocation::RequireNamespace {
@@ -1797,6 +1799,10 @@ impl<P: PackageProvider> AnalyzerState<P> {
         let problem = match self.discovered_package(caller.source, from, current, call, name)? {
             Discovered::Settled => return Ok(()),
             Discovered::Optional if operation != NamespaceCall::Require => return Ok(()),
+            Discovered::Missing if !self.package_is_required(current, name)? => {
+                self.undeclared_package_call(caller.source, from, current, call, name);
+                return Ok(());
+            }
             Discovered::Missing if operation != NamespaceCall::Require => {
                 self.record_missing_package(
                     from,
