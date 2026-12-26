@@ -1,5 +1,5 @@
 use super::arguments::{
-    affects_or_reads_the_session, assigns_into_the_global_environment,
+    affects_or_reads_the_session, assigns_into_the_global_environment, attached_provider,
     builds_code_from_unread_names, call_affects_or_reads_the_session, declared_callables,
     declared_strings, default_function, evaluates_its_arguments, has_call_rules, matched_arg_index,
     matched_static_arg, namespace_formal, only_package_argument, queries_the_library_or_session,
@@ -842,6 +842,12 @@ impl<P: PackageProvider> AnalyzerState<P> {
             Resolution::Static(BindingTarget::External { package, binding }) => {
                 (self.packages.name(*package), binding.as_str())
             }
+            Resolution::OpenDynamic(OpenReason::Unresolved(_)) => {
+                let Some(provider) = attached_provider(name) else {
+                    return;
+                };
+                (provider.into(), name)
+            }
             _ => return,
         };
         let provider = provider.as_str();
@@ -1128,6 +1134,73 @@ impl<P: PackageProvider> AnalyzerState<P> {
             )
     }
 
+    fn platform_call(
+        &self,
+        site: ParsedSite<'_>,
+        parsed: &ParsedRFile,
+        expression: &ParsedExpression,
+        call: &CallSite,
+        provider: &str,
+        external_binding: &str,
+    ) -> Result<()> {
+        if call_affects_or_reads_the_session(provider, external_binding, call) {
+            self.reflection
+                .lock()
+                .process_observations
+                .push(ProcessObservation {
+                    node: site.node,
+                    package: site.package,
+                    binding: site.binding.into(),
+                    operation: external_binding.into(),
+                    span: call.span.in_source(site.source),
+                });
+        }
+        match provider {
+            "utils" => self.utils_call(site.caller(), call)?,
+            "methods" if matches!(external_binding, "existsFunction" | "getFunction") => {
+                self.reflective_lookup(
+                    site,
+                    parsed,
+                    expression,
+                    call,
+                    if external_binding == "existsFunction" {
+                        &["name", "generic.ok", "where"]
+                    } else {
+                        &["name", "generic", "mustFind", "where"]
+                    },
+                    "name",
+                )?;
+            }
+            "stats" if matches!(external_binding, "as.formula" | "reformulate") => {
+                self.diagnostic(
+                    site.node,
+                    site.package,
+                    Some(site.binding),
+                    RejectCode::SemanticAmbiguity,
+                    format!("{external_binding}() can turn text into code"),
+                    Some(call.span.in_source(site.source)),
+                );
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn is_search_path_query_of_linked(&self, provider: &str, call: &CallSite) -> Result<bool> {
+        let (formals, package): (&[&str], &str) = match (provider, call.callee.as_str()) {
+            ("utils", "packageVersion" | "packageDescription") => (&["pkg"], "pkg"),
+            ("utils", "getFromNamespace") => (&["x", "ns", "pos", "envir"], "ns"),
+            _ => return Ok(false),
+        };
+        Ok(match matched_static_arg(call, formals, package) {
+            Some(StaticArg::String(name)) => self
+                .packages
+                .resolve(name)?
+                .is_some_and(|package| !self.packages.is_external(package)),
+            _ => true,
+        })
+    }
+
     pub(super) fn semantic_call(
         &self,
         site: ParsedSite<'_>,
@@ -1182,18 +1255,6 @@ impl<P: PackageProvider> AnalyzerState<P> {
             } = fact.callee()
             {
                 let provider = self.packages.name(*package);
-                if call_affects_or_reads_the_session(&provider, external_binding, call) {
-                    self.reflection
-                        .lock()
-                        .process_observations
-                        .push(ProcessObservation {
-                            node: from,
-                            package: current,
-                            binding: binding.into(),
-                            operation: external_binding.as_str().into(),
-                            span: call.span.in_source(site.source),
-                        });
-                }
                 let target = if provider == "rlang" {
                     self.rlang_call(caller, call)?
                 } else {
@@ -1204,41 +1265,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     (*package, external_binding.clone()),
                     target,
                 );
-                match provider.as_str() {
-                    "utils" => self.utils_call(caller, call)?,
-                    "methods"
-                        if matches!(
-                            external_binding.as_str(),
-                            "existsFunction" | "getFunction"
-                        ) =>
-                    {
-                        self.reflective_lookup(
-                            site,
-                            parsed,
-                            expression,
-                            call,
-                            if external_binding.as_str() == "existsFunction" {
-                                &["name", "generic.ok", "where"]
-                            } else {
-                                &["name", "generic", "mustFind", "where"]
-                            },
-                            "name",
-                        )?;
-                    }
-                    "stats"
-                        if matches!(external_binding.as_str(), "as.formula" | "reformulate") =>
-                    {
-                        self.diagnostic(
-                            from,
-                            current,
-                            Some(binding),
-                            RejectCode::SemanticAmbiguity,
-                            format!("{external_binding}() can turn text into code"),
-                            Some(call.span.in_source(site.source)),
-                        );
-                    }
-                    _ => {}
-                }
+                self.platform_call(site, parsed, expression, call, &provider, external_binding)?;
             } else if self.is_search_path_data_call(
                 site.source,
                 current,
@@ -1247,6 +1274,26 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 call,
             )? {
                 self.data_call(caller, call)?;
+            } else if matches!(
+                fact.target(),
+                Some(Resolution::OpenDynamic(OpenReason::Unresolved(_)))
+            ) && let Some(provider) = attached_provider(&call.callee)
+            {
+                if self.is_search_path_query_of_linked(provider, call)? {
+                    self.diagnostic(
+                        from,
+                        current,
+                        Some(binding),
+                        RejectCode::DynamicPackageDiscovery,
+                        format!(
+                            "{0}() is not imported, so slinker cannot direct it to a Linked package; import it or call {provider}::{0}()",
+                            call.callee
+                        ),
+                        Some(call.span.in_source(site.source)),
+                    );
+                } else {
+                    self.platform_call(site, parsed, expression, call, provider, &call.callee)?;
+                }
             }
             return Ok(());
         }

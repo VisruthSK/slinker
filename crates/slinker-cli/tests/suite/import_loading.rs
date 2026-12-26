@@ -182,6 +182,31 @@ fn root_namespace_metadata_lists_methods_as_installed() {
 }
 
 #[test]
+fn an_import_named_like_a_base_function_replaces_it_in_root_code() {
+    let fixture = LinkedFixture::with_external(
+        (
+            "export(all, make)\n",
+            "all <- function(...) 'linked all'\nmake <- function() { result <- 'made any'; function(...) result }\n",
+        ),
+        (
+            "export(length)\n",
+            "length <- function(x) 'external length'\n",
+        ),
+        (
+            "importFrom(linkdep, all, make)\nimportFrom(extdep, length)\nexport(use)\n",
+            "any <- make()\nuse <- function() list(all(TRUE), length(1:3), any(FALSE))\n",
+        ),
+    );
+    assert_success(
+        &fixture.build_with(&["--external", "extdep"]),
+        "build imports named like base functions",
+    );
+    fixture.assert_behavior(
+        "stopifnot(identical(linkroot::use(), list('linked all', 'external length', 'made any')))",
+    );
+}
+
+#[test]
 fn the_root_hook_sees_the_call_that_r_makes() {
     let fixture = LinkedFixture::new(
         ("export(run)\n", "run <- function() 1\n"),

@@ -66,6 +66,10 @@ pub(super) struct LoadReach {
 }
 
 impl Dependencies {
+    pub(super) fn registers_methods_while_running(&self) -> bool {
+        !self.dispatched.is_empty()
+    }
+
     pub(super) fn record(&mut self, from: NodeId, to: NodeId, span: Option<&Span>) {
         let reads_one_member = span.is_some_and(|span| {
             self.member_calls
@@ -190,6 +194,14 @@ impl Dependencies {
             .filter(|((package, _), _)| packages.contains(package))
             .flat_map(|(_, functions)| functions)
             .copied()
+            .collect()
+    }
+
+    pub(super) fn users(&self, targets: &HashSet<NodeId>) -> HashSet<NodeId> {
+        self.edges
+            .iter()
+            .filter(|(_, successors)| successors.keys().any(|node| targets.contains(node)))
+            .map(|(node, _)| *node)
             .collect()
     }
 

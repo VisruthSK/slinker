@@ -585,6 +585,22 @@ impl InvocationModel {
         Some(functions)
     }
 
+    pub(super) fn may_use_default(
+        &self,
+        callable: &CallableId,
+        formals: &[String],
+        formal: &str,
+    ) -> bool {
+        let coverage = self.coverage(callable);
+        coverage.open()
+            || coverage.pending()
+            || coverage.invocations().any(|invocation| {
+                invocation
+                    .argument_for(formals, formal)
+                    .is_none_or(|argument| matches!(argument.value, PassedValue::Forwarded(_)))
+            })
+    }
+
     pub(super) fn may_pass_text(&self, formal: &OwnFormal, matches: impl Fn(&str) -> bool) -> bool {
         self.values_passed(formal).is_none_or(|values| {
             values.into_iter().any(|value| match value {

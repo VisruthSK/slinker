@@ -9,6 +9,7 @@ mod dependencies;
 pub mod diagnostic;
 mod discovery;
 mod dynamic_names;
+mod environments;
 pub mod explain;
 pub mod export;
 mod finalize;
@@ -34,6 +35,7 @@ mod state;
 
 use crate::Result;
 use crate::package::{PackageName, PackageProvider};
+use environments::ReachableFrames;
 use state::{AnalysisOptions, AnalyzerState};
 use std::collections::{BTreeSet, HashSet};
 use std::sync::Arc;
@@ -129,7 +131,17 @@ impl<P: PackageProvider> Linker<P> {
 
     pub fn analyze(self, root: &str) -> Result<LinkIr> {
         let _span = crate::profile::span(crate::profile::Probe::Analysis);
-        let state = AnalyzerState::new(self.packages, root, self.options)?.run()?;
+        let mut packages = self.packages;
+        let mut reachable = ReachableFrames::default();
+        let state = loop {
+            let state =
+                AnalyzerState::new(packages, root, self.options.clone(), reachable.clone())?
+                    .run()?;
+            if !reachable.absorb(state.frames_reached_by_unknown_code()?) {
+                break state;
+            }
+            packages = state.packages.into_store();
+        };
         let _finalize = crate::profile::span(crate::profile::Probe::Finalize);
         state.finalize()
     }

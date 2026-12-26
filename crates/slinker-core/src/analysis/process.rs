@@ -1253,6 +1253,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
         expression: &ParsedExpression,
     ) -> Result<()> {
         let _span = profile::span(Probe::ProcessCalls);
+        self.observe_environments(site, expression)?;
         for call in &expression.calls {
             if !self.guards_active(site, &call.guards, &call.span.in_source(site.source))? {
                 continue;
@@ -1431,7 +1432,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
         let Some(source) = self.admit_source(id, source_key, source_text)? else {
             return Ok(None);
         };
-        let context = self.oak_parse_context(id, image, lexical_environment)?;
+        let context = self.oak_parse_context(id, image, lexical_environment, source_key)?;
         match self.packages.parse_binding(source, source_text, context) {
             Ok(parsed) => {
                 let parsed = Arc::new(parsed);
@@ -1476,7 +1477,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
         Ok(Some(source))
     }
 
-    fn source_node(&self, id: PackageId, key: &SourceKey) -> NodeId {
+    pub(super) fn source_node(&self, id: PackageId, key: &SourceKey) -> NodeId {
         match key {
             SourceKey::Binding(binding) => self.need_node(&Need::Binding {
                 package: id,

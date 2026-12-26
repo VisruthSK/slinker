@@ -111,12 +111,63 @@ fn removing_a_computed_name_from_another_environment_builds() {
 }
 
 #[test]
+fn a_helper_that_removes_from_the_frame_it_is_given_blocks() {
+    let fixture = fixture(
+        "fn <- function() 'namespace'\ndrop <- function(frame) rm('fn', envir = frame)\nrun <- function() { fn <- function() 'local'; drop(environment()); fn() }\n",
+    );
+    let result = fixture.build();
+    assert!(
+        !result.status.success(),
+        "removal through a helper was accepted"
+    );
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(
+        stderr.contains("changes its caller's variables"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn a_helper_may_change_an_environment_that_is_not_a_frame() {
+    let fixture = fixture(
+        r#"
+put <- function(store, value) store$value <- value
+label <- function(frame, parts) { parts$label <- class(frame); parts$label }
+make <- function() { self <- environment(); self$count <- 1; return(self) }
+run <- function() {
+  store <- new.env()
+  put(store, 2)
+  counter <- make()
+  counter$count <- 3
+  list(store$value, counter$count, label(parent.frame(), list()))
+}
+"#,
+    );
+    assert_success(&fixture.build(), "build helpers that change no frame");
+    fixture.assert_behavior("stopifnot(identical(linkroot::use(), list(2, 3, 'environment')))");
+}
+
+#[test]
 fn changing_a_callers_variables_blocks() {
     for change in [
         "drop <- function() rm('fn', envir = parent.frame())",
         "drop <- function(frame = parent.frame()) rm('fn', envir = frame)",
         "drop <- function() assign('fn', 'hidden', envir = parent.frame())",
         "drop <- function() { frame <- parent.frame(); frame$fn <- 'hidden' }",
+        "drop <- function() { frame <- sys.frame(-1); frame$fn <- 'hidden' }",
+        "drop <- function() { frame <- identity(parent.frame()); frame$fn <- 'hidden' }",
+        "drop <- function() { held <- list(frame = parent.frame()); held$frame$fn <- 'hidden' }",
+        "drop <- function() { put <- function(frame) frame$fn <- 'hidden'; put(parent.frame()) }",
+        "put <- function(frame) rm('fn', envir = frame)\ndrop <- function() put(parent.frame())",
+        "put <- function(frame) frame$fn <- 'hidden'\ndrop <- function() put(parent.frame())",
+        "put <- function(frame) frame[['fn']] <- 'hidden'\npass <- function(to) put(to)\ndrop <- function() pass(parent.frame())",
+        "put <- function(frame) frame$fn <- 'hidden'\npass <- function(...) put(...)\ndrop <- function() pass(parent.frame())",
+        "put <- function(frame) frame$fn <- 'hidden'\ndrop <- function(frame = parent.frame()) put(frame)",
+        "put <- function(name, frame) rm(list = name, envir = frame)\ndrop <- function() put(frame = parent.frame(), 'fn')",
+        "put <- function(held) held$e$fn <- 'hidden'\ndrop <- function() put(list(e = parent.frame()))",
+        "pack <- function(frame) list(e = frame)\ndrop <- function() { held <- pack(parent.frame()); held$e$fn <- 'hidden' }",
+        "above <- function() parent.frame(2)\ndrop <- function() { frame <- above(); frame$fn <- 'hidden' }",
+        "same <- function(frame) frame\ndrop <- function() { frame <- same(parent.frame()); frame$fn <- 'hidden' }",
     ] {
         let fixture = fixture(&format!(
             "fn <- function(x) 'namespace'\nhidden <- function(x) 'hidden'\n{change}\nrun <- function() {{ fn <- function(x) 'local'; drop(); lapply(1, fn)[[1]] }}\n"
@@ -130,4 +181,202 @@ fn changing_a_callers_variables_blocks() {
             "{stderr}"
         );
     }
+}
+
+#[test]
+fn a_frame_handed_to_unknown_code_keeps_the_namespace_bindings_it_can_uncover() {
+    let programs = [
+        "drop0 <- function(change = put) change(parent.frame())\nrun0 <- function() { fn <- function(x) 'local'; drop0(); fn(1) }",
+        "drop1 <- function() do.call(put, list(parent.frame()))\nrun1 <- function() { fn <- function(x) 'local'; drop1(); fn(1) }",
+        "drop2 <- function(change = put_held) change(list(e = parent.frame()))\nrun2 <- function() { fn <- function(x) 'local'; drop2(); fn(1) }",
+        "drop3 <- function() do.call(rm, list('fn', envir = parent.frame()))\nrun3 <- function() { fn <- function(x) 'local'; drop3(); fn(1) }",
+        "drop4 <- function(change = put) change(parent.frame(2))\npass4 <- function() drop4()\nrun4 <- function() { fn <- function(x) 'local'; pass4(); fn(1) }",
+        "drop5 <- function(change = put) change(parent.frame())\ncall5 <- function(f) { fn <- function(x) 'local'; f(); fn(1) }\nrun5 <- function() call5(drop5)",
+        "drop6 <- function(x) UseMethod('drop6')\ndrop6.default <- function(x, change = put) change(parent.frame())\nrun6 <- function() { fn <- function(x) 'local'; drop6(1); fn(1) }",
+        "run7 <- function(change = put) { fn <- function(x) 'local'; change(environment()); fn(1) }",
+        "run8 <- function(change = put_held) { fn <- function(x) 'local'; held <- list(); held$e <- environment(); change(held); fn(1) }",
+        "run9 <- function() { fn <- function(x) 'local'; nested <- function() fn(1); changes$put(environment()); nested() }",
+        "run10 <- function() { fn <- function(x) 'local'; pick()(environment()); fn(1) }",
+        "run11 <- function() { fn <- function(x) 'local'; lapply(list(environment()), put); fn(1) }",
+        "drop12 <- function(change = put) change(parent.frame())\nrun12 <- function() { fn <- function(x) 'local'; do.call(drop12, list()); fn(1) }",
+        "drop13 <- function() { change <- list(put)[[1]]; change(parent.frame()) }\nrun13 <- function() { fn <- function(x) 'local'; do.call(drop13, list()); fn(1) }",
+    ];
+    let calls = (0..programs.len())
+        .map(|index| format!("run{index}()"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let fixture = fixture(&format!(
+        "fn <- function(x) 'namespace'\nput <- function(frame) frame$fn <- 'hidden'\nput_held <- function(held) held$e$fn <- 'hidden'\nchanges <- list(put = put)\npick <- function() put\n{}\nrun <- function() c({calls})\n",
+        programs.join("\n")
+    ));
+    assert_success(&fixture.build(), "build frames handed to unknown code");
+    fixture.assert_behavior(&format!(
+        "stopifnot(identical(linkroot::use(), rep('namespace', {})))",
+        programs.len()
+    ));
+}
+
+#[test]
+fn a_method_that_changes_its_callers_variables_uncovers_the_namespace_binding() {
+    let change = "make <- function() { force(1); function(frame) { frame$fn <- 1 } }\nchange <- function(...) { write <- make(); write(parent.frame()); 1 }\n";
+    for (method, call) in [
+        ("print.linkcls <- change", "print(value)"),
+        (
+            "register <- function() registerS3method('print', 'linkcls', change)",
+            "{ register(); print(value) }",
+        ),
+        ("held <- list(change)", "forceAndCall(0, held[[1]])"),
+    ] {
+        let fixture = fixture(&format!(
+            "{change}{method}\nfn <- function(x) 'namespace'\nrun <- function() {{ value <- structure(1, class = 'linkcls'); fn <- function(x) 'local'; {call}; fn(1) }}\n"
+        ));
+        assert_success(&fixture.build(), call);
+        fixture.assert_behavior("stopifnot(identical(linkroot::use(), 'namespace'))");
+    }
+}
+
+#[test]
+fn a_callback_that_changes_its_callers_variables_uncovers_the_namespace_binding() {
+    for (frame, call) in [
+        ("parent.frame()", "change()"),
+        ("parent.frame()", "{ held <- list(change); held[[1]]() }"),
+        ("parent.frame()", "tryCatch(change(), error = identity)"),
+        ("parent.frame()", "for (each in list(change)) each()"),
+        ("parent.frame(2)", "pass_on(change)"),
+        ("sys.frame(-2)", "pass_on(change)"),
+        ("sys.frames()[[sys.nframe() - 2]]", "pass_on(change)"),
+    ] {
+        let fixture = fixture(&format!(
+            "make <- function() {{ force(1); function(frame) {{ frame$fn <- 1 }} }}\nwriter <- function() {{ write <- make(); write({frame}) }}\npass_on <- function(change) change()\nfn <- function(x) 'namespace'\napply_it <- function(change) {{ fn <- function(x) 'local'; {call}; fn(1) }}\nrun <- function() apply_it(writer)\n"
+        ));
+        assert_success(&fixture.build(), call);
+        fixture.assert_behavior("stopifnot(identical(linkroot::use(), 'namespace'))");
+    }
+}
+
+#[test]
+fn a_stored_or_returned_frame_keeps_the_namespace_bindings_it_can_uncover() {
+    let programs = [
+        "run0 <- function() { fn <- function(x) 'local'; store$x <- environment(); change(); fn(1) }",
+        "run1 <- function() { fn <- function(x) 'local'; assign('x', environment(), envir = store); change(); fn(1) }",
+        "keep2 <- function(where, frame) where$x <- frame\nchange2 <- function(where) { frame <- where$x; frame$fn <- 'hidden' }\nrun2 <- function() { fn <- function(x) 'local'; where <- new.env(); keep2(where, environment()); change2(where); fn(1) }",
+        "make3 <- function() { fn <- function(x) 'local'; list(self = environment(), call = function() fn(1)) }\nrun3 <- function() { made <- make3(); made$self$fn <- 'hidden'; made$call() }",
+    ];
+    let fixture = fixture(&format!(
+        "fn <- function(x) 'namespace'\nstore <- new.env()\nchange <- function() store$x$fn <- 'hidden'\n{}\nrun <- function() c(run0(), run1(), run2(), run3())\n",
+        programs.join("\n")
+    ));
+    assert_success(&fixture.build(), "build stored frames");
+    fixture.assert_behavior("stopifnot(identical(linkroot::use(), rep('namespace', 4)))");
+}
+
+#[test]
+fn a_frame_that_passes_through_a_base_function_is_followed() {
+    for frame in [
+        "{ me <- environment(); mget('me')[[1]] }",
+        "sys.frames()[[sys.nframe()]]",
+        "rep(list(environment()), 2)[[2]]",
+        "ifelse(TRUE, list(environment()), 1)[[1]]",
+        "lapply(list(environment()), identity)[[1]]",
+        "evalq(environment())",
+        "attr(y ~ x, '.Environment')",
+        "parent.env(new.env())",
+        "(function() parent.env(environment()))()",
+        "utils::head(list(environment()), 1)[[1]]",
+    ] {
+        let fixture = fixture(&format!(
+            "fn <- function(x) 'namespace'\nput <- function(frame) frame$fn <- 'hidden'\nrun <- function() {{ fn <- function(x) 'local'; frame <- {frame}; put(frame); fn(1) }}\n"
+        ));
+        let result = fixture.build();
+        assert!(!result.status.success(), "{frame} was accepted");
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert!(
+            stderr.contains("changes its caller's variables"),
+            "{frame}: {stderr}"
+        );
+        fixture.assert_original_behavior("stopifnot(identical(linkroot::use(), 'namespace'))");
+    }
+}
+
+#[test]
+fn a_method_or_operator_that_changes_the_frame_it_is_given_blocks() {
+    for (change, call) in [
+        (
+            "put <- function(frame) UseMethod('put')\nput.default <- function(frame) frame$fn <- 'hidden'",
+            "put(environment())",
+        ),
+        (
+            "`%put%` <- function(frame, value) frame$fn <- value",
+            "environment() %put% 'hidden'",
+        ),
+    ] {
+        let fixture = fixture(&format!(
+            "fn <- function(x) 'namespace'\n{change}\nrun <- function() {{ fn <- function(x) 'local'; {call}; fn(1) }}\n"
+        ));
+        let result = fixture.build();
+        assert!(!result.status.success(), "{change} was accepted");
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert!(
+            stderr.contains("changes its caller's variables"),
+            "{stderr}"
+        );
+    }
+}
+
+#[test]
+fn a_local_function_overwritten_through_its_frame_uncovers_the_namespace_binding() {
+    let fixture = fixture(
+        r#"
+fn <- function() "namespace"
+named <- function() { fn <- function() "local"; assign("fn", 1); fn() }
+framed <- function() { fn <- function() "local"; assign("fn", 1, envir = environment()); fn() }
+applied <- function() { fn <- function() "local"; lapply("fn", assign, value = 1, envir = environment()); fn() }
+held <- function() { fn <- function() "local"; self <- environment(); self$fn <- 1; fn() }
+nested <- function() { fn <- function() "local"; self <- environment(); (function() self[["fn"]] <- 1)(); fn() }
+other <- function() { fn <- function() "local"; assign("value", 1); fn() }
+run <- function() c(named(), framed(), applied(), held(), nested(), other())
+"#,
+    );
+    assert_success(&fixture.build(), "build overwritten local functions");
+    fixture
+        .assert_behavior("stopifnot(identical(linkroot::use(), c(rep('namespace', 5), 'local')))");
+}
+
+#[test]
+fn a_frame_default_builds_whether_or_not_a_caller_uses_it() {
+    let linked = |call: &str| {
+        fixture(&format!(
+            "render <- function(change, data = parent.frame()) change(data)\nset <- function(..., .in = parent.frame()) {{ parts <- list(...); parts$where <- class(.in); parts }}\nkeep <- function(...) set(..., .in = parent.frame())\nrun <- function() {{ value <- 2; list(keep(a = 1), {call}) }}\n"
+        ))
+    };
+    let given = linked("render(function(data) data$value, list(value = 1))");
+    assert_success(&given.build(), "build a default that is always replaced");
+    given.assert_behavior(
+        "stopifnot(identical(linkroot::use(), list(list(a = 1, where = 'environment'), 1)))",
+    );
+    let used = linked("render(function(data) data$value)");
+    assert_success(&used.build(), "build a default that a caller uses");
+    used.assert_behavior(
+        "stopifnot(identical(linkroot::use(), list(list(a = 1, where = 'environment'), 2)))",
+    );
+}
+
+#[test]
+fn a_function_enclosed_in_an_external_namespace_can_call_base_functions() {
+    let fixture = LinkedFixture::with_external(
+        ("export(run)\n", "run <- function() 'linked'\n"),
+        (
+            "export(wrap)\n",
+            "wrap <- function(f) { environment(f) <- new.env(parent = environment(wrap)); f }\n",
+        ),
+        (
+            "export(use)\n",
+            "held <- extdep::wrap(function() { flag <- !FALSE; frame <- environment(); get('flag', envir = frame) })\nuse <- function() list(linkdep::run(), held())\n",
+        ),
+    );
+    assert_success(
+        &fixture.build_with(&["--external", "extdep"]),
+        "build a function enclosed in an External namespace",
+    );
+    fixture.assert_behavior("stopifnot(identical(linkroot::use(), list('linked', TRUE)))");
 }

@@ -403,6 +403,7 @@ pub struct ParsedExpression {
     pub namespace_info_reads: Vec<NamespaceInfoRead>,
     pub namespace_uses: Vec<NamespaceUse>,
     pub returned_frame: Option<ReturnedFrame>,
+    pub environments: EnvironmentFlows,
     pub member_calls: Vec<MemberCall>,
 }
 
@@ -436,8 +437,123 @@ impl ParsedExpression {
             used_parameters: self.used_parameters.clone(),
             fixed_names: self.fixed_names.clone(),
             returned_frame: self.returned_frame.clone(),
+            environments: EnvironmentFlows {
+                reads_own_variables: false,
+                runs_a_computed_function: false,
+                written: split(&mut self.environments.written, |fact| within(fact.span)),
+                passed: split(&mut self.environments.passed, |fact| within(fact.call.span)),
+                handed: self.environments.handed.clone(),
+                defaults: self.environments.defaults.clone(),
+                returned: self.environments.returned.clone(),
+                returned_members: self.environments.returned_members.clone(),
+            },
             ..*self
         }
+    }
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Default)]
+pub struct EnvironmentFlows {
+    pub written: Vec<WrittenEnvironment>,
+    pub passed: Vec<PassedEnvironment>,
+    pub handed: Vec<EnvironmentOrigins>,
+    pub defaults: Vec<DefaultEnvironment>,
+    pub returned: EnvironmentOrigins,
+    pub returned_members: EnvironmentOrigins,
+    pub reads_own_variables: bool,
+    pub runs_a_computed_function: bool,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone)]
+pub struct WrittenEnvironment {
+    pub operation: Atom,
+    pub span: TextRange,
+    pub origins: EnvironmentOrigins,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone)]
+pub struct DefaultEnvironment {
+    pub parameter: Atom,
+    pub part: ValuePart,
+    pub origins: EnvironmentOrigins,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone)]
+pub struct PassedEnvironment {
+    pub call: CallId,
+    pub argument: usize,
+    pub part: ValuePart,
+    pub origins: EnvironmentOrigins,
+}
+
+#[derive(
+    serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash,
+)]
+pub enum ValuePart {
+    Whole,
+    Member,
+}
+
+#[derive(
+    serde::Serialize,
+    serde::Deserialize,
+    Debug,
+    Clone,
+    Copy,
+    Default,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+)]
+pub enum CallerFrames {
+    #[default]
+    None,
+    Direct,
+    Any,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Default)]
+pub struct EnvironmentOrigins {
+    pub caller: CallerFrames,
+    pub is_own: bool,
+    pub is_global: bool,
+    pub parameters: Vec<(Atom, ValuePart)>,
+    pub calls: Vec<(CallId, ValuePart)>,
+}
+
+impl EnvironmentOrigins {
+    pub fn extend(&mut self, other: Self) {
+        self.caller = self.caller.max(other.caller);
+        self.is_own |= other.is_own;
+        self.is_global |= other.is_global;
+        for (parameter, part) in other.parameters {
+            self.add_parameter(parameter, part);
+        }
+        for call in other.calls {
+            if !self.calls.contains(&call) {
+                self.calls.push(call);
+            }
+        }
+    }
+
+    pub fn add_parameter(&mut self, parameter: Atom, part: ValuePart) {
+        let parameter = (parameter, part);
+        if !self.parameters.contains(&parameter) {
+            self.parameters.push(parameter);
+        }
+    }
+
+    pub fn is_caller(&self) -> bool {
+        self.caller != CallerFrames::None
+    }
+
+    pub fn is_empty(&self) -> bool {
+        !self.is_caller() && !self.is_own && self.is_unchecked()
+    }
+
+    pub fn is_unchecked(&self) -> bool {
+        !self.is_global && self.parameters.is_empty() && self.calls.is_empty()
     }
 }
 

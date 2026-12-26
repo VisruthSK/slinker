@@ -1,6 +1,7 @@
 use super::census::{IndexedNodes, node_name, node_range, statement_expressions};
 use super::context::OakParseContext;
 use super::declarations::{Declarations, callable_name, sole_positional_argument};
+use super::overwrites::LocalValues;
 use super::{callee_kind, lexical_scope, outer_frame, outer_function, syntax_callee, text_offset};
 use crate::package::Atom;
 use crate::syntax::facts::{
@@ -15,14 +16,14 @@ use biome_rowan::{AstNode, AstSeparatedList};
 use oak_semantic::semantic_index::{
     Call, CallKind, DefinitionKind, ScopeId, ScopeKind, SemanticIndex,
 };
-use oak_semantic::value_origins::{Origins, ValueOrigins};
+use oak_semantic::value_origins::Origins;
 use std::cell::OnceCell;
 use std::collections::BTreeMap;
 
 const KEEPS_FUNCTION: &[&str] = &["attr<-", "attributes<-", "class<-", "oldClass<-"];
 
 pub(super) struct FunctionSources<'a> {
-    pub(super) values: &'a ValueOrigins<'a>,
+    pub(super) values: &'a LocalValues<'a>,
     context: &'a OakParseContext,
     index: &'a SemanticIndex,
     nodes: &'a IndexedNodes<'a>,
@@ -41,7 +42,7 @@ impl<'a> FunctionSources<'a> {
         context: &'a OakParseContext,
         index: &'a SemanticIndex,
         nodes: &'a IndexedNodes<'a>,
-        values: &'a ValueOrigins<'a>,
+        values: &'a LocalValues<'a>,
         expressions: &'a [AnyRExpression],
     ) -> Self {
         Self {
@@ -306,7 +307,7 @@ fn function_scope(index: &SemanticIndex, function: &RFunctionDefinition) -> Opti
         .find(|scope| index.scope(*scope).range() == range)
 }
 
-fn replaced_object(target: &AnyRExpression) -> Option<AnyRExpression> {
+pub(super) fn replaced_object(target: &AnyRExpression) -> Option<AnyRExpression> {
     match target {
         AnyRExpression::RSubset(subset) => subset.function().ok(),
         AnyRExpression::RSubset2(subset) => subset.function().ok(),
@@ -323,6 +324,17 @@ pub(super) fn replacement_target(expression: &AnyRExpression) -> Option<AnyRExpr
     match assignment.operator().ok()?.text_trimmed() {
         "<-" | "=" | "<<-" => assignment.left().ok(),
         "->" | "->>" => assignment.right().ok(),
+        _ => None,
+    }
+}
+
+pub(super) fn replacement_value(expression: &AnyRExpression) -> Option<AnyRExpression> {
+    let AnyRExpression::RBinaryExpression(assignment) = expression else {
+        return None;
+    };
+    match assignment.operator().ok()?.text_trimmed() {
+        "<-" | "=" | "<<-" => assignment.right().ok(),
+        "->" | "->>" => assignment.left().ok(),
         _ => None,
     }
 }

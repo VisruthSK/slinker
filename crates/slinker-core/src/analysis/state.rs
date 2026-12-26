@@ -2,6 +2,7 @@ use super::caller_frames::{FrameReach, FrameUses, Function};
 use super::dependencies::Dependencies;
 use super::diagnostic::{Cause, DiagnosticSink, Evidence};
 use super::dynamic_names::DynamicNames;
+use super::environments::{EnvironmentModel, ReachableFrames};
 use super::guarded::Guarded;
 use super::guards::DeclaredDependencies;
 use super::invocation::InvocationModel;
@@ -82,6 +83,7 @@ pub(super) struct NativeCallbackContext<'a> {
     pub(super) call: &'a CallSite,
 }
 
+#[derive(Clone)]
 pub(super) struct AnalysisOptions {
     pub(super) threads: usize,
     pub(super) schedule: Schedule,
@@ -131,6 +133,8 @@ pub(crate) struct AnalyzerState<P: PackageProvider> {
     pub(super) diagnostics: Guarded<DiagnosticSink>,
     pub(super) relocations: Guarded<RelocationPlan>,
     pub(super) s3: Guarded<S3Model>,
+    pub(super) environments: Guarded<EnvironmentModel>,
+    pub(super) reachable_frames: ReachableFrames,
     pub(super) invocations: Guarded<InvocationModel>,
     pub(super) reflection: Guarded<ReflectionFacts>,
     pub(super) dynamic_names: Guarded<DynamicNames>,
@@ -157,7 +161,12 @@ pub(super) struct LoadedPackage {
 }
 
 impl<P: PackageProvider> AnalyzerState<P> {
-    pub(super) fn new(packages: P, root_name: &str, options: AnalysisOptions) -> Result<Self> {
+    pub(super) fn new(
+        packages: P,
+        root_name: &str,
+        options: AnalysisOptions,
+        reachable_frames: ReachableFrames,
+    ) -> Result<Self> {
         if options.explicit_external_packages.contains(root_name) {
             return Err(Error::Analysis(format!(
                 "root package `{root_name}` cannot be External"
@@ -190,6 +199,8 @@ impl<P: PackageProvider> AnalyzerState<P> {
             diagnostics: Guarded::default(),
             relocations: Guarded::default(),
             s3: Guarded::default(),
+            environments: Guarded::default(),
+            reachable_frames,
             invocations: Guarded::default(),
             reflection: Guarded::default(),
             dynamic_names: Guarded::default(),
