@@ -219,3 +219,57 @@ fn a_local_wrapper_accepts_functions_when_every_call_passes_one() {
         "lapply() ",
     );
 }
+
+#[test]
+fn a_parameter_tested_to_be_a_function_can_be_passed_on() {
+    let fixture = LinkedFixture::new(
+        (
+            "export(run)\n",
+            r#"asserted <- function(f) { stopifnot("no function" = is.function(f)); names(formals(f)) }
+first <- function(f, n) { if (!is.function(f) || n < 1) stop("no function"); lapply(1, f) }
+nested <- function(f) if (is.function(f)) function(x) lapply(x, f) else "none"
+either <- function(f) if (!is.function(f)) "none" else vapply(1, f, 1)
+operand <- function(f) is.function(f) && is.null(formals(f))
+early <- function(f) { if (!(is.function(f))) { return("none") }; match.fun(f)(2) }
+kept <- function(x) x + 1
+run <- function(f) {
+    if (!is.function(f)) return(list(nested(f), either(f), operand(f), early(f)))
+    list(asserted(f), first(f, 1), nested(f)(3), either(f), operand(f), early(f), first(kept, 1))
+}
+"#,
+        ),
+        ("export(use)\n", "use <- function(f) linkdep::run(f)\n"),
+    );
+    assert_success(&fixture.build(), "build functions tested before use");
+    fixture.assert_behavior(
+        "library(linkroot); double <- function(y) y * 2; stopifnot(identical(use(double), list('y', list(2), list(6), 2, FALSE, 4, list(2))), identical(use('kept'), list('none', 'none', FALSE, 'none')))",
+    );
+    fixture.assert_generated_behavior_in_every_state(
+        "library(linkroot); stopifnot(identical(use(function(y) y * 2)[[1]], 'y'), identical(use('kept')[[1]], 'none'))",
+    );
+}
+
+#[test]
+fn a_test_that_does_not_cover_the_use_does_not_accept_it() {
+    assert_each_blocks(
+        &[
+            "{ if (is.function(given)) flag; lapply(1, given) }",
+            "{ if (!is.function(given)) lapply(1, given) }",
+            "{ if (!is.function(given)) warning('no'); lapply(1, given) }",
+            "{ if (is.function(given)) stop('function'); lapply(1, given) }",
+            "{ if (flag) stopifnot(is.function(given)); lapply(1, given) }",
+            "if (is.function(given) || flag) lapply(1, given)",
+            "{ if (!is.function(given) && flag) stop('no'); lapply(1, given) }",
+            "{ stopifnot(is.function(given)); given <- 'helper'; lapply(1, given) }",
+            "{ stopifnot(is.function(flag)); lapply(1, given) }",
+            "{ lapply(1, given); stopifnot(is.function(given)) }",
+            "{ try(stopifnot(is.function(given))); lapply(1, given) }",
+            "{ check <- function() stopifnot(is.function(given)); lapply(1, given) }",
+            "{ stopifnot <- function(...) NULL; stopifnot(is.function(given)); lapply(1, given) }",
+            "{ quote(stopifnot(is.function(given))); lapply(1, given) }",
+            "{ stopifnot(is.character(given)); lapply(1, given) }",
+        ],
+        |_| String::new(),
+        "DynamicLookup",
+    );
+}

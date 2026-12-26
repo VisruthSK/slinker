@@ -683,7 +683,9 @@ impl<P: PackageProvider> AnalyzerState<P> {
         let Some(index) = index else {
             return Ok(default_function(&call.callee));
         };
-        if declared_callables(parsed, call, index).is_some() {
+        if declared_callables(parsed, call, index).is_some()
+            || call.arguments[index].is_checked_function
+        {
             return Ok(true);
         }
         let Some(functions) = call.arg_functions(index) else {
