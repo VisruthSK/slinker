@@ -23,6 +23,7 @@ use crate::ir::{
 use crate::metadata::{
     Relation, intersect_requirements, optional_relations, required_runtime_relations,
 };
+use crate::package::BindingOrigin;
 use crate::package::PackageImage;
 use crate::package::PackageSources;
 use crate::package::reachable_environment_labels;
@@ -377,6 +378,21 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     }
                 }
             }
+            if materialized == MaterializedRole::Linked {
+                for name in &names {
+                    if image.binding(name).is_some_and(|binding| {
+                        binding.origin
+                            == BindingOrigin::Sysdata {
+                                special_to_compiler: true,
+                            }
+                    }) {
+                        issues.push(FinalizationIssue::SysdataHiddenFromCompiler {
+                            package: package_name.clone(),
+                            name: name.clone(),
+                        });
+                    }
+                }
+            }
             let slots = names.into_iter().map(|name| {
                 let slot = image
                     .binding(&name)
@@ -389,14 +405,17 @@ impl<P: PackageProvider> AnalyzerState<P> {
                                     && !binding.object.has_attributes
                                     && !binding.object.source_alters_body =>
                             {
-                                MaterializedSlot::Source(CodeIr::new(
-                                    definition.form,
-                                    Arc::clone(&definition.source.source),
-                                    shape.clone(),
-                                    parses.assigned_value_start(&key),
-                                ))
+                                MaterializedSlot::Source(
+                                    CodeIr::new(
+                                        definition.form,
+                                        Arc::clone(&definition.source.source),
+                                        shape.clone(),
+                                        parses.assigned_value_start(&key),
+                                    ),
+                                    binding.origin,
+                                )
                             }
-                            _ => MaterializedSlot::Payload,
+                            _ => MaterializedSlot::Payload(binding.origin),
                         }
                     });
                 (name, slot)
@@ -1630,6 +1649,10 @@ pub(super) enum FinalizationIssue {
         namespace: String,
     },
     PayloadRefersToRoot(PackageName),
+    SysdataHiddenFromCompiler {
+        package: PackageName,
+        name: BindingName,
+    },
     UnknownImportAll {
         package: PackageName,
         import: PackageName,
@@ -1668,6 +1691,10 @@ impl std::fmt::Display for FinalizationIssue {
                 "payload bindings of Linked `{package}` refer to the Root namespace, which activates after them"
             ),
 
+            Self::SysdataHiddenFromCompiler { package, name } => write!(
+                f,
+                "`{package}` keeps `{name}` in R/sysdata.rda, and R compiles the package's functions with its own `{name}` before loading it"
+            ),
             Self::UnknownImportAll { package, import } => write!(
                 f,
                 "`{package}` imports every export of `{import}`, whose exports are unknown, so its imports environment cannot be reproduced"

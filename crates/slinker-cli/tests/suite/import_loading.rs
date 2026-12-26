@@ -163,21 +163,21 @@ fn a_root_method_replaces_the_one_an_unreached_external_import_registers() {
 }
 
 #[test]
-fn root_namespace_metadata_lists_imports_and_methods_as_installed() {
+fn root_namespace_metadata_lists_methods_as_installed() {
     let fixture = LinkedFixture::new(
         (
             "export(gen, unused)\nS3method(gen, default)\n",
             "gen <- function(x) UseMethod('gen')\ngen.default <- function(x) 'default'\nunused <- function() NULL\n",
         ),
         (
-            "import(linkdep)\nimportFrom(stats, median)\nexport(imports, methods)\nS3method(print, first)\nS3method(gen, second)\nS3method(tinylate::render, third)\nS3method(format, fourth)\nS3method(linkdep::gen, fifth)\n",
-            "print.first <- function(x, ...) invisible(x)\ngen.second <- function(x) 'second'\nrender.third <- function(x) 'third'\nformat.fourth <- function(x, ...) 'fourth'\ngen.fifth <- function(x) 'fifth'\nimports <- function() getNamespaceImports('linkroot')\nmethods <- function() getNamespaceInfo('linkroot', 'S3methods')\n",
+            "import(linkdep)\nimportFrom(stats, median)\nexport(methods)\nS3method(print, first)\nS3method(gen, second)\nS3method(tinylate::render, third)\nS3method(format, fourth)\nS3method(linkdep::gen, fifth)\n",
+            "print.first <- function(x, ...) invisible(x)\ngen.second <- function(x) 'second'\nrender.third <- function(x) 'third'\nformat.fourth <- function(x, ...) 'fourth'\ngen.fifth <- function(x) 'fifth'\nmethods <- function() getNamespaceInfo('linkroot', 'S3methods')\n",
         ),
     );
     fixture.declare_root_dependencies("Imports: linkdep, stats\nSuggests: tinylate");
     assert_success(&fixture.build(), "build a Root that reads its own metadata");
     fixture.assert_behavior(
-        "imports <- linkroot::imports(); stopifnot(identical(names(imports), c('base', 'linkdep', 'stats')), setequal(imports$linkdep, c('gen', 'unused')), identical(unname(imports$stats), 'median')); methods <- linkroot::methods(); stopifnot(identical(methods[, 2L], c('first', 'second', 'third', 'fourth', 'fifth')), identical(methods[, 4L], c(NA, NA, 'tinylate', NA, 'linkdep')))",
+        "methods <- linkroot::methods(); stopifnot(identical(methods[, 2L], c('first', 'second', 'third', 'fourth', 'fifth')), identical(methods[, 4L], c(NA, NA, 'tinylate', NA, 'linkdep')))",
     );
 }
 

@@ -4,7 +4,7 @@ use super::dynamic_names::{CreatedName, CreatorOperation, NameCreator};
 use super::load_classes::S3Method;
 use super::need::WorkKey;
 use super::parse_cache::ParseState;
-use super::reflection::{LinkedRead, ProcessObservation};
+use super::reflection::{ImportRecordsOf, LinkedRead, ProcessObservation};
 use super::resolution::{BindingTarget, OpenReason, ReferenceUse, Resolution};
 use super::s3::{CallableId, callable_target};
 use super::s4::ClassUse;
@@ -985,8 +985,23 @@ impl<P: PackageProvider> AnalyzerState<P> {
             if expression.namespace_info_reads.iter().any(|read| {
                 read.span == reference.span
                     && read.receiver == NamespaceInfoReceiver::Lexical
-                    && reproduces_namespace_info(read.field.as_deref())
+                    && (reproduces_namespace_info(read.field.as_deref())
+                        || reads_import_records(read.field.as_deref()))
             }) {
+                continue;
+            }
+            if site.package == self.root
+                && reference.kind == NameRefKind::External
+                && reference.name == ".__NAMESPACE__."
+            {
+                self.import_records_read(
+                    ImportRecordsOf::Package(self.packages.name(site.package).as_str()),
+                    "`.__NAMESPACE__.`",
+                    site.node,
+                    site.package,
+                    site.binding,
+                    reference.span.in_source(site.source),
+                );
                 continue;
             }
             if site.package == self.root
@@ -1277,6 +1292,24 @@ impl<P: PackageProvider> AnalyzerState<P> {
     fn process_namespace_info_reads(&self, site: ParsedSite<'_>, expression: &ParsedExpression) {
         for read in &expression.namespace_info_reads {
             if reproduces_namespace_info(read.field.as_deref()) {
+                continue;
+            }
+            if reads_import_records(read.field.as_deref()) {
+                let own = self.packages.name(site.package);
+                self.import_records_read(
+                    match &read.receiver {
+                        NamespaceInfoReceiver::Lexical => ImportRecordsOf::Package(own.as_str()),
+                        NamespaceInfoReceiver::Namespace(name) => {
+                            ImportRecordsOf::Package(name.as_str())
+                        }
+                        NamespaceInfoReceiver::Computed => ImportRecordsOf::Computed,
+                    },
+                    "`.__NAMESPACE__.`",
+                    site.node,
+                    site.package,
+                    site.binding,
+                    read.span.in_source(site.source),
+                );
                 continue;
             }
             let field = read.field.as_deref().unwrap_or("<whole>");
@@ -1751,10 +1784,11 @@ fn is_r_constant(name: &str) -> bool {
 }
 
 fn reproduces_namespace_info(field: Option<&str>) -> bool {
-    matches!(
-        field,
-        Some("exports" | "spec" | "imports" | "dynlibs" | "S3methods")
-    )
+    matches!(field, Some("exports" | "spec" | "dynlibs" | "S3methods"))
+}
+
+fn reads_import_records(field: Option<&str>) -> bool {
+    matches!(field, None | Some("imports"))
 }
 
 fn uses_own_frame(expression: &ParsedExpression) -> bool {

@@ -1,5 +1,6 @@
 namespaces <- new.env(hash = TRUE, parent = emptyenv())
 functions <- list()
+tables <- list()
 .slinker_unregister <- function() {
   for (key in names(namespaces)) {
     if (identical(.Internal(getRegisteredNamespace(key)), namespaces[[key]])) {
@@ -23,18 +24,6 @@ functions <- list()
       call. = FALSE
     )
   }
-}
-.slinker_declare <- function(root, names) {
-  for (name in names) {
-    assign(name, function(...) NULL, envir = parent.env(root))
-  }
-  not_from_base <- rep("", length(names))
-  names(not_from_base) <- names
-  setNamespaceInfo(
-    root,
-    "imports",
-    c(getNamespaceInfo(root, "imports"), list(base = not_from_base))
-  )
 }
 .slinker_new_namespace <- function(key, name, version) {
   imports <- new.env(parent = .BaseNamespaceEnv, hash = TRUE)
@@ -133,6 +122,65 @@ functions <- list()
     }
   }
 }
+.slinker_placeholder <- function(...) NULL
+.slinker_expect <- function(namespace, package) {
+  table <- tables[[package]]
+  imports <- parent.env(namespace)
+  arriving <- .slinker_record(namespace, table)
+  for (name in arriving[!arriving %in% ls(imports, all.names = TRUE)]) {
+    assign(name, .slinker_placeholder, envir = imports)
+  }
+}
+.slinker_import <- function(namespace, package) {
+  table <- tables[[package]]
+  imports <- parent.env(namespace)
+  arriving <- .slinker_record(namespace, table)
+  for (name in arriving[arriving %in% ls(imports, all.names = TRUE)]) {
+    if (identical(imports[[name]], .slinker_placeholder)) {
+      rm(list = name, envir = imports)
+    }
+  }
+  for (source in names(table$direct)) {
+    from <- namespaces[[source]]
+    if (is.null(from)) {
+      from <- asNamespace(source)
+    }
+    locals <- table$direct[[source]]
+    .Internal(importIntoEnv(imports, names(locals), from, unname(locals)))
+  }
+  for (source in names(table$exported)) {
+    locals <- table$exported[[source]]
+    importIntoEnv(
+      imports,
+      names(locals),
+      asNamespace(source),
+      unname(locals)
+    )
+  }
+  for (name in names(table$removed)) {
+    .slinker_stub(
+      imports,
+      name,
+      table$removed[[name]][[1L]],
+      table$removed[[name]][[2L]]
+    )
+  }
+}
+.slinker_record <- function(namespace, table) {
+  arriving <- c(
+    unlist(lapply(unname(c(table$direct, table$exported)), names)),
+    names(table$removed),
+    table$stored
+  )
+  homeless <- c(table$declared, arriving)
+  homeless <- structure(character(length(homeless)), names = homeless)
+  setNamespaceInfo(
+    namespace,
+    "imports",
+    c(list(base = TRUE), table$records, list(base = homeless))
+  )
+  arriving
+}
 .slinker_delayed <- function(expression) {
   list(expression = expression)
 }
@@ -150,7 +198,9 @@ functions <- list()
     package = .slinker_root_package,
     mustWork = TRUE
   )
-  invisible(list2env(readRDS(bundle), envir = namespace))
+  table <- tables[[package]]
+  values <- readRDS(bundle)[c(table$stored, table$sysdata)]
+  invisible(list2env(values, envir = namespace))
 }
 .slinker_stub <- function(envir, name, package, binding) {
   force(package)
