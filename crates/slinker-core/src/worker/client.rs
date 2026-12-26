@@ -140,6 +140,7 @@ impl WorkerClient {
                     libraries: target.libraries,
                     base_bindings: target.base_bindings.into_iter().collect::<BTreeSet<_>>(),
                     base_values: target.base_values.into_iter().collect(),
+                    compiler_names: target.compiler_names.into_iter().collect(),
                 };
                 Ok((
                     Self {
@@ -337,6 +338,7 @@ impl WorkerClient {
                     libraries: target.libraries,
                     base_bindings: target.base_bindings.into_iter().collect(),
                     base_values: target.base_values.into_iter().collect(),
+                    compiler_names: target.compiler_names.into_iter().collect(),
                 }),
                 _ => None,
             },
