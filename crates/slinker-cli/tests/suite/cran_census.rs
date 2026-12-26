@@ -271,8 +271,12 @@ fn observe(sampled: &Sampled) -> Value {
             details["report"] = serde_json::to_value(report).expect("report");
             Outcome::of(report)
         }
-        Err(error) => {
+        Err(stopped) => {
+            let error = &stopped.error;
             details["message"] = causes(error).into();
+            if let Some(record) = &stopped.record {
+                details["report"] = serde_json::to_value(record).expect("report");
+            }
             if let Some(blocked) = error.blockers() {
                 details["blockers"] = serde_json::to_value(blocked.groups()).expect("blockers");
             }
