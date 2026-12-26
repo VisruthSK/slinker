@@ -316,6 +316,21 @@ fn hides_its_function(call: &CallSite) -> bool {
         })
 }
 
+fn applies_an_unknown_function(call: &CallSite, formal: &str, position: usize) -> bool {
+    let applied = call
+        .arguments
+        .iter()
+        .find(|argument| argument.name.as_deref() == Some(formal))
+        .or_else(|| {
+            call.arguments
+                .get(position)
+                .filter(|argument| argument.name.is_none())
+        });
+    applied.is_none_or(|argument| {
+        argument.functions.is_none() && !matches!(argument.value, Some(StaticArg::String(_)))
+    })
+}
+
 fn is_dots(argument: &CallArgument) -> bool {
     argument.name.is_none()
         && matches!(&argument.value, Some(StaticArg::Symbol(symbol)) if symbol == "...")
@@ -397,15 +412,10 @@ impl<P: PackageProvider> AnalyzerState<P> {
             sources.known.include_own(origins, site.source);
             handed.push(sources);
         }
-        for call in &expression.calls {
-            if flows.reads_own_variables
-                && self.guards_active(site, &call.guards, &call.span.in_source(site.source))?
-                && self.lets_external_code_see_its_caller(site, call)?
-            {
-                let mut sources = Sources::default();
-                sources.known.frames.insert(Frame::OwnOf(site.source));
-                handed.push(sources);
-            }
+        if flows.reads_own_variables && self.runs_unknown_code(site, expression)? {
+            let mut sources = Sources::default();
+            sources.known.frames.insert(Frame::OwnOf(site.source));
+            handed.push(sources);
         }
         let mut passed = Vec::new();
         for pass in &flows.passed {
@@ -499,11 +509,25 @@ impl<P: PackageProvider> AnalyzerState<P> {
         Ok(())
     }
 
-    fn lets_external_code_see_its_caller(
+    fn runs_unknown_code(
         &self,
         site: ParsedSite<'_>,
-        call: &CallSite,
+        expression: &ParsedExpression,
     ) -> Result<bool> {
+        if expression.environments.runs_a_computed_function {
+            return Ok(true);
+        }
+        for call in &expression.calls {
+            if self.guards_active(site, &call.guards, &call.span.in_source(site.source))?
+                && self.may_run_unknown_code(site, call)?
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn may_run_unknown_code(&self, site: ParsedSite<'_>, call: &CallSite) -> Result<bool> {
         let fact = self.resolved_call(
             site.source,
             site.package,
@@ -511,12 +535,23 @@ impl<P: PackageProvider> AnalyzerState<P> {
             site.lexical_environment,
             call,
         )?;
-        let Some(Resolution::Static(BindingTarget::External { package, binding })) = fact.target()
-        else {
-            return Ok(false);
-        };
-        Ok(!self.packages.is_platform(*package)
-            && self.external_may_observe_caller(*package, binding)?)
+        if hides_its_function(call) {
+            return Ok(true);
+        }
+        Ok(match fact.target() {
+            Some(Resolution::OpenDynamic(_)) => true,
+            Some(Resolution::Static(BindingTarget::External { package, binding })) => {
+                !self.packages.is_platform(*package)
+                    && self.external_may_observe_caller(*package, binding)?
+            }
+            Some(Resolution::Static(BindingTarget::Base)) if call.callee == "do.call" => {
+                applies_an_unknown_function(call, "what", 0)
+            }
+            Some(Resolution::Static(BindingTarget::Base)) if call.callee == "forceAndCall" => {
+                applies_an_unknown_function(call, "FUN", 1)
+            }
+            _ => false,
+        })
     }
 
     fn environment_sources(
@@ -621,21 +656,31 @@ impl<P: PackageProvider> AnalyzerState<P> {
         if frames.is_empty() {
             return Ok(reachable);
         }
+        let generics = self.possible_generics()?;
         let parses = self.parses.lock();
         let sources = parses.sources();
         let invocations = self.invocations.lock();
+        let dependencies = self.dependencies.lock();
         let mut called = HashSet::new();
         let mut called_nodes = HashSet::new();
+        let mut known_nodes = HashSet::new();
         for frame in frames {
             let source = match frame {
                 Frame::OwnOf(source) => source,
                 Frame::CallerOf(source) => {
                     match self.binding_of(sources.origin(source))? {
-                        Some(callable) if !invocations.coverage(&callable).open() => {
-                            called_nodes.insert(self.need_node(&Need::Binding {
+                        Some(callable) if !self.may_be_method(&callable, &generics)? => {
+                            let is_open = invocations.coverage(&callable).open();
+                            reachable.every |=
+                                is_open && dependencies.registers_methods_while_running();
+                            let node = self.need_node(&Need::Binding {
                                 package: callable.package,
                                 binding: callable.binding.clone(),
-                            }));
+                            });
+                            if !is_open {
+                                known_nodes.insert(node);
+                            }
+                            called_nodes.insert(node);
                             called.insert(callable);
                         }
                         _ => reachable.every = true,
@@ -660,7 +705,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     .insert(sources.origin(&call.source).clone());
             }
         }
-        let users = self.dependencies.lock().users(&called_nodes);
+        let users = dependencies.users(&called_nodes);
         let mut owners = HashSet::new();
         for (package, key) in parses.keys() {
             let node = self.source_node(*package, key);
@@ -672,7 +717,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 });
             }
         }
-        reachable.every |= !users.is_subset(&owners);
+        reachable.every |= !dependencies.users(&known_nodes).is_subset(&owners);
         Ok(reachable)
     }
 

@@ -418,7 +418,21 @@ impl<P: PackageProvider> AnalyzerState<P> {
         }
     }
 
-    fn possible_generics(&self) -> Result<HashSet<BindingName>> {
+    pub(super) fn may_be_method(
+        &self,
+        callable: &CallableId,
+        generics: &HashSet<BindingName>,
+    ) -> Result<bool> {
+        Ok(is_method_of(&callable.binding, generics)
+            || self
+                .packages
+                .index(callable.package)?
+                .s3
+                .iter()
+                .any(|registration| registration.method == callable.binding))
+    }
+
+    pub(super) fn possible_generics(&self) -> Result<HashSet<BindingName>> {
         let mut pending = self.retained_namespaces();
         pending.extend(self.external.lock().iter().copied());
         for name in R_PACKAGES {

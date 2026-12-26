@@ -217,6 +217,42 @@ fn a_frame_handed_to_unknown_code_keeps_the_namespace_bindings_it_can_uncover() 
 }
 
 #[test]
+fn a_method_that_changes_its_callers_variables_uncovers_the_namespace_binding() {
+    let change = "make <- function() { force(1); function(frame) { frame$fn <- 1 } }\nchange <- function(...) { write <- make(); write(parent.frame()); 1 }\n";
+    for (method, call) in [
+        ("print.linkcls <- change", "print(value)"),
+        (
+            "register <- function() registerS3method('print', 'linkcls', change)",
+            "{ register(); print(value) }",
+        ),
+        ("held <- list(change)", "forceAndCall(0, held[[1]])"),
+    ] {
+        let fixture = fixture(&format!(
+            "{change}{method}\nfn <- function(x) 'namespace'\nrun <- function() {{ value <- structure(1, class = 'linkcls'); fn <- function(x) 'local'; {call}; fn(1) }}\n"
+        ));
+        assert_success(&fixture.build(), call);
+        fixture.assert_behavior("stopifnot(identical(linkroot::use(), 'namespace'))");
+    }
+}
+
+#[test]
+fn a_callback_that_changes_its_callers_variables_uncovers_the_namespace_binding() {
+    for call in [
+        "change()",
+        "do.call(change, list())",
+        "{ held <- list(change); held[[1]]() }",
+    ] {
+        let fixture = fixture(&format!(
+            "fn <- function(x) 'namespace'\nrun <- function(change) {{ fn <- function(x) 'local'; {call}; fn(1) }}\n"
+        ));
+        assert_success(&fixture.build(), call);
+        fixture.assert_behavior(
+            "stopifnot(identical(linkroot::use(function() assign('fn', 1, envir = parent.frame())), 'namespace'))",
+        );
+    }
+}
+
+#[test]
 fn a_stored_or_returned_frame_keeps_the_namespace_bindings_it_can_uncover() {
     let programs = [
         "run0 <- function() { fn <- function(x) 'local'; store$x <- environment(); change(); fn(1) }",
