@@ -74,3 +74,79 @@ fn a_call_evaluated_away_from_its_namespace_uses_the_private_copy() {
         "stopifnot(identical(linkroot::use(), 'real'))",
     );
 }
+
+const EVALUATORS: (&str, &str) = (
+    "export(elsewhere, evaluate)\n",
+    "elsewhere <- function(x) eval(substitute(x), list(), baseenv())\nevaluate <- function(code) eval(code, list(), baseenv())\n",
+);
+const LINKED_DECOY: (&str, &str) = (
+    "export(run, value, captured)\n",
+    "run <- function() 'decoy'\nvalue <- function() 'decoy'\ncaptured <- 'decoy'\n",
+);
+
+fn assert_captured_code_uses_the_private_copy(linked: &str, expected: &str) {
+    let linked = format!("value <- function() 'real'\n{linked}");
+    let fixture = LinkedFixture::with_external(
+        ("export(run, value, captured)\n", &linked),
+        EVALUATORS,
+        ROOT,
+    );
+    fixture.declare_linked_imports("extdep");
+    assert_success(&fixture.build_with(&["--external", "extdep"]), &linked);
+    let behavior = format!("stopifnot(identical(linkroot::use(), {expected}))");
+    fixture.assert_generated_behavior(&behavior);
+    fixture.assert_generated_behavior_beside("linkdep", LINKED_DECOY, &behavior);
+    fixture.assert_generated_behavior_beside(
+        "linkdep",
+        LINKED_DECOY,
+        &format!("loadNamespace('linkdep'); {behavior}"),
+    );
+}
+
+#[test]
+fn an_argument_forwarded_through_dots_uses_the_private_copy() {
+    assert_captured_code_uses_the_private_copy(
+        "captured <- function(...) extdep::elsewhere(...)\nrun <- function() captured(linkdep::value())\n",
+        "'real'",
+    );
+}
+
+#[test]
+fn an_argument_captured_by_substitute_uses_the_private_copy() {
+    assert_captured_code_uses_the_private_copy(
+        "captured <- function(x) extdep::evaluate(substitute(x))\nrun <- function() captured(linkdep::value())\n",
+        "'real'",
+    );
+}
+
+#[test]
+fn an_argument_captured_by_match_call_uses_the_private_copy() {
+    assert_captured_code_uses_the_private_copy(
+        "captured <- function(x) extdep::evaluate(match.call()[[2]])\nrun <- function() captured(linkdep::value())\n",
+        "'real'",
+    );
+}
+
+#[test]
+fn an_argument_captured_by_sys_call_uses_the_private_copy() {
+    assert_captured_code_uses_the_private_copy(
+        "captured <- function(x) extdep::evaluate(sys.call()[[2]])\nrun <- function() captured(linkdep::value())\n",
+        "'real'",
+    );
+}
+
+#[test]
+fn an_argument_captured_by_a_helper_uses_the_private_copy() {
+    assert_captured_code_uses_the_private_copy(
+        "captured <- function(x) helper()\nhelper <- function() extdep::evaluate(sys.call(-1)[[2]])\nrun <- function() captured(linkdep::value())\n",
+        "'real'",
+    );
+}
+
+#[test]
+fn a_function_named_in_its_captured_call_uses_the_private_copy() {
+    assert_captured_code_uses_the_private_copy(
+        "captured <- function() is.function(extdep::evaluate(sys.call()[[1]]))\nrun <- function() linkdep::captured()\n",
+        "TRUE",
+    );
+}
