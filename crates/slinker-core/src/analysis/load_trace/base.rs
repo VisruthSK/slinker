@@ -98,6 +98,8 @@ const ALWAYS_SHOWS_OUTPUT: [&str; 6] = [
     "writeLines",
 ];
 
+const APPLIED_ONE_BY_ONE: usize = 8;
+
 enum Routine {
     Proven(Compiled),
     InUnprovenLibrary(PackageId),
@@ -194,11 +196,17 @@ impl<P: PackageProvider> Tracer<'_, P> {
         } else {
             self.untouched_by_packages(arguments)?
         };
+        let called_at = (name.clone(), self.linked_site().as_ref().map(span_key));
+        if self.too_long.contains(&called_at) {
+            self.argument_values(arguments)?;
+            return self.unknown_call(arguments, site);
+        }
         if let Some(summary) = summary {
             let mark = self.log.len();
             let named = self.outside_classes_named;
             let followed = self.follow_briefly(owner, name, arguments, caller, site, dispatched)?;
             let Some(value) = followed else {
+                self.too_long.insert(called_at);
                 return self.unknown_call(arguments, site);
             };
             if !self.found_since(mark) || self.outside_classes_named != named {
@@ -207,14 +215,11 @@ impl<P: PackageProvider> Tracer<'_, P> {
             self.withdraw_doubts(mark);
             return Ok(summary);
         }
-        let called_at = (name.clone(), self.linked_site().as_ref().map(span_key));
-        if !self.too_long.contains(&called_at) {
-            let followed = self.follow_briefly(owner, name, arguments, caller, site, dispatched)?;
-            if let Some(value) = followed {
-                return Ok(value);
-            }
-            self.too_long.insert(called_at);
+        let followed = self.follow_briefly(owner, name, arguments, caller, site, dispatched)?;
+        if let Some(value) = followed {
+            return Ok(value);
         }
+        self.too_long.insert(called_at);
         self.argument_values(arguments)?;
         self.unknown_call(arguments, site)
     }
@@ -421,7 +426,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
         let Contents::Ordered(elements) = &object.contents else {
             return None;
         };
-        if !object.classes.is_empty() || !object.attributes.is_impossible() {
+        if !object.attributes.is_impossible() {
             return None;
         }
         let mut values = Vec::new();
@@ -445,7 +450,68 @@ impl<P: PackageProvider> Tracer<'_, P> {
                 ))),
             ));
         }
+        if !object.classes.is_empty() {
+            list.attributes.push((
+                "class".into(),
+                StoredValue::Known(KnownValue::plain(ValueData::Character(
+                    object
+                        .classes
+                        .iter()
+                        .map(|class| Some(class.as_str().into()))
+                        .collect(),
+                ))),
+            ));
+        }
         Some(list)
+    }
+
+    pub(super) fn each_applied(
+        &mut self,
+        function: &Value,
+        over: &Value,
+        more: &[Argument],
+        caller: EnvironmentId,
+        site: &Site,
+    ) -> Traced<Option<Value>> {
+        let elements = match over.parts() {
+            _ if over.may_be_anything() => return Ok(None),
+            [Part::Constant(constant)]
+                if matches!(
+                    constant.data,
+                    ValueData::Null
+                        | ValueData::Logical(_)
+                        | ValueData::Integer(_)
+                        | ValueData::Double(_)
+                        | ValueData::Character(_)
+                        | ValueData::List(_)
+                ) =>
+            {
+                self.elements_of_constant(constant)
+            }
+            [Part::Object(object)] => match &object.contents {
+                Contents::Ordered(elements) => elements.clone(),
+                _ => return Ok(None),
+            },
+            _ => return Ok(None),
+        };
+        if elements.len() > APPLIED_ONE_BY_ONE {
+            return Ok(None);
+        }
+        let mut returned = Vec::new();
+        for (position, (name, element)) in elements.into_iter().enumerate() {
+            let mut passed = vec![Argument::known(element)];
+            passed.extend_from_slice(more);
+            let site = site.within(&format!("element {position}"));
+            let value = self.call_value(function, &passed, caller, &site)?;
+            if value.is_impossible() {
+                return Ok(Some(value));
+            }
+            returned.push((name, value));
+        }
+        Ok(Some(
+            self.domain
+                .settled(Object::list(Contents::Ordered(returned))),
+        ))
     }
 
     pub(super) fn constant_call(
@@ -1009,6 +1075,12 @@ impl<P: PackageProvider> Tracer<'_, P> {
                 let function = given!(matched, "FUN", Value::unknown());
                 let function = self.as_function(&function, caller)?;
                 let over = self.as_list(over, caller, site)?;
+                if name == "lapply"
+                    && let Some(applied) =
+                        self.each_applied(&function, &over, &matched.dots, caller, site)?
+                {
+                    return Ok(Some(applied));
+                }
                 let element = self.element(&over, None)?;
                 if element.is_impossible() {
                     return Ok(Some(Object::list(Contents::Ordered(Vec::new())).into()));

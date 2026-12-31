@@ -228,6 +228,13 @@ impl<P: PackageProvider> Tracer<'_, P> {
             return Ok(answer);
         }
         let value = |position: usize| values.get(position).cloned().unwrap_or_default();
+        if name == "lapply" {
+            let more = self.dots(environment);
+            let applied = self.each_applied(&value(1), &value(0), &more, environment, site)?;
+            if let Some(applied) = applied {
+                return Ok(applied);
+            }
+        }
         Ok(match name {
             "lapply" | "vapply" => {
                 let mut passed = vec![Argument::known(self.element(&value(0), None)?)];

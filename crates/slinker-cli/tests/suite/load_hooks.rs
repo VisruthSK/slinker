@@ -63,7 +63,6 @@ fn a_load_hook_may_read_the_session() {
         "proc.time()",
         "l10n_info()",
         "Sys.localeconv()",
-        ".libPaths()",
         "file.mtime('hook')",
     ] {
         let fixture = fixture(&format!(

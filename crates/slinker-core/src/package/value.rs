@@ -192,12 +192,13 @@ impl KnownValue {
     }
 }
 
-const BASE_DATA_CLASSES: [&str; 5] = [
+const BASE_DATA_CLASSES: [&str; 6] = [
     "data.frame",
     "factor",
     "numeric_version",
     "package_version",
     "R_system_version",
+    "simple.list",
 ];
 
 fn is_data_of_base_classes(value: &StoredValue) -> bool {

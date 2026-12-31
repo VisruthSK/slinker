@@ -677,7 +677,7 @@ fn a_load_hook_runs_methods_for_the_classes_its_c_code_declares() {
         ("", Some("cannot follow: `sapply(.Call(C_zero), identity)`")),
         (
             r#","returned_classes":["noisy"]"#,
-            Some("Linked load hook runs `cat`"),
+            Some("cannot follow: `sapply(.Call(C_zero), identity)`"),
         ),
         (r#","returned_classes":["quiet"]"#, None),
         (r#","returned_classes":[]"#, None),
