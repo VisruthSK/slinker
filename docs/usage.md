@@ -186,3 +186,4 @@ SLINKER_NATIVE_SUMMARIES  audited native-effect manifest for installed images or
 ```
 
 The native summary manifest format is described in [semantics](semantics.md#native-packages).
+
