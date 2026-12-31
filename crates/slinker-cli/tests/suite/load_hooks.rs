@@ -142,6 +142,38 @@ fn a_load_hook_may_not_change_the_global_environment_through_a_helper() {
 }
 
 #[test]
+fn a_load_hook_runs_the_local_function_that_other_code_puts_in_place() {
+    let fixture = LinkedFixture::new(
+        (
+            "export(run)\n",
+            r#"
+seen <- new.env()
+note <- function() seen$x <- "package"
+.onLoad <- function(libname, pkgname) {
+  note <- function() seen$x <- "local"
+  change <- getOption("linkdep.change", function(frame) NULL)
+  change(environment())
+  note()
+}
+run <- function() seen$x
+"#,
+        ),
+        (
+            "importFrom(linkdep, run)\nexport(use)\n",
+            "use <- function() run()\n",
+        ),
+    );
+    assert_success(&fixture.build(), "build a load hook that calls a local");
+    fixture.assert_behavior("stopifnot(identical(linkroot::use(), 'local'))");
+    fixture.assert_generated_behavior(
+        "options(linkdep.change = function(frame) rm('note', envir = frame)); stopifnot(identical(linkroot::use(), 'package'))",
+    );
+    fixture.assert_original_behavior(
+        "options(linkdep.change = function(frame) rm('note', envir = frame)); stopifnot(identical(linkroot::use(), 'package'))",
+    );
+}
+
+#[test]
 fn a_function_that_only_runs_later_may_change_the_global_environment() {
     let fixture = LinkedFixture::new(
         (

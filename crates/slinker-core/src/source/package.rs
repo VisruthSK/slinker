@@ -86,14 +86,13 @@ impl SourcePackageSnapshot {
             .arg("--args")
             .arg(&source)
             .arg(&destination)
-            .current_dir(owner.path())
-            .env("R_DEFAULT_PACKAGES", "")
-            .env("LC_COLLATE", "C");
+            .current_dir(owner.path());
         crate::target_env::select_libraries(
             &mut freeze,
             r_home,
             libraries.iter().map(PathBuf::as_path),
         );
+        freeze.env("R_DEFAULT_PACKAGES", "").env("LC_COLLATE", "C");
         let freeze = freeze.output()?;
         if !freeze.status.success() {
             return Err(SourcePackageError::Build(format!(

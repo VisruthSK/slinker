@@ -555,7 +555,7 @@ fn a_failed_rebuild_preserves_the_previous_complete_output() {
     let before = fs::read(output.join("R/20-preservedroot.R")).unwrap();
     fs::write(
         source.join("R/code.R"),
-        "run <- function(pkg) requireNamespace(pkg)\n",
+        "run <- function(pkg) loadNamespace(pkg)\n",
     )
     .unwrap();
     let failed = build(&source, &output, &library, &cache);

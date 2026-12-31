@@ -2,7 +2,7 @@ use super::caller_frames::{FrameReach, FrameUses, Function};
 use super::dependencies::Dependencies;
 use super::diagnostic::{Cause, DiagnosticSink, Evidence};
 use super::dynamic_names::DynamicNames;
-use super::environments::{EnvironmentModel, ReachableFrames};
+use super::environments::EnvironmentModel;
 use super::guarded::Guarded;
 use super::guards::DeclaredDependencies;
 use super::invocation::InvocationModel;
@@ -10,6 +10,7 @@ use super::namespace::NamespaceBuilder;
 use super::native::NativeBindingIndex;
 use super::need::{Schedule, WorkKey};
 use super::options::{OptionModel, PrivateOption};
+use super::package_questions::PackageQuestions;
 use super::parse_cache::ParseCache;
 use super::reflection::ReflectionFacts;
 use super::relocation::RelocationPlan;
@@ -83,7 +84,6 @@ pub(super) struct NativeCallbackContext<'a> {
     pub(super) call: &'a CallSite,
 }
 
-#[derive(Clone)]
 pub(super) struct AnalysisOptions {
     pub(super) threads: usize,
     pub(super) schedule: Schedule,
@@ -103,7 +103,7 @@ impl SettledProgram {
         self.linked.get(name).copied()
     }
 
-    pub(super) fn packages(&self) -> impl Iterator<Item = PackageId> {
+    pub(super) fn linked_packages(&self) -> impl Iterator<Item = PackageId> {
         self.linked.values().copied()
     }
 
@@ -122,6 +122,7 @@ pub(crate) struct AnalyzerState<P: PackageProvider> {
     pub(super) linked_packages: HashSet<PackageName>,
     pub(super) private_options: BTreeSet<PrivateOption>,
     pub(super) options: Guarded<OptionModel>,
+    pub(super) questions: Guarded<PackageQuestions>,
     pub(super) explicit_external_packages: HashSet<PackageName>,
     pub(super) threads: usize,
     pub(super) schedule: Schedule,
@@ -138,7 +139,6 @@ pub(crate) struct AnalyzerState<P: PackageProvider> {
     pub(super) relocations: Guarded<RelocationPlan>,
     pub(super) s3: Guarded<S3Model>,
     pub(super) environments: Guarded<EnvironmentModel>,
-    pub(super) reachable_frames: ReachableFrames,
     pub(super) invocations: Guarded<InvocationModel>,
     pub(super) reflection: Guarded<ReflectionFacts>,
     pub(super) dynamic_names: Guarded<DynamicNames>,
@@ -165,12 +165,7 @@ pub(super) struct LoadedPackage {
 }
 
 impl<P: PackageProvider> AnalyzerState<P> {
-    pub(super) fn new(
-        packages: P,
-        root_name: &str,
-        options: AnalysisOptions,
-        reachable_frames: ReachableFrames,
-    ) -> Result<Self> {
+    pub(super) fn new(packages: P, root_name: &str, options: AnalysisOptions) -> Result<Self> {
         if options.explicit_external_packages.contains(root_name) {
             return Err(Error::Analysis(format!(
                 "root package `{root_name}` cannot be External"
@@ -188,6 +183,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
             linked_packages: options.linked_packages,
             private_options: options.private_options,
             options: Guarded::default(),
+            questions: Guarded::default(),
             explicit_external_packages: options.explicit_external_packages,
             threads: options.threads.max(1),
             schedule: options.schedule,
@@ -204,7 +200,6 @@ impl<P: PackageProvider> AnalyzerState<P> {
             relocations: Guarded::default(),
             s3: Guarded::default(),
             environments: Guarded::default(),
-            reachable_frames,
             invocations: Guarded::default(),
             reflection: Guarded::default(),
             dynamic_names: Guarded::default(),
@@ -297,6 +292,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 let program = self.settled_program();
                 self.settle_linked_reads(&program);
                 self.settle_writes_past_namespaces(&program)?;
+                self.settle_package_questions(&program)?;
                 return self.settle_loaded_queries(&program);
             }
             for resource in resources {
