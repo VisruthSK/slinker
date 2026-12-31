@@ -6,7 +6,7 @@ use crate::ir::{BindingLookup, CodeId, PackageQuestion, ProgramIr, RelocationTar
 use crate::package::{CanonicalSyntax, PackageId, SyntaxValidation};
 use crate::syntax::TextRange;
 use crate::worker::protocol::{AppendedArgumentSpec, RelocationSiteSpec};
-use crate::worker::service::PreparationWorker;
+use crate::worker::service::SyntaxWorker;
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug)]
@@ -17,7 +17,7 @@ pub(super) struct RelocatedCode {
 impl RelocatedCode {
     pub(super) fn verify(
         program: &ProgramIr,
-        worker: &mut PreparationWorker,
+        worker: &mut SyntaxWorker,
     ) -> Result<Self, BuildContextError> {
         let mut planned = BTreeMap::<CodeId, Vec<(TextRange, Replacement)>>::new();
         for relocation in program.relocations() {

@@ -44,6 +44,7 @@ mod reused_installs;
 mod s4;
 mod soundness;
 mod source_ownership;
+mod staged_installs;
 mod startup_profile;
 mod unreproduced_code;
 mod verify;

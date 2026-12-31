@@ -59,14 +59,14 @@ pub(crate) struct Lanes {
     executable: WorkerExecutable,
 }
 
-pub(super) struct LaneGuard<'a> {
+pub(crate) struct LaneGuard<'a> {
     guard: MutexGuard<'a, Option<WorkerClient>>,
     lanes: &'a Lanes,
     id: u64,
 }
 
 impl LaneGuard<'_> {
-    pub(super) fn client(&mut self) -> Result<&mut WorkerClient> {
+    pub(crate) fn client(&mut self) -> Result<&mut WorkerClient> {
         if self.guard.is_none() {
             *self.guard = Some(WorkerClient::spawn(
                 Arc::clone(&self.lanes.packages),
@@ -127,7 +127,7 @@ impl Lanes {
         unstarted
     }
 
-    pub(super) fn acquire(&self, preferred: usize) -> LaneGuard<'_> {
+    pub(crate) fn acquire(&self, preferred: usize) -> LaneGuard<'_> {
         self.idle(preferred).unwrap_or_else(|| {
             let lane = &self.lanes[preferred % self.lanes.len()];
             LaneGuard {
