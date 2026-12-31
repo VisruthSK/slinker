@@ -38,14 +38,12 @@ jobs:
 
       - run: cargo install --locked --git https://github.com/VisruthSK/foil --rev 86b0f3afda60093764ebb633a8d38b9e01a29882 foil-bench
 
-      - env:
-          BASE: ${{ github.event.pull_request.base.sha }}
-        run: |
+      - run: |
           cgroup="/sys/fs/cgroup$(awk -F: '$1 == "0" { print $3 }' /proc/self/cgroup)/foil"
           sudo mkdir "$cgroup"
           sudo chown -R "$(id -u):$(id -g)" "$cgroup"
           echo $$ | sudo tee "$cgroup/cgroup.procs" >/dev/null
-          FOIL_CGROUP_ROOT="$cgroup" foil --baseline "$BASE" --candidate HEAD
+          FOIL_CGROUP_ROOT="$cgroup" foil --baseline HEAD^1 --candidate HEAD
 
       - env:
           NUMBER: ${{ github.event.pull_request.number }}
