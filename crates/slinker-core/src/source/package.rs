@@ -271,4 +271,4 @@ fn reject_unsupported_entries(source: &Path) -> Result<(), SourcePackageError> {
 
 #[cfg(test)]
 #[path = "../../tests/unit/source/package.rs"]
-mod tests;
+pub(super) mod tests;

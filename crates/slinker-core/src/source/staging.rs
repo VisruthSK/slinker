@@ -176,3 +176,7 @@ impl StagingError {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/unit/source/staging.rs"]
+mod tests;

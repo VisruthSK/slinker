@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 
+pub mod same_install;
+
 use slinker_core::WorkerExecutable;
 use slinker_core::analysis::ANALYSIS_STACK_BYTES;
 use slinker_core::cache::CacheLocation;
