@@ -24,6 +24,9 @@ const FRAME_READERS: &[&str] = &[
     "sys.function",
     "dynGet",
 ];
+const CALL_READERS: &[&str] = &["sys.call", "sys.calls", "match.call", "UseMethod"];
+const OWN_CALL_READERS: &[&str] = &["sys.call", "match.call", "standardGeneric"];
+const ARGUMENT_READERS: &[&str] = &["...", "substitute", "environment", "parent.frame"];
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) struct Function {
@@ -127,12 +130,14 @@ pub(super) struct FrameReach {
     formals: Vec<Atom>,
     distance: Distance,
     counted: Option<CountedArgument>,
+    reads_calls_above: bool,
 }
 
 impl FrameReach {
     fn unknown() -> Self {
         Self {
             distance: Distance::Anywhere,
+            reads_calls_above: true,
             ..Self::default()
         }
     }
@@ -174,6 +179,10 @@ impl FrameReach {
         }
     }
 
+    fn may_read_the_calling_function(&self) -> bool {
+        self.reads_calls_above || self.passed_around() > Distance::OwnFrame
+    }
+
     fn observes_caller(&self) -> bool {
         self.distance > Distance::OwnFrame
             || self.counted.as_ref().is_some_and(|counted| {
@@ -188,6 +197,7 @@ impl FrameReach {
 enum FrameUse {
     Parent(FrameCount),
     Anywhere,
+    CallsAbove,
     Call {
         function: Function,
         arguments: CallSite,
@@ -233,7 +243,7 @@ impl FrameUses {
     }
 }
 
-enum Found {
+pub(super) enum Found {
     Function(Function),
     Base,
 }
@@ -320,7 +330,50 @@ impl<P: PackageProvider> AnalyzerState<P> {
             }
             Some(Found::Base) | None => return Ok(FrameReach::unknown()),
         };
-        if let Some(reach) = self.external_frame_reach.lock().get(&entry) {
+        self.function_reach(&entry)
+    }
+
+    pub(super) fn may_capture_its_call(&self, function: &Function) -> Result<bool> {
+        self.may_read_itself(function, OWN_CALL_READERS)
+    }
+
+    pub(super) fn may_capture_its_arguments(&self, function: &Function) -> Result<bool> {
+        Ok(self.may_read_itself(function, ARGUMENT_READERS)?
+            || self.may_capture_its_call(function)?)
+    }
+
+    fn may_read_itself(&self, function: &Function, readers: &[&str]) -> Result<bool> {
+        let image = self
+            .packages
+            .binding_image(function.package, &function.installed)?;
+        let Some(object) = object(&image, function) else {
+            return Ok(true);
+        };
+        let Some(closure) = &object.closure else {
+            return Ok(false);
+        };
+        if names_in(&closure.source).any(|name| readers.contains(&name)) {
+            return Ok(true);
+        }
+        for used in self.function_facts(function)?.uses {
+            let reads = match used {
+                FrameUse::Parent(_) => false,
+                FrameUse::Anywhere | FrameUse::CallsAbove => true,
+                FrameUse::Call { function, .. }
+                | FrameUse::Dispatch(function)
+                | FrameUse::Value(function) => self
+                    .function_reach(&function)?
+                    .may_read_the_calling_function(),
+            };
+            if reads {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn function_reach(&self, entry: &Function) -> Result<FrameReach> {
+        if let Some(reach) = self.external_frame_reach.lock().get(entry) {
             return Ok(reach.clone());
         }
         let mut facts = HashMap::new();
@@ -335,7 +388,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 FrameUse::Call { function, .. }
                 | FrameUse::Dispatch(function)
                 | FrameUse::Value(function) => Some(function.clone()),
-                FrameUse::Parent(_) | FrameUse::Anywhere => None,
+                FrameUse::Parent(_) | FrameUse::Anywhere | FrameUse::CallsAbove => None,
             }));
             facts.insert(function, found);
         }
@@ -362,7 +415,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
         for function in facts.into_keys() {
             reaches.entry(function).or_default();
         }
-        let reach = reaches[&entry].clone();
+        let reach = reaches[entry].clone();
         self.external_frame_reach.lock().extend(reaches);
         Ok(reach)
     }
@@ -476,7 +529,13 @@ impl<P: PackageProvider> AnalyzerState<P> {
                         "sys.frame" | "sys.frames" | "sys.function" | "dynGet" => {
                             uses.push(FrameUse::Anywhere);
                         }
+                        "sys.call" if call.arg_count() > 0 => uses.push(FrameUse::CallsAbove),
+                        "sys.calls" => uses.push(FrameUse::CallsAbove),
+                        "match.call" if reads_a_given_call(call) => {
+                            uses.push(FrameUse::CallsAbove);
+                        }
                         "UseMethod" => {
+                            uses.push(FrameUse::CallsAbove);
                             let generic = match call.static_arg(0) {
                                 Some(StaticArg::String(generic)) => generic.as_str(),
                                 _ => place.function.installed.as_str(),
@@ -527,9 +586,12 @@ impl<P: PackageProvider> AnalyzerState<P> {
             uses.extend(found.into_iter().filter_map(|(name, found)| {
                 match found? {
                     Found::Function(function) => Some(FrameUse::Value(function)),
-                    Found::Base => FRAME_READERS
+                    Found::Base if FRAME_READERS.contains(&name.as_str()) => {
+                        Some(FrameUse::Anywhere)
+                    }
+                    Found::Base => CALL_READERS
                         .contains(&name.as_str())
-                        .then_some(FrameUse::Anywhere),
+                        .then_some(FrameUse::CallsAbove),
                 }
             }));
         }
@@ -595,7 +657,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
         }
     }
 
-    fn exported_function(&self, package: &str, name: &str) -> Result<Option<Found>> {
+    pub(super) fn exported_function(&self, package: &str, name: &str) -> Result<Option<Found>> {
         let Some(id) = self.packages.resolve(package)? else {
             return Ok(None);
         };
@@ -609,7 +671,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
         }
     }
 
-    fn internal_function(&self, package: &str, name: &str) -> Result<Option<Found>> {
+    pub(super) fn internal_function(&self, package: &str, name: &str) -> Result<Option<Found>> {
         if package == "base" {
             return Ok(self.base_function(name));
         }
@@ -666,6 +728,24 @@ impl<P: PackageProvider> AnalyzerState<P> {
     }
 }
 
+fn reads_a_given_call(call: &CallSite) -> bool {
+    call.passes_dots()
+        || ["definition", "call"].iter().any(|formal| {
+            matched_arg_index(
+                call,
+                &["definition", "call", "expand.dots", "envir"],
+                formal,
+            )
+            .is_some()
+        })
+}
+
+fn names_in(source: &str) -> impl Iterator<Item = &str> {
+    source.split(|character: char| {
+        !character.is_alphanumeric() && character != '.' && character != '_'
+    })
+}
+
 struct Place<'a> {
     function: &'a Function,
     image: &'a Arc<PackageImage>,
@@ -692,14 +772,17 @@ fn reach_of(
         match used {
             FrameUse::Parent(count) => reach.add(count.clone(), function),
             FrameUse::Anywhere => reach.extend(Distance::Anywhere),
+            FrameUse::CallsAbove => reach.reads_calls_above = true,
             FrameUse::Dispatch(method) => {
                 if let Some(method) = reaches.get(method) {
                     reach.extend(method.passed_around());
+                    reach.reads_calls_above |= method.reads_calls_above;
                 }
             }
             FrameUse::Value(value) => {
                 if let Some(value) = reaches.get(value) {
                     reach.extend(value.passed_around());
+                    reach.reads_calls_above |= value.reads_calls_above;
                 }
             }
             FrameUse::Call {
@@ -711,6 +794,7 @@ fn reach_of(
                     continue;
                 };
                 reach.extend(callee.distance.seen_from_caller());
+                reach.reads_calls_above |= callee.reads_calls_above;
                 let Some(counted) = &callee.counted else {
                     continue;
                 };

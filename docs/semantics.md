@@ -34,6 +34,8 @@ The private operators are found only by code that runs under a Linked namespace,
 
 - every call in the Root, whose errors and function bodies therefore show the rewritten text;
 - a call written in an argument to an External function, to a function slinker cannot identify, or to `eval()`, `evalq()`, `local()`, `with()`, `within()` or `delayedAssign()`, which may evaluate the argument somewhere else;
+- a call written in an argument to a Linked function that may read the argument's code: it takes `...`, uses `substitute()`, `match.call()`, `sys.call()`, `environment()` or `parent.frame()`, dispatches to methods, or calls a function that may read its caller's frame or call. An argument to a function defined inside the calling function counts too;
+- a call to a Linked function that may read its own call: it uses `match.call()` or `sys.call()`, dispatches to methods, or calls such a function;
 - a call in a function whose environment does not lead to a Linked namespace.
 
 Other code that names a Linked namespace, including its own (`asNamespace("pkg")`, `requireNamespace("pkg")`), is rewritten to the private namespace. A payload closure containing such a site is rebuilt from its rewritten source and replaces the original in its binding before the payload is serialized; the build blocks if the closure sits inside a list or attribute, or if the original is still referenced from anywhere else in a payload. A computed name that resolves to the Linked package itself is a dynamic namespace target.

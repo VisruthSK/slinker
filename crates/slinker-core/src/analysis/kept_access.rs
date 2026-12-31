@@ -1,9 +1,10 @@
 use super::call::ResolvedCallee;
+use super::caller_frames::{Found, Function};
 use super::resolution::{BindingTarget, Resolution};
 use super::state::{AnalyzerState, ParsedSite};
 use crate::Result;
 use crate::package::{EnvironmentLabel, PackageId, PackageImage, PackageProvider};
-use crate::syntax::{CallSite, CalledFunction, FunctionOrigin, PackageRef, ParsedExpression};
+use crate::syntax::{CallSite, PackageRef, ParsedExpression};
 use std::collections::HashSet;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -21,6 +22,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
     ) -> Result<AccessText> {
         if self.is_root(site.package)
             || !self.reaches_a_linked_namespace(site.image, site.lexical_environment)?
+            || self.may_capture_the_reference(reference)?
         {
             return Ok(AccessText::Rewritten);
         }
@@ -34,6 +36,18 @@ impl<P: PackageProvider> AnalyzerState<P> {
             }
         }
         Ok(AccessText::Kept)
+    }
+
+    fn may_capture_the_reference(&self, reference: &PackageRef) -> Result<bool> {
+        let found = if reference.internal {
+            self.internal_function(&reference.package, &reference.symbol)?
+        } else {
+            self.exported_function(&reference.package, &reference.symbol)?
+        };
+        match found {
+            Some(Found::Function(function)) => self.may_capture_its_call(&function),
+            Some(Found::Base) | None => Ok(false),
+        }
     }
 
     fn reaches_a_linked_namespace(
@@ -71,12 +85,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
             call,
         )?;
         Ok(match resolved.callee() {
-            ResolvedCallee::Local => call.callee_functions.as_deref().is_some_and(|functions| {
-                functions.iter().all(|function| {
-                    matches!(function, CalledFunction::Written(FunctionOrigin::Literal))
-                })
-            }),
-            ResolvedCallee::Conditional(_) => false,
+            ResolvedCallee::Local | ResolvedCallee::Conditional(_) => false,
             ResolvedCallee::Established { target, name } => match target {
                 Resolution::Static(BindingTarget::Base) => !takes_an_environment(name.as_str()),
                 Resolution::Static(BindingTarget::External { package, .. }) => matches!(
@@ -84,10 +93,13 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     "stats" | "utils" | "methods"
                 ),
                 Resolution::Static(
-                    BindingTarget::Namespace { package, .. }
-                    | BindingTarget::Imported { package, .. }
-                    | BindingTarget::Private { package, .. },
-                ) => self.is_linked_code(*package),
+                    BindingTarget::Namespace { package, binding }
+                    | BindingTarget::Imported { package, binding },
+                ) => {
+                    self.is_linked_code(*package)
+                        && !self
+                            .may_capture_its_arguments(&Function::installed(*package, binding))?
+                }
                 _ => false,
             },
         })
