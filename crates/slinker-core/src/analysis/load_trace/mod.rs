@@ -21,6 +21,7 @@ use std::sync::Arc;
 use value::{Closure, DispatchClasses, Owner, Part, Value};
 
 const TRACED_CALLS: usize = 2_500;
+const GIVEN_UP_CALLS: usize = 5_000;
 const PLATFORM_CALLS: usize = 300;
 const TRACED_STEPS: usize = 4_000_000;
 const PASSES: usize = 40;
@@ -172,6 +173,7 @@ struct Tracer<'a, P: PackageProvider> {
     summarized: HashSet<BindingName>,
     too_long: HashSet<(BindingName, Option<SpanKey>)>,
     platform_calls_left: Option<usize>,
+    given_up: usize,
     options: BTreeMap<Atom, Value>,
     any_option_may_be_set: bool,
     frames: Vec<Frame>,
@@ -286,6 +288,7 @@ impl<'a, P: PackageProvider> Tracer<'a, P> {
             summarized: HashSet::new(),
             too_long: HashSet::new(),
             platform_calls_left: None,
+            given_up: 0,
             options: BTreeMap::new(),
             any_option_may_be_set: false,
             frames: Vec::new(),
@@ -398,13 +401,24 @@ impl<'a, P: PackageProvider> Tracer<'a, P> {
 
     fn record(&mut self, finding: Finding) {
         let span = self.linked_site();
+        let mut route = self.route();
+        let mut finding = finding;
+        if matches!(
+            finding,
+            Finding::UnknownFunction(_) | Finding::UnknownCode(_)
+        ) && let Some(depth) = self.platform_depth()
+        {
+            route.truncate(route.len() - depth);
+            if let Some(called) = route.pop() {
+                finding = Finding::UnknownFunction(called);
+            }
+        }
         let key = (finding.clone(), span.as_ref().map(span_key));
         let survives_errors = self.cleanups > 0;
         if let Some(known) = self.found.get_mut(&key) {
             known.survives_errors |= survives_errors;
             return;
         }
-        let route = self.route();
         self.found.insert(
             key,
             Reported {
@@ -414,6 +428,13 @@ impl<'a, P: PackageProvider> Tracer<'a, P> {
             },
         );
         self.log.push(Logged::Finding(finding, span));
+    }
+
+    fn platform_depth(&self) -> Option<usize> {
+        std::iter::successors(self.frame, |frame| self.frames[frame.0].above)
+            .take_while(|frame| self.is_platform(self.frames[frame.0].owner))
+            .count()
+            .checked_sub(1)
     }
 
     fn is_linked(&self, owner: Owner) -> bool {

@@ -7,6 +7,7 @@ use std::sync::Arc;
 const DISTINCT_CONSTANTS: usize = 6;
 const DISTINCT_PARTS: usize = 60;
 const DEEPEST_OBJECT: usize = 3;
+const LARGEST_VALUE: usize = 1_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(super) enum Owner {
@@ -528,7 +529,10 @@ impl DispatchClasses {
                 value.parts.push(Part::Plain);
             }
         }
-        if value.parts.len() > DISTINCT_PARTS || depth(&value) > DEEPEST_OBJECT {
+        if value.parts.len() > DISTINCT_PARTS
+            || depth(&value) > DEEPEST_OBJECT
+            || !fits(&value, &mut { LARGEST_VALUE })
+        {
             return match self.inert_classes(&value) {
                 Some(classes) => Part::Inert(Arc::new(classes)).into(),
                 None => Value::unknown(),
@@ -602,6 +606,27 @@ impl DispatchClasses {
                 Part::Inert(_) | Part::RoutineAddress(_) | Part::Environment(_) => false,
             })
     }
+}
+
+fn fits(value: &Value, room: &mut usize) -> bool {
+    value.parts.iter().all(|part| {
+        if *room == 0 {
+            return false;
+        }
+        *room -= 1;
+        match part {
+            Part::Object(object) => {
+                object
+                    .contents
+                    .values()
+                    .into_iter()
+                    .all(|held| fits(held, room))
+                    && fits(&object.attributes, room)
+            }
+            Part::Function(closure) => fits(&closure.attributes, room),
+            _ => true,
+        }
+    })
 }
 
 fn depth(value: &Value) -> usize {

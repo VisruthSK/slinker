@@ -2,7 +2,7 @@ use super::environment::{
     Argument, Content, Current, EnvironmentId, Flow, FrameId, Openness, Place, Promise,
 };
 use super::value::{Closure, Contents, Owner, Part, Value};
-use super::{Cover, Finding, Logged, Stop, TRACED_CALLS, Traced, Tracer};
+use super::{Cover, Finding, GIVEN_UP_CALLS, Logged, Stop, TRACED_CALLS, Traced, Tracer};
 use crate::package::{Atom, BindingName, ClassName, KnownValue, PackageId, PackageProvider};
 use crate::syntax::Span;
 use crate::syntax::code::{Code, CodeArgument, CodeCall, CodeParameter, FunctionCode};
@@ -520,7 +520,9 @@ impl<P: PackageProvider> Tracer<'_, P> {
                             versions: Vec::new(),
                         });
                         self.frame_at.insert(key, id);
-                        if self.frames.len() > TRACED_CALLS {
+                        if self.frames.len() - self.given_up > TRACED_CALLS
+                            || self.given_up > GIVEN_UP_CALLS
+                        {
                             self.frame = Some(id);
                             return Err(Stop::TooLong {
                                 route: self.route(),
@@ -532,7 +534,11 @@ impl<P: PackageProvider> Tracer<'_, P> {
             }
         };
         if !self.frames[id.0].is_active {
-            self.frames[id.0].above = above;
+            let is_below_itself = std::iter::successors(above, |frame| self.frames[frame.0].above)
+                .any(|frame| frame == id);
+            if !is_below_itself {
+                self.frames[id.0].above = above;
+            }
             self.frames[id.0].caller = caller;
         } else if self.frames[id.0].caller != caller {
             self.environments
@@ -574,7 +580,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
         self.run_frame(id, closure, enclosing)
     }
 
-    fn is_platform(&self, owner: Owner) -> bool {
+    pub(super) fn is_platform(&self, owner: Owner) -> bool {
         match owner {
             Owner::Base => true,
             Owner::Package(package) => self.state.packages.is_platform(package),

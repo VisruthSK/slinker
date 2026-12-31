@@ -98,6 +98,27 @@ const ALWAYS_SHOWS_OUTPUT: [&str; 6] = [
     "writeLines",
 ];
 
+struct Compiled {
+    session_effects: Vec<crate::package::SymbolName>,
+    callbacks: Vec<BindingName>,
+    runs: Runs,
+    returned_classes: Option<Vec<ClassName>>,
+}
+
+enum Runs {
+    AnyArgument,
+    Arguments(Vec<usize>),
+}
+
+impl Runs {
+    fn includes(&self, position: usize) -> bool {
+        match self {
+            Self::AnyArgument => true,
+            Self::Arguments(positions) => positions.contains(&position),
+        }
+    }
+}
+
 fn routine_named(caller: PackageId, routine: &Value) -> Option<(PackageId, Atom)> {
     if let Some(symbol) = routine
         .sole_constant()
@@ -105,7 +126,14 @@ fn routine_named(caller: PackageId, routine: &Value) -> Option<(PackageId, Atom)
     {
         return Some((caller, symbol.clone()));
     }
-    let [Part::Object(object)] = routine.parts() else {
+    let is_null =
+        |part: &Part| matches!(part, Part::Constant(value) if value.data == ValueData::Null);
+    let possible = routine
+        .parts()
+        .iter()
+        .filter(|part| !is_null(part))
+        .collect::<Vec<_>>();
+    let [Part::Object(object)] = possible.as_slice() else {
         return None;
     };
     let Contents::Ordered(fields) = &object.contents else {
@@ -203,6 +231,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
                 .map(Some);
         }
         self.platform_calls_left = Some(PLATFORM_CALLS);
+        let frames = self.frames.len();
         let mark = self.log.len();
         let counts = (
             self.handlers,
@@ -223,6 +252,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
                     self.exits_elsewhere,
                 ) = counts;
                 self.dispatching = None;
+                self.given_up += self.frames.len() - frames;
                 self.forget_failed_branch(mark);
                 Ok(None)
             }
@@ -615,10 +645,6 @@ impl<P: PackageProvider> Tracer<'_, P> {
         caller: EnvironmentId,
         site: &Site,
     ) -> Traced<Value> {
-        let selector = arguments
-            .first()
-            .and_then(|argument| self.code_of(argument))
-            .map_or_else(|| Atom::from("?"), |code| self.text(&code));
         let mut values = Vec::new();
         for argument in arguments {
             let value = self.argument_value(argument)?;
@@ -631,6 +657,10 @@ impl<P: PackageProvider> Tracer<'_, P> {
         let Owner::Package(package) = owner else {
             return self.compiled_by_base(&values, site);
         };
+        let selector = values
+            .first()
+            .and_then(|routine| routine_named(package, routine))
+            .map_or_else(|| Atom::from("an unknown routine"), |(_, symbol)| symbol);
         if self.state.packages.is_platform(package) {
             return self.compiled_by_base(&values, site);
         }
@@ -645,8 +675,10 @@ impl<P: PackageProvider> Tracer<'_, P> {
             self.report(Finding::UnknownFunction(
                 format!("{name}({selector})").into(),
             ));
-            for value in &values {
-                self.expose_unless_blocked(value)?;
+            if self.follows_unknown_calls() {
+                for value in &values {
+                    self.expose(value)?;
+                }
             }
             return Ok(self.unfollowed());
         };
@@ -659,12 +691,11 @@ impl<P: PackageProvider> Tracer<'_, P> {
                 .into(),
             ));
         }
-        let runs_r = facts.may_run_r();
-        for value in values.iter().skip(1) {
+        for (position, value) in values.iter().enumerate().skip(1) {
             for environment in value.environments() {
                 self.force_everything_in(environment)?;
             }
-            if runs_r {
+            if facts.runs.includes(position) {
                 self.expose_unless_blocked(value)?;
             }
         }
@@ -704,11 +735,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
         Ok(self.domain.join_all(values))
     }
 
-    fn compiled_facts(
-        &mut self,
-        caller: PackageId,
-        routine: &Value,
-    ) -> Traced<Option<crate::package::NativeFacts>> {
+    fn compiled_facts(&mut self, caller: PackageId, routine: &Value) -> Traced<Option<Compiled>> {
         let Some((package, symbol)) = routine_named(caller, routine) else {
             return Ok(None);
         };
@@ -722,8 +749,26 @@ impl<P: PackageProvider> Tracer<'_, P> {
         });
         Ok(match (holders.next(), holders.next()) {
             (Some(component), None) => match &component.safety {
-                NativeSafety::Safe(facts) => Some(facts.clone()),
-                _ => None,
+                NativeSafety::Safe(facts) => Some(Compiled {
+                    session_effects: facts.session_effects.clone(),
+                    callbacks: facts.callbacks.clone(),
+                    runs: if facts.may_run_r() {
+                        Runs::AnyArgument
+                    } else {
+                        Runs::Arguments(Vec::new())
+                    },
+                    returned_classes: facts.returned_classes.clone(),
+                }),
+                NativeSafety::Summarized(summaries) => summaries
+                    .iter()
+                    .find(|summary| summary.selector == *symbol)
+                    .map(|summary| Compiled {
+                        session_effects: Vec::new(),
+                        callbacks: Vec::new(),
+                        runs: Runs::Arguments(summary.callback_arguments.clone()),
+                        returned_classes: summary.returned_classes.clone(),
+                    }),
+                NativeSafety::Unproven(_) | NativeSafety::Unsupported(_) => None,
             },
             _ => None,
         })
