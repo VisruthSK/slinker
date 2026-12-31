@@ -105,6 +105,35 @@ fn a_linked_package_that_may_not_be_loaded_yet_blocks_the_question() {
 }
 
 #[test]
+fn a_required_package_that_is_left_out_blocks_the_question() {
+    let asks = (
+        "export(can)\n",
+        "can <- function(pkg) requireNamespace(pkg, quietly = TRUE)\n",
+    );
+    let root = (
+        "importFrom(linkdep, can)\nexport(ask)\n",
+        "ask <- function(pkg) can(pkg)\n",
+    );
+    let unused = ("export(unused)\n", "unused <- function() 1\n");
+    for (fixture, left_out) in [
+        (LinkedFixture::with_external(asks, unused, root), "extdep"),
+        (
+            LinkedFixture::with_linked_base(unused, asks, root),
+            "linkbase",
+        ),
+    ] {
+        let result = fixture.build();
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert!(!result.status.success(), "{left_out} was left out");
+        assert!(
+            stderr.contains(&format!("can name `{left_out}`")),
+            "{stderr}"
+        );
+        assert!(!fixture.output().exists());
+    }
+}
+
+#[test]
 fn code_that_goes_on_to_use_the_package_blocks() {
     for code in [
         "installed <- function(pkg) asNamespace(pkg)",

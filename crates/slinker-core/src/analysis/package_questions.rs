@@ -6,7 +6,8 @@ use super::state::{AnalyzerState, ParsedSite, SettledProgram};
 use crate::Result;
 use crate::analysis::{NodeId, RejectCode};
 use crate::ir::PackageQuestion;
-use crate::package::{ImportSpec, PackageId, PackageProvider, PackageRole};
+use crate::metadata::required_runtime_relations;
+use crate::package::{ImportSpec, PackageId, PackageName, PackageProvider, PackageRole};
 use crate::syntax::{
     CallArgument, CallId, CallSite, NamespaceUseKind, ParsedExpression, ParsedRFile, SourceId,
     Span, StaticArg, TextRange,
@@ -200,6 +201,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
         }
         let linked = program.linked_packages().collect::<BTreeSet<_>>();
         let loaded = self.loaded_with_the_root()?;
+        let left_out = self.required_package_left_out(&linked)?;
         let may_be_unloaded = linked
             .iter()
             .find(|package| !loaded.contains(package))
@@ -210,6 +212,12 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 &may_be_unloaded,
                 &asked.compared_by_callers_of,
             ) {
+                _ if left_out.is_some() => left_out.as_ref().map(|package| {
+                    format!(
+                        "{}() on a package named while running can name `{package}`, which the original always has installed and the generated package does not keep",
+                        asked.call.callee
+                    )
+                }),
                 (PackageQuestion::IsLoaded, Some(package), _) => Some(format!(
                     "isNamespaceLoaded() on a package named while running can name Linked `{package}`, which the original loads only when it is first used"
                 )),
@@ -262,6 +270,40 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 });
         }
         Ok(())
+    }
+
+    fn required_package_left_out(
+        &self,
+        linked: &BTreeSet<PackageId>,
+    ) -> Result<Option<PackageName>> {
+        let kept = self
+            .external
+            .lock()
+            .iter()
+            .copied()
+            .chain(linked.iter().copied())
+            .collect::<HashSet<_>>();
+        let mut seen = HashSet::from([self.root]);
+        let mut pending = vec![self.root];
+        while let Some(package) = pending.pop() {
+            let image = self.image(package)?;
+            let required = required_runtime_relations(&image.index.description)
+                .map_err(crate::Error::Analysis)?;
+            for relation in required {
+                let name = relation.package();
+                match self.packages.resolve(name)? {
+                    None if name == "R" => {}
+                    Some(required) if self.packages.is_platform(required) => {}
+                    Some(required) if kept.contains(&required) => {
+                        if linked.contains(&required) && seen.insert(required) {
+                            pending.push(required);
+                        }
+                    }
+                    _ => return Ok(Some(PackageName::from(name))),
+                }
+            }
+        }
+        Ok(None)
     }
 
     fn loaded_with_the_root(&self) -> Result<HashSet<PackageId>> {
