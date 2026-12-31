@@ -408,6 +408,28 @@ impl LinkedFixture {
         run_r(&self.r_home, &library, behavior);
     }
 
+    pub fn assert_generated_behavior_beside_version(&self, version: &str, behavior: &str) {
+        let other = self.directory.path().join("version").join("linkdep");
+        write_package(&other, "linkdep", "tools", ("", "changed <- TRUE\n"));
+        let path = other.join("DESCRIPTION");
+        let description = fs::read_to_string(&path).expect("DESCRIPTION");
+        fs::write(path, description.replace("1.0.0", version)).expect("DESCRIPTION");
+        let library = self.library("beside-version", &[&other, &self.output()]);
+        run_r(&self.r_home, &library, behavior);
+    }
+
+    pub fn assert_generated_behavior_beside_linked(
+        &self,
+        name: &str,
+        package: (&str, &str),
+        behavior: &str,
+    ) {
+        let other = self.directory.path().join("other").join(name);
+        write_package(&other, name, "linkdep", package);
+        let library = self.library("beside-linked", &[&self.linked, &other, &self.output()]);
+        run_r(&self.r_home, &library, behavior);
+    }
+
     pub fn assert_original_behavior(&self, behavior: &str) {
         let original = self.library("original", &[&self.linked, &self.root]);
         run_r(&self.r_home, &original, behavior);

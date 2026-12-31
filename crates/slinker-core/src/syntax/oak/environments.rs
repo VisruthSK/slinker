@@ -139,7 +139,7 @@ impl<'a> Environments<'a> {
         }
         flows
             .written
-            .retain(|written| !written.origins.is_unchecked());
+            .retain(|written| written.origins.is_caller() || !written.origins.is_unchecked());
         flows
     }
 

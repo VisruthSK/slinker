@@ -2,12 +2,12 @@ use super::BuildContextError;
 use super::emit::{
     RExpr, generated_file, namespace_expression, namespace_get, native_library, r_string,
 };
-use crate::ir::{BindingLookup, CodeId, ProgramIr, RelocationTarget};
-use crate::package::{CanonicalSyntax, SyntaxValidation};
+use crate::ir::{BindingLookup, CodeId, PackageQuestion, ProgramIr, RelocationTarget};
+use crate::package::{CanonicalSyntax, PackageId, SyntaxValidation};
 use crate::syntax::TextRange;
 use crate::worker::protocol::{AppendedArgumentSpec, RelocationSiteSpec};
 use crate::worker::service::PreparationWorker;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug)]
 pub(super) struct RelocatedCode {
@@ -120,6 +120,9 @@ impl Replacement {
             RelocationTarget::LoadedQuery | RelocationTarget::InstalledQuery { check: false } => {
                 Self::expression(RExpr::from("TRUE"))
             }
+            RelocationTarget::AskedWhileRunning { question, linked } => {
+                Self::expression(asked_while_running(program, *question, linked))
+            }
             RelocationTarget::InstalledQuery { check: true } => {
                 Self::expression(RExpr::from("base::invisible(NULL)"))
             }
@@ -224,6 +227,59 @@ fn splice(original: &str, sites: &[(TextRange, Replacement)]) -> String {
         source.replace_range(range.start..range.end, &replacement.text());
     }
     source
+}
+
+fn asked_while_running(
+    program: &ProgramIr,
+    question: PackageQuestion,
+    linked: &BTreeSet<PackageId>,
+) -> RExpr {
+    let listed = |value: &dyn Fn(PackageId) -> String| {
+        linked
+            .iter()
+            .map(|package| {
+                let name = r_string(&program.package(*package).identity().name);
+                format!("{name} = {}", value(*package))
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let names = linked
+        .iter()
+        .map(|package| r_string(&program.package(*package).identity().name).to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let is_linked = |name: &str| {
+        format!("base::length({name}) && base::as.character({name})[[1L]] %in% base::c({names})")
+    };
+    RExpr::new(match question {
+        PackageQuestion::CanBeLoaded => format!(
+            "(function(package, quietly = FALSE) if ({}) base::invisible(TRUE) else base::requireNamespace(package, quietly = quietly))",
+            is_linked("package")
+        ),
+        PackageQuestion::IsLoaded => format!(
+            "(function(name) if ({}) TRUE else base::isNamespaceLoaded(name))",
+            is_linked("name")
+        ),
+        PackageQuestion::Version => format!(
+            "(function(pkg) if ({}) base::package_version(base::c({})[[pkg]]) else utils::packageVersion(pkg))",
+            is_linked("pkg"),
+            listed(&|package| {
+                r_string(program.package(package).identity().version.as_ref()).to_string()
+            })
+        ),
+        PackageQuestion::Namespace => format!(
+            "(function(ns) if (base::is.character(ns) && {}) base::switch(ns[[1L]], {}) else base::asNamespace(ns))",
+            is_linked("ns"),
+            listed(&|package| namespace_expression(program, package).to_string())
+        ),
+        PackageQuestion::Folder => {
+            let root = r_string(&program.package(program.root_package()).identity().name);
+            format!(
+                "(function(ns, which) {{ path <- base::.getNamespaceInfo(ns, which); if (base::identical(path, \"\")) base::.getNamespaceInfo(base::asNamespace({root}), \"path\") else path }})"
+            )
+        }
+    })
 }
 
 fn private_option_prefix(program: &ProgramIr) -> String {

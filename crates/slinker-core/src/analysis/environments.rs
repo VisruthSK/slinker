@@ -575,6 +575,9 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 frames.extend(reached.received(generic, part).frames);
             }
         }
+        if !self.invocations.lock().relies_on_local_values() {
+            return Ok(());
+        }
         let handed_out = self.functions_owning(&frames)?;
         self.invocations.lock().hand_out(handed_out);
         Ok(())

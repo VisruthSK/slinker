@@ -111,20 +111,12 @@ fn removing_a_computed_name_from_another_environment_builds() {
 }
 
 #[test]
-fn a_helper_that_removes_from_the_frame_it_is_given_blocks() {
+fn a_helper_that_removes_from_the_frame_it_is_given_uncovers_the_namespace_binding() {
     let fixture = fixture(
         "fn <- function() 'namespace'\ndrop <- function(frame) rm('fn', envir = frame)\nrun <- function() { fn <- function() 'local'; drop(environment()); fn() }\n",
     );
-    let result = fixture.build();
-    assert!(
-        !result.status.success(),
-        "removal through a helper was accepted"
-    );
-    let stderr = String::from_utf8_lossy(&result.stderr);
-    assert!(
-        stderr.contains("changes its caller's variables"),
-        "{stderr}"
-    );
+    assert_success(&fixture.build(), "build removal through a helper");
+    fixture.assert_behavior("stopifnot(identical(linkroot::use(), 'namespace'))");
 }
 
 #[test]
@@ -148,9 +140,8 @@ run <- function() {
 }
 
 #[test]
-fn changing_a_callers_variables_blocks() {
+fn a_held_function_that_a_helper_may_replace_with_a_name_blocks() {
     for change in [
-        "drop <- function() rm('fn', envir = parent.frame())",
         "drop <- function(frame = parent.frame()) rm('fn', envir = frame)",
         "drop <- function() assign('fn', 'hidden', envir = parent.frame())",
         "drop <- function() { frame <- parent.frame(); frame$fn <- 'hidden' }",
@@ -177,7 +168,7 @@ fn changing_a_callers_variables_blocks() {
         assert!(!fixture.output().exists());
         let stderr = String::from_utf8_lossy(&result.stderr);
         assert!(
-            stderr.contains("changes its caller's variables"),
+            stderr.contains("calls a function held in a local variable"),
             "{stderr}"
         );
     }
@@ -285,42 +276,95 @@ fn a_frame_that_passes_through_a_base_function_is_followed() {
         "utils::head(list(environment()), 1)[[1]]",
     ] {
         let fixture = fixture(&format!(
-            "fn <- function(x) 'namespace'\nput <- function(frame) frame$fn <- 'hidden'\nrun <- function() {{ fn <- function(x) 'local'; frame <- {frame}; put(frame); fn(1) }}\n"
+            "other <- function(x) 'other'\nput <- function(frame) frame$fn <- 'other'\nrun <- function() {{ fn <- function(x) 'local'; frame <- {frame}; put(frame); lapply(1, fn)[[1]] }}\n"
         ));
         let result = fixture.build();
         assert!(!result.status.success(), "{frame} was accepted");
         let stderr = String::from_utf8_lossy(&result.stderr);
         assert!(
-            stderr.contains("changes its caller's variables"),
+            stderr.contains("calls a function held in a local variable"),
             "{frame}: {stderr}"
         );
-        fixture.assert_original_behavior("stopifnot(identical(linkroot::use(), 'namespace'))");
+        fixture.assert_original_behavior("stopifnot(identical(linkroot::use(), 'other'))");
     }
 }
 
 #[test]
-fn a_method_or_operator_that_changes_the_frame_it_is_given_blocks() {
-    for (change, call) in [
-        (
-            "put <- function(frame) UseMethod('put')\nput.default <- function(frame) frame$fn <- 'hidden'",
-            "put(environment())",
-        ),
-        (
-            "`%put%` <- function(frame, value) frame$fn <- value",
-            "environment() %put% 'hidden'",
-        ),
+fn a_method_or_operator_that_changes_the_frame_it_is_given_uncovers_the_namespace_binding() {
+    let fixture = fixture(
+        r#"
+fn <- function(x) "namespace"
+put <- function(frame) UseMethod("put")
+put.default <- function(frame) frame$fn <- "hidden"
+`%put%` <- function(frame, value) frame$fn <- value
+method <- function() { fn <- function(x) "local"; put(environment()); fn(1) }
+operator <- function() { fn <- function(x) "local"; environment() %put% "hidden"; fn(1) }
+run <- function() c(method(), operator())
+"#,
+    );
+    assert_success(
+        &fixture.build(),
+        "build methods and operators given a frame",
+    );
+    fixture.assert_behavior("stopifnot(identical(linkroot::use(), rep('namespace', 2)))");
+}
+
+#[test]
+fn a_function_from_the_user_that_changes_its_callers_variables_uncovers_the_namespace_binding() {
+    let fixture = fixture(
+        r#"
+fn <- function() "namespace"
+called <- function(change) { fn <- function() "local"; change(); fn() }
+given <- function(change) { fn <- function() "local"; change(environment()); fn() }
+run <- function(change) c(called(change), given(change))
+"#,
+    );
+    assert_success(&fixture.build(), "build a call to a function from the user");
+    fixture.assert_behavior(
+        "stopifnot(identical(linkroot::use(function(frame = parent.frame()) rm('fn', envir = frame)), rep('namespace', 2)), identical(linkroot::use(function(frame = parent.frame()) frame$fn <- 1), rep('namespace', 2)))",
+    );
+}
+
+#[test]
+fn a_held_function_that_the_user_may_replace_with_a_name_blocks() {
+    for call in [
+        "lapply(1, worker)",
+        "match.fun(worker)(1)",
+        "do.call(worker, list(1))",
+        "(function() sapply(1, worker))()",
     ] {
         let fixture = fixture(&format!(
-            "fn <- function(x) 'namespace'\n{change}\nrun <- function() {{ fn <- function(x) 'local'; {call}; fn(1) }}\n"
+            "other <- function(x) 'other'\nrun <- function(change) {{ worker <- function(x) 'local'; change(environment()); {call} }}\n"
         ));
         let result = fixture.build();
-        assert!(!result.status.success(), "{change} was accepted");
+        assert!(!result.status.success(), "{call} was accepted");
         let stderr = String::from_utf8_lossy(&result.stderr);
         assert!(
-            stderr.contains("changes its caller's variables"),
-            "{stderr}"
+            stderr.contains("calls a function held in a local variable"),
+            "{call}: {stderr}"
         );
     }
+}
+
+#[test]
+fn methods_reached_after_a_helper_changes_dispatch_are_kept() {
+    let fixture = fixture(
+        r#"
+reclass <- function() assign(".Class", c("b", "a"), envir = parent.frame())
+swap <- function() assign("x", structure(1, class = "b"), envir = parent.frame())
+first <- function(x) UseMethod("first")
+first.zed <- function(x) { reclass(); NextMethod() }
+first.b <- function(x) "b"
+first.default <- function(x) "default"
+second <- function(x) { swap(); UseMethod("second") }
+second.zed <- function(x) "zed"
+second.b <- function(x) "b"
+second.default <- function(x) "default"
+run <- function() { value <- structure(1, class = "zed"); list(first(value), second(value)) }
+"#,
+    );
+    assert_success(&fixture.build(), "build changed dispatch");
+    fixture.assert_behavior("stopifnot(identical(linkroot::use(), list('b', 'zed')))");
 }
 
 #[test]

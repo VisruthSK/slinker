@@ -52,7 +52,7 @@ pub(crate) use context::{NamespaceImportResolution, NamespaceImports};
 use context::SlinkerImportsResolver;
 use contradictions::contradicted_declarations;
 use declarations::{Declarations, callable_name, collect_declarations, sole_positional_argument};
-use enclosures::{FunctionSources, modified_name, replacement_target};
+use enclosures::{FunctionSources, modified_name, replacement_target, returned_calls};
 use environments::Environments;
 use function_checks::mark_checked_functions;
 use guards::{apply_guard_regions, hook_guard_regions, if_guard_regions};
@@ -514,7 +514,7 @@ fn translate_index(
         changes_a_frame(name) && (contains_functions || name != PARENT_FRAME)
     });
     resolve_functions_passed_to_parameters(index, root.syntax(), &fixed_names, &mut calls);
-    mark_checked_functions(
+    let library_searches_after_unloaded = mark_checked_functions(
         context,
         index,
         &expressions,
@@ -550,6 +550,8 @@ fn translate_index(
                 slot_writes,
                 effects: exact(effects),
                 namespace_info_reads,
+                library_searches_after_unloaded,
+                returned_calls: returned_calls(context, index, root),
                 namespace_uses,
                 returned_frame,
                 environments,
