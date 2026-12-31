@@ -184,13 +184,33 @@ jobs:
             any::uuid
             any::withr
 
+      - uses: actions/cache/restore@v6
+        with:
+          path: target/tmp/installed
+          key: installed-${{ matrix.os }}-${{ matrix.r }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: installed-${{ matrix.os }}-${{ matrix.r }}-
+
       - name: Wait for the tests to compile
         run: |
           until [ -f target/compile.status ]; do sleep 1; done
           cat target/compile.log
           exit "$(cat target/compile.status)"
 
-      - run: cargo nextest run --locked --workspace --tests --all-features --no-fail-fast
+      - run: |
+          touch target/tests-started
+          cargo nextest run --locked --workspace --tests --all-features --no-fail-fast
+
+      - name: Drop installed test packages that no test used
+        run: |
+          find target/tmp/installed -mindepth 1 -maxdepth 1 -type d | while read -r entry; do
+            [ "$entry/used" -nt target/tests-started ] || rm -rf "$entry"
+          done
+          ls target/tmp/installed | wc -l
+
+      - uses: actions/cache/save@v6
+        with:
+          path: target/tmp/installed
+          key: installed-${{ matrix.os }}-${{ matrix.r }}-${{ github.run_id }}-${{ github.run_attempt }}
 
   release:
     name: Release build
