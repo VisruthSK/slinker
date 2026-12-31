@@ -1,0 +1,102 @@
+use super::call::ResolvedCallee;
+use super::resolution::{BindingTarget, Resolution};
+use super::state::{AnalyzerState, ParsedSite};
+use crate::Result;
+use crate::package::{EnvironmentLabel, PackageId, PackageImage, PackageProvider};
+use crate::syntax::{CallSite, CalledFunction, FunctionOrigin, PackageRef, ParsedExpression};
+use std::collections::HashSet;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum AccessText {
+    Kept,
+    Rewritten,
+}
+
+impl<P: PackageProvider> AnalyzerState<P> {
+    pub(super) fn access_text(
+        &self,
+        site: ParsedSite<'_>,
+        expression: &ParsedExpression,
+        reference: &PackageRef,
+    ) -> Result<AccessText> {
+        if self.is_root(site.package)
+            || !self.reaches_a_linked_namespace(site.image, site.lexical_environment)?
+        {
+            return Ok(AccessText::Rewritten);
+        }
+        for receiver in &reference.argument_of {
+            let evaluates_in_caller = match expression.calls.spanning(*receiver) {
+                Some(call) => self.evaluates_arguments_in_caller(site, call)?,
+                None => false,
+            };
+            if !evaluates_in_caller {
+                return Ok(AccessText::Rewritten);
+            }
+        }
+        Ok(AccessText::Kept)
+    }
+
+    fn reaches_a_linked_namespace(
+        &self,
+        image: &PackageImage,
+        environment: &EnvironmentLabel,
+    ) -> Result<bool> {
+        let mut environment = environment;
+        let mut passed = HashSet::new();
+        while let Some(private) = image.private_environment(environment) {
+            if !passed.insert(environment) {
+                return Ok(false);
+            }
+            environment = &private.parent;
+        }
+        let EnvironmentLabel::Namespace(package) = environment else {
+            return Ok(false);
+        };
+        Ok(self
+            .packages
+            .resolve(package)?
+            .is_some_and(|package| self.is_linked_code(package)))
+    }
+
+    fn is_linked_code(&self, package: PackageId) -> bool {
+        !self.is_root(package) && !self.packages.is_external(package)
+    }
+
+    fn evaluates_arguments_in_caller(&self, site: ParsedSite<'_>, call: &CallSite) -> Result<bool> {
+        let resolved = self.resolved_call(
+            site.source,
+            site.package,
+            site.image,
+            site.lexical_environment,
+            call,
+        )?;
+        Ok(match resolved.callee() {
+            ResolvedCallee::Local => call.callee_functions.as_deref().is_some_and(|functions| {
+                functions.iter().all(|function| {
+                    matches!(function, CalledFunction::Written(FunctionOrigin::Literal))
+                })
+            }),
+            ResolvedCallee::Conditional(_) => false,
+            ResolvedCallee::Established { target, name } => match target {
+                Resolution::Static(BindingTarget::Base) => !takes_an_environment(name.as_str()),
+                Resolution::Static(BindingTarget::External { package, .. }) => matches!(
+                    self.packages.name(*package).as_str(),
+                    "stats" | "utils" | "methods"
+                ),
+                Resolution::Static(
+                    BindingTarget::Namespace { package, .. }
+                    | BindingTarget::Imported { package, .. }
+                    | BindingTarget::Private { package, .. },
+                ) => self.is_linked_code(*package),
+                _ => false,
+            },
+        })
+    }
+}
+
+fn takes_an_environment(function: &str) -> bool {
+    matches!(
+        function,
+        "eval" | "evalq" | "local" | "with" | "within" | "delayedAssign"
+    )
+}

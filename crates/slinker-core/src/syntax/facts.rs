@@ -53,6 +53,7 @@ pub struct PackageRef {
     pub symbol: BindingName,
     pub internal: bool,
     pub guards: Vec<PackageGuard>,
+    pub argument_of: Vec<TextRange>,
     pub span: TextRange,
 }
 

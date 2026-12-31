@@ -28,7 +28,15 @@ Finalization records the foreign namespaces each bundle refers to: Linked ones a
 
 ## Rewritten code
 
-Linked code that names a Linked namespace, including its own (`pkg::f`, `asNamespace("pkg")`, `requireNamespace("pkg")`), is rewritten to the private namespace. A payload closure containing such a site is rebuilt from its rewritten source and replaces the original in its binding before the payload is serialized; the build blocks if the closure sits inside a list or attribute, or if the original is still referenced from anywhere else in a payload. A computed name that resolves to the Linked package itself is a dynamic namespace target.
+Linked code keeps `pkg::f` and `pkg:::f` as written, so errors, function bodies and formula terms show the original text. When a build keeps such a call, every Linked namespace has its own `::` and `:::` in its imports environment. They look in the private runtime first, raise an error for a Linked binding the build removed, and pass every other package to R's `::` and `:::`.
+
+The private operators are found only by code that runs under a Linked namespace, so some calls are rewritten to name the private runtime directly:
+
+- every call in the Root, whose errors and function bodies therefore show the rewritten text;
+- a call written in an argument to an External function, to a function slinker cannot identify, or to `eval()`, `evalq()`, `local()`, `with()`, `within()` or `delayedAssign()`, which may evaluate the argument somewhere else;
+- a call in a function whose environment does not lead to a Linked namespace.
+
+Other code that names a Linked namespace, including its own (`asNamespace("pkg")`, `requireNamespace("pkg")`), is rewritten to the private namespace. A payload closure containing such a site is rebuilt from its rewritten source and replaces the original in its binding before the payload is serialized; the build blocks if the closure sits inside a list or attribute, or if the original is still referenced from anywhere else in a payload. A computed name that resolves to the Linked package itself is a dynamic namespace target.
 
 Static `asNamespace`, `getNamespace`, `loadNamespace`, `requireNamespace`, and `packageVersion` calls on a declared dependency are rewritten: a Linked target to its private namespace, invisible `TRUE`, or its recorded version; an External one stays as written. Naming a package that `DESCRIPTION` does not list in `asNamespace`, `getNamespace`, `loadNamespace` or `requireNamespace` blocks, installed or not, and the message says to add it to `Imports` or `Suggests`. So do `find.package` on a Linked package and arguments the private namespace cannot honor, such as `lib.loc` or `versionCheck`. Duplicate, ambiguous, or unsupported arguments block instead of disappearing in a replacement.
 

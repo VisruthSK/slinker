@@ -1,5 +1,6 @@
 use super::invocation::PinnedUse;
-use super::relocation::{DefaultedResource, PendingRelocation};
+use super::kept_access::AccessText;
+use super::relocation::{AccessedValue, DefaultedResource, PendingRelocation};
 use super::resolution::{BindingTarget, ReferenceUse, Resolution};
 use super::s3::CallableId;
 use super::s4::FunctionUse;
@@ -16,12 +17,12 @@ use crate::syntax::{CallSite, ParsedExpression, ParsedRFile, ResourceArguments, 
 impl<P: PackageProvider> AnalyzerState<P> {
     pub(super) fn namespace_access(
         &self,
-        source_id: crate::syntax::SourceId,
-        from: NodeId,
-        current: PackageId,
+        site: ParsedSite<'_>,
         reference: &PackageRef,
         use_kind: ReferenceUse,
+        text: AccessText,
     ) -> Result<()> {
+        let (source_id, from, current) = (site.source, site.node, site.package);
         if reference.package == "base" {
             return Ok(());
         }
@@ -114,7 +115,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
             && !index.exports.contains_key(reference.symbol.as_str())
             && index.data.defines(&reference.symbol)
         {
-            self.dataset_access(source_id, from, foreign, reference);
+            self.dataset_access(source_id, from, foreign, reference, text);
             return Ok(());
         }
         let binding = if reference.internal {
@@ -149,7 +150,17 @@ impl<P: PackageProvider> AnalyzerState<P> {
             self.defining_binding(foreign, binding.clone())?
         };
         if owner != foreign {
-            self.reexport_access(source_id, from, reference, owner, owned, use_kind);
+            self.reexport_access(site, reference, owner, owned.clone(), use_kind);
+            self.relocations.lock().access(
+                reference.span.in_source(source_id),
+                reference,
+                AccessedValue::Binding {
+                    package: owner,
+                    binding: owned,
+                    lookup: BindingLookup::Internal,
+                },
+                text,
+            );
             return Ok(());
         }
         self.require_binding_at(
@@ -168,10 +179,10 @@ impl<P: PackageProvider> AnalyzerState<P> {
             Some(reference.span.in_source(source_id)),
             use_kind,
         );
-        self.relocations
-            .lock()
-            .push(PendingRelocation::NamespaceAccess {
-                source: reference.span.in_source(source_id),
+        self.relocations.lock().access(
+            reference.span.in_source(source_id),
+            reference,
+            AccessedValue::Binding {
                 package: foreign,
                 binding,
                 lookup: if reference.internal {
@@ -181,20 +192,21 @@ impl<P: PackageProvider> AnalyzerState<P> {
                         name: reference.symbol.clone(),
                     }
                 },
-            });
+            },
+            text,
+        );
         Ok(())
     }
 
     fn reexport_access(
         &self,
-        source_id: crate::syntax::SourceId,
-        from: NodeId,
+        site: ParsedSite<'_>,
         reference: &PackageRef,
         owner: PackageId,
         binding: BindingName,
         use_kind: ReferenceUse,
     ) {
-        let span = reference.span.in_source(source_id);
+        let span = reference.span.in_source(site.source);
         let target = if self.packages.is_external(owner) {
             self.external.lock().insert(owner);
             BindingTarget::External {
@@ -208,21 +220,13 @@ impl<P: PackageProvider> AnalyzerState<P> {
             }
         };
         self.require_resolved(
-            from,
+            site.node,
             owner,
             None,
             Resolution::Static(target),
-            span.clone(),
+            span,
             use_kind,
         );
-        self.relocations
-            .lock()
-            .push(PendingRelocation::NamespaceAccess {
-                source: span,
-                package: owner,
-                binding,
-                lookup: BindingLookup::Internal,
-            });
     }
 
     pub(super) fn resource_access(

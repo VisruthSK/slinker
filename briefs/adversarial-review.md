@@ -27,8 +27,8 @@ apart from disposable reproducers and the findings report.
 
 ## Known difference
 
-Rewritten calls are visible in errors and function bodies. See
-[calls that keep their original text](rewritten-calls.md).
+Calls slinker rewrites are visible in errors and function bodies. See
+[rewritten code](../docs/semantics.md#rewritten-code).
 
 ## Other probes
 

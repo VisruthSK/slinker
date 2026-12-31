@@ -1,12 +1,15 @@
 use super::NodeId;
+use super::kept_access::AccessText;
 use crate::Version;
-use crate::ir::{BindingLookup, NamespaceOperation, PackageQuestion};
+use crate::ir::{
+    BindingLookup, NamespaceOperation, NamespaceOperator, PackageQuestion, QualifiedName,
+};
 use crate::package::{
     BindingName, ComponentName, DataSetId, DatasetName, NativeInterface, PackageId, PackageName,
     ResourcePath, SymbolName,
 };
-use crate::syntax::{ResourceRef, Span};
-use std::collections::BTreeSet;
+use crate::syntax::{PackageRef, ResourceRef, Span};
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum NamespaceCall {
@@ -36,12 +39,31 @@ impl NamespaceCall {
 }
 
 #[derive(Clone, Debug)]
-pub(super) enum PendingRelocation {
-    NamespaceAccess {
-        source: Span,
+pub(super) enum AccessedValue {
+    Binding {
         package: PackageId,
         binding: BindingName,
         lookup: BindingLookup,
+    },
+    Dataset {
+        package: PackageId,
+        dataset: DatasetName,
+    },
+}
+
+impl AccessedValue {
+    fn package(&self) -> PackageId {
+        match self {
+            Self::Binding { package, .. } | Self::Dataset { package, .. } => *package,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(super) enum PendingRelocation {
+    NamespaceAccess {
+        source: Span,
+        value: AccessedValue,
     },
     ResourceAccess {
         source: Span,
@@ -85,11 +107,6 @@ pub(super) enum PendingRelocation {
     DescriptionArgument {
         source: Span,
         package: PackageId,
-    },
-    DatasetAccess {
-        source: Span,
-        package: PackageId,
-        dataset: DatasetName,
     },
     DataArgument {
         source: Span,
@@ -148,7 +165,6 @@ impl PendingRelocation {
             | Self::PackageVersion { source, .. }
             | Self::LoadedQuery { source, .. }
             | Self::NamespaceArgument { source, .. }
-            | Self::DatasetAccess { source, .. }
             | Self::DataArgument { source, .. }
             | Self::DescriptionArgument { source, .. }
             | Self::NativeSymbol { source, .. }
@@ -174,11 +190,10 @@ impl PendingRelocation {
 
     pub(super) fn named_namespace(&self) -> Option<PackageId> {
         match self {
-            Self::NamespaceAccess { package, .. }
-            | Self::NamespaceLoad { package, .. }
+            Self::NamespaceAccess { value, .. } => Some(value.package()),
+            Self::NamespaceLoad { package, .. }
             | Self::LoadedQuery { package, .. }
             | Self::NamespaceArgument { package, .. }
-            | Self::DatasetAccess { package, .. }
             | Self::DataArgument { package, .. }
             | Self::NativeSymbol { package, .. }
             | Self::NativeLibrary { package, .. }
@@ -207,6 +222,7 @@ pub(super) struct SyntaxObservation {
 #[derive(Default)]
 pub(super) struct RelocationPlan {
     relocations: Vec<PendingRelocation>,
+    kept_accesses: BTreeMap<QualifiedName, AccessedValue>,
     pub(super) defaulted_resources: Vec<DefaultedResource>,
     pub(super) dynamic_resource_lookups: Vec<(NodeId, PackageId, Span)>,
     observations: Vec<SyntaxObservation>,
@@ -223,6 +239,38 @@ pub(super) struct DefaultedResource {
 impl RelocationPlan {
     pub(super) fn push(&mut self, relocation: PendingRelocation) {
         self.relocations.push(relocation);
+    }
+
+    pub(super) fn access(
+        &mut self,
+        source: Span,
+        reference: &PackageRef,
+        value: AccessedValue,
+        text: AccessText,
+    ) {
+        match text {
+            AccessText::Rewritten => {
+                self.push(PendingRelocation::NamespaceAccess { source, value })
+            }
+            AccessText::Kept => {
+                self.kept_accesses.insert(
+                    QualifiedName {
+                        package: reference.package.clone(),
+                        operator: if reference.internal {
+                            NamespaceOperator::Internal
+                        } else {
+                            NamespaceOperator::Exported
+                        },
+                        name: reference.symbol.clone(),
+                    },
+                    value,
+                );
+            }
+        }
+    }
+
+    pub(super) fn kept_accesses(&self) -> &BTreeMap<QualifiedName, AccessedValue> {
+        &self.kept_accesses
     }
 
     pub(super) fn relocations(&self) -> &[PendingRelocation] {

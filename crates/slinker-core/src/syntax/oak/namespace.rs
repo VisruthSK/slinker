@@ -11,7 +11,7 @@ use crate::syntax::facts::{
     PackageRef, SemanticIssue, SemanticIssueKind, StaticArg, StaticEnvironment,
 };
 use crate::syntax::source::TextRange;
-use air_r_syntax::{AnyRExpression, RBinaryExpression, RNamespaceExpression};
+use air_r_syntax::{AnyRExpression, RBinaryExpression, RNamespaceExpression, RSyntaxKind};
 use biome_rowan::{AstNode, AstSeparatedList};
 use oak_semantic::semantic_index::{CallKind, NamespaceAccessKind, SemanticIndex};
 use rustc_hash::FxHashMap;
@@ -183,6 +183,25 @@ pub(super) fn shadowed_namespace_operators(
         .collect()
 }
 
+fn calls_receiving(access: &RNamespaceExpression) -> Vec<TextRange> {
+    let start = node_range(access).start;
+    access
+        .syntax()
+        .ancestors()
+        .filter_map(AnyRExpression::cast)
+        .filter(|ancestor| match ancestor {
+            AnyRExpression::RCall(call) => call
+                .arguments()
+                .is_ok_and(|arguments| node_range(&arguments).start <= start),
+            AnyRExpression::RBinaryExpression(binary) => binary.operator().is_ok_and(|operator| {
+                matches!(operator.kind(), RSyntaxKind::PIPE | RSyntaxKind::SPECIAL)
+            }),
+            _ => false,
+        })
+        .map(|ancestor| node_range(&ancestor))
+        .collect()
+}
+
 pub(super) fn namespace_access_facts(
     translation: Translation<'_>,
     live_calls: &mut Vec<CallSite>,
@@ -231,6 +250,7 @@ pub(super) fn namespace_access_facts(
             symbol: symbol.into(),
             internal,
             guards: Vec::new(),
+            argument_of: calls_receiving(&namespace),
             span: TextRange::new(start, access_end),
         });
 
