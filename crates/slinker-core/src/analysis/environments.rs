@@ -1,16 +1,15 @@
 use super::arguments::{MatchScope, match_arguments};
-use super::invocation::InvocationModel;
+use super::invocation::{InvocationModel, OwnFormal};
 use super::reflection::ProcessObservation;
-use super::resolution::{BindingTarget, Resolution};
 use super::s3::{CallableId, callable_target};
 use super::state::{AnalyzerState, ParsedSite};
 use crate::Result;
 use crate::analysis::{Need, NodeId};
 use crate::package::{Atom, PackageId, PackageProvider};
 use crate::syntax::{
-    CallArgument, CallId, CallSite, CalledFunction, CalleeKind, CallerFrames, EnvironmentOrigins,
-    FunctionOrigin, ParsedExpression, PassedEnvironment, SourceId, SourceKey, SourceOrigin, Span,
-    StaticArg, ValuePart,
+    CallArgument, CallId, CallSite, CalledFunction, CalleeKind, EnvironmentOrigins, FunctionOrigin,
+    ParsedExpression, PassedEnvironment, SourceId, SourceKey, SourceOrigin, Span, StaticArg,
+    ValuePart, WrittenName,
 };
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
@@ -26,7 +25,6 @@ struct FunctionEnvironments {
     binding: String,
     formals: Vec<String>,
     written: Vec<Write>,
-    handed: Vec<Sources>,
     passed: Vec<Pass>,
     defaults: Vec<DefaultValue>,
     returned: Sources,
@@ -35,6 +33,7 @@ struct FunctionEnvironments {
 
 struct Write {
     operation: Atom,
+    names: Vec<WrittenName>,
     span: Span,
     sources: Sources,
 }
@@ -61,11 +60,10 @@ struct Sources {
     results: Vec<(CallableId, ValuePart)>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum Frame {
     OwnOf(SourceId),
     CallerOf(SourceId),
-    Any,
 }
 
 #[derive(Clone, Default)]
@@ -76,20 +74,11 @@ struct Reach {
 
 impl Reach {
     fn of(origins: &EnvironmentOrigins, source: SourceId) -> Self {
-        let caller = match origins.caller {
-            CallerFrames::None => None,
-            CallerFrames::Direct => Some(Frame::CallerOf(source)),
-            CallerFrames::Any => Some(Frame::Any),
-        };
+        let own = origins.is_own.then_some(Frame::OwnOf(source));
+        let caller = origins.is_caller.then_some(Frame::CallerOf(source));
         Self {
-            frames: caller.into_iter().collect(),
+            frames: own.into_iter().chain(caller).collect(),
             is_global: origins.is_global,
-        }
-    }
-
-    fn include_own(&mut self, origins: &EnvironmentOrigins, source: SourceId) {
-        if origins.is_own {
-            self.frames.insert(Frame::OwnOf(source));
         }
     }
 
@@ -107,20 +96,17 @@ impl Reach {
 }
 
 #[derive(Default)]
-pub(super) enum HandedOut {
-    #[default]
-    Nothing,
-    VariablesOf(HashSet<SourceId>),
-    AnyVariables,
-}
+pub(super) struct WrittenLocals(HashMap<SourceId, HashSet<Atom>>);
 
-impl HandedOut {
-    pub(super) fn includes(&self, function: SourceId) -> bool {
-        match self {
-            Self::Nothing => false,
-            Self::VariablesOf(functions) => functions.contains(&function),
-            Self::AnyVariables => true,
-        }
+impl WrittenLocals {
+    pub(super) fn includes(&self, function: SourceId, name: &str) -> bool {
+        self.0
+            .get(&function)
+            .is_some_and(|names| names.contains(name))
+    }
+
+    pub(super) fn includes_any_of(&self, function: SourceId) -> bool {
+        self.0.contains_key(&function)
     }
 }
 
@@ -376,15 +362,10 @@ impl<P: PackageProvider> AnalyzerState<P> {
             }
             written.push(Write {
                 operation: write.operation.clone(),
+                names: write.names.clone(),
                 span: write.span.in_source(site.source),
                 sources: self.environment_sources(site, &mut call_flows, &write.origins)?,
             });
-        }
-        let mut handed = Vec::new();
-        for origins in &flows.handed {
-            let mut sources = self.environment_sources(site, &mut call_flows, origins)?;
-            sources.known.include_own(origins, site.source);
-            handed.push(sources);
         }
         let mut passed = Vec::new();
         for pass in &flows.passed {
@@ -394,8 +375,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
             if !self.guards_active(site, &call.guards, &call.span.in_source(site.source))? {
                 continue;
             }
-            let mut sources = self.environment_sources(site, &mut call_flows, &pass.origins)?;
-            sources.known.include_own(&pass.origins, site.source);
+            let sources = self.environment_sources(site, &mut call_flows, &pass.origins)?;
             let fact = self.resolved_call(
                 site.source,
                 site.package,
@@ -404,9 +384,6 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 call,
             )?;
             let Some(callee) = fact.target().and_then(callable_target) else {
-                if fact.target().is_some() || hides_its_function(call) {
-                    handed.push(sources);
-                }
                 continue;
             };
             passed.push(Pass {
@@ -448,7 +425,6 @@ impl<P: PackageProvider> AnalyzerState<P> {
             .any(|call| call.callee == "UseMethod");
         if !dispatches
             && written.is_empty()
-            && handed.is_empty()
             && passed.is_empty()
             && defaults.is_empty()
             && returned.is_empty()
@@ -469,7 +445,6 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     .map(|parameter| parameter.as_str().to_owned())
                     .collect(),
                 written,
-                handed,
                 passed,
                 defaults,
                 returned,
@@ -531,7 +506,6 @@ impl<P: PackageProvider> AnalyzerState<P> {
             }
             for pass in flows.passed.get(&id).into_iter().flatten() {
                 if part == ValuePart::Member || pass.part == part {
-                    followed.known.include_own(&pass.origins, site.source);
                     followed.extend(&Followed::of(&pass.origins, site.source));
                     pending.extend(pass.origins.calls.iter().cloned());
                 }
@@ -547,15 +521,17 @@ impl<P: PackageProvider> AnalyzerState<P> {
         model.drop_unused_defaults(&self.invocations.lock());
         let methods = self.s3.lock().methods_run_by_callables();
         let reached = model.reached(&methods);
-        let mut frames = BTreeSet::new();
+        let mut written = HashMap::<Frame, HashSet<Atom>>::new();
         for function in &model.functions {
             let callable = function.callable();
-            for sources in &function.handed {
-                frames.extend(reached.of(&callable, sources).frames);
-            }
             for write in &function.written {
                 let reach = reached.of(&callable, &write.sources);
-                frames.extend(reach.frames);
+                if !reach.frames.is_empty() {
+                    let names = self.names_written(function, write);
+                    for frame in reach.frames {
+                        written.entry(frame).or_default().extend(names.clone());
+                    }
+                }
                 if reach.is_global {
                     self.reflection
                         .lock()
@@ -570,17 +546,74 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 }
             }
         }
-        for generic in methods.keys() {
-            for part in [ValuePart::Whole, ValuePart::Member] {
-                frames.extend(reached.received(generic, part).frames);
-            }
-        }
+        written.retain(|_, names| !names.is_empty());
         if !self.invocations.lock().relies_on_local_values() {
             return Ok(());
         }
-        let handed_out = self.functions_owning(&frames)?;
-        self.invocations.lock().hand_out(handed_out);
+        let written = self.locals_in(written, &methods)?;
+        self.invocations.lock().record_written_locals(written);
         Ok(())
+    }
+
+    fn names_written(&self, function: &FunctionEnvironments, write: &Write) -> HashSet<Atom> {
+        let invocations = self.invocations.lock();
+        write
+            .names
+            .iter()
+            .flat_map(|name| match name {
+                WrittenName::Constant(name) => HashSet::from([name.clone()]),
+                WrittenName::Parameter(parameter) => invocations.texts_seen_passed(OwnFormal {
+                    callable: function.callable(),
+                    formals: function.formals.clone(),
+                    formal: parameter.as_str().to_owned(),
+                    source: write.span.source,
+                }),
+            })
+            .collect()
+    }
+
+    fn locals_in(
+        &self,
+        written: HashMap<Frame, HashSet<Atom>>,
+        methods: &HashMap<CallableId, Vec<CallableId>>,
+    ) -> Result<WrittenLocals> {
+        let mut locals = WrittenLocals::default();
+        let mut by_callee = HashMap::<CallableId, HashSet<Atom>>::new();
+        for (frame, names) in written {
+            match frame {
+                Frame::OwnOf(source) => locals.0.entry(source).or_default().extend(names),
+                Frame::CallerOf(source) => {
+                    let origin = self.parses.lock().sources().origin(&source).clone();
+                    let Some(callable) = self.binding_of(&origin)? else {
+                        continue;
+                    };
+                    let generics = methods
+                        .iter()
+                        .filter(|(_, methods)| methods.contains(&callable))
+                        .map(|(generic, _)| generic.clone());
+                    for callee in generics.chain([callable.clone()]) {
+                        by_callee
+                            .entry(callee)
+                            .or_default()
+                            .extend(names.iter().cloned());
+                    }
+                }
+            }
+        }
+        for call in self.calls.lock().values() {
+            let names = call
+                .target()
+                .and_then(callable_target)
+                .and_then(|callee| by_callee.get(&callee));
+            if let Some(names) = names {
+                locals
+                    .0
+                    .entry(call.source)
+                    .or_default()
+                    .extend(names.iter().cloned());
+            }
+        }
+        Ok(locals)
     }
 
     fn binding_of(&self, origin: &SourceOrigin) -> Result<Option<CallableId>> {
@@ -594,82 +627,6 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 package,
                 binding: binding.clone(),
             }))
-    }
-
-    fn functions_owning(&self, frames: &BTreeSet<Frame>) -> Result<HandedOut> {
-        let mut functions = self.functions_whose_callers_externals_reach()?;
-        let mut called = HashSet::new();
-        let mut called_nodes = HashSet::new();
-        if !frames.is_empty() {
-            let generics = self.possible_generics()?;
-            for frame in frames {
-                let source = match frame {
-                    Frame::OwnOf(source) => source,
-                    Frame::CallerOf(source) => {
-                        let origin = self.parses.lock().sources().origin(source).clone();
-                        let Some(callable) = self.binding_of(&origin)? else {
-                            return Ok(HandedOut::AnyVariables);
-                        };
-                        if self.may_be_method(&callable, &generics)?
-                            || self.invocations.lock().coverage(&callable).open()
-                        {
-                            return Ok(HandedOut::AnyVariables);
-                        }
-                        called_nodes.insert(self.need_node(&Need::Binding {
-                            package: callable.package,
-                            binding: callable.binding.clone(),
-                        }));
-                        called.insert(callable);
-                        source
-                    }
-                    Frame::Any => return Ok(HandedOut::AnyVariables),
-                };
-                functions.insert(*source);
-            }
-        }
-        for call in self.calls.lock().values() {
-            let is_caller = call
-                .target()
-                .and_then(callable_target)
-                .is_some_and(|callable| called.contains(&callable));
-            if is_caller {
-                functions.insert(call.source);
-            }
-        }
-        let mut users = self.dependencies.lock().users(&called_nodes);
-        for ((package, key), source) in self.parses.lock().source_ids() {
-            if users.remove(&self.source_node(*package, key)) {
-                functions.insert(*source);
-            }
-        }
-        Ok(if users.is_empty() {
-            HandedOut::VariablesOf(functions)
-        } else {
-            HandedOut::AnyVariables
-        })
-    }
-
-    fn functions_whose_callers_externals_reach(&self) -> Result<HashSet<SourceId>> {
-        let external = self
-            .calls
-            .lock()
-            .values()
-            .filter_map(|call| match call.target() {
-                Some(Resolution::Static(BindingTarget::External { package, binding }))
-                    if !self.packages.is_platform(*package) =>
-                {
-                    Some((call.source, *package, binding.clone()))
-                }
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        let mut functions = HashSet::new();
-        for (source, package, binding) in external {
-            if self.external_may_observe_caller(package, &binding)? {
-                functions.insert(source);
-            }
-        }
-        Ok(functions)
     }
 }
 
