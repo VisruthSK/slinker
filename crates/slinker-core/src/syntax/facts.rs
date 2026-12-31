@@ -402,6 +402,8 @@ pub struct ParsedExpression {
     pub effects: Vec<SyntaxEffect>,
     pub namespace_info_reads: Vec<NamespaceInfoRead>,
     pub namespace_uses: Vec<NamespaceUse>,
+    pub library_searches_after_unloaded: Vec<TextRange>,
+    pub returned_calls: Vec<TextRange>,
     pub returned_frame: Option<ReturnedFrame>,
     pub member_calls: Vec<MemberCall>,
 }
@@ -426,6 +428,11 @@ impl ParsedExpression {
             option_reads: split(&mut self.option_reads, |fact| within(fact.span)),
             replacement_values: split(&mut self.replacement_values, |fact| within(fact.target)),
             slot_writes: split(&mut self.slot_writes, |fact| within(*fact)),
+            returned_calls: split(&mut self.returned_calls, |fact| within(*fact)),
+            library_searches_after_unloaded: split(
+                &mut self.library_searches_after_unloaded,
+                |fact| within(*fact),
+            ),
             effects: split(&mut self.effects, |fact| within(fact.span)),
             namespace_info_reads: split(&mut self.namespace_info_reads, |fact| within(fact.span)),
             namespace_uses: split(&mut self.namespace_uses, |fact| within(fact.span)),

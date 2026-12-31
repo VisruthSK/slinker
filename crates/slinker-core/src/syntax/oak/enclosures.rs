@@ -237,6 +237,39 @@ impl<'a> FunctionSources<'a> {
     }
 }
 
+pub(super) fn returned_calls(
+    context: &OakParseContext,
+    index: &SemanticIndex,
+    root: &RRoot,
+) -> Vec<TextRange> {
+    let Some(function) = statement_expressions(&root.statements())
+        .find_map(|expression| outer_function(&expression))
+    else {
+        return Vec::new();
+    };
+    if !context.resolves_to_base("return")
+        || !index
+            .uses_of("return")
+            .iter()
+            .all(|(scope, read, _)| index.reaching_definitions(*scope, *read).next().is_none())
+    {
+        return Vec::new();
+    }
+    function
+        .syntax()
+        .descendants()
+        .filter_map(RCall::cast)
+        .filter(|call| {
+            call_name(call).as_deref() == Some("return")
+                && enclosing_function(call.syntax()).as_ref() == Some(&function)
+        })
+        .filter_map(|call| match sole_positional_argument(&call)? {
+            value @ AnyRExpression::RCall(_) => Some(node_range(&value)),
+            _ => None,
+        })
+        .collect()
+}
+
 fn writable_names(
     index: &SemanticIndex,
     frame: ScopeId,
