@@ -1,4 +1,7 @@
-use crate::package::{CanonicalSyntax, DataSetId, DatasetName, FrozenPackages, InstalledPackage};
+use crate::package::{
+    CanonicalSyntax, ConstantCall, DataSetId, DatasetName, Evaluation, FrozenPackages,
+    InstalledPackage,
+};
 use crate::package::{DispatchObservation, SyntaxValidation};
 use crate::profile::{self, Counter, Probe};
 use crate::worker::protocol::WorkerPackageIndex;
@@ -272,7 +275,7 @@ impl WorkerClient {
 
     pub(crate) fn bindings(
         &mut self,
-        package: &InstalledPackage,
+        package: Option<&InstalledPackage>,
         names: &[&str],
     ) -> Result<Vec<WorkerBinding>> {
         profile::add(Counter::RBatchItems, names.len() as u64);
@@ -280,7 +283,7 @@ impl WorkerClient {
             "binding batch",
             |request_id| WorkerRequest::BindingBatch {
                 request_id,
-                package: package_spec(package),
+                package: package.map(package_spec),
                 names: names.iter().map(|name| (*name).into()).collect(),
             },
             |response| match response {
@@ -292,6 +295,22 @@ impl WorkerClient {
                             .all(|(binding, name)| binding.binding.name == *name) =>
                 {
                     Some(bindings)
+                }
+                _ => None,
+            },
+        )
+    }
+
+    pub(crate) fn evaluate(&mut self, calls: &[ConstantCall]) -> Result<Vec<Evaluation>> {
+        self.call(
+            "constant evaluation",
+            |request_id| WorkerRequest::Evaluate {
+                request_id,
+                calls: calls.to_vec(),
+            },
+            |response| match response {
+                WorkerResponse::Evaluated { results, .. } if results.len() == calls.len() => {
+                    Some(results)
                 }
                 _ => None,
             },
@@ -583,6 +602,18 @@ fn request_opcode(payload: &[u8]) -> &str {
         .unwrap_or("unknown")
 }
 
+fn described(package: Option<&PackageSpec>) -> String {
+    package.map_or_else(
+        || "base".to_owned(),
+        |package| {
+            format!(
+                "{} {} {}",
+                package.name, package.version, package.image_fingerprint
+            )
+        },
+    )
+}
+
 fn request_context(request: &WorkerRequest) -> String {
     match request {
         WorkerRequest::Hello { .. } => "target startup".into(),
@@ -604,19 +635,17 @@ fn request_context(request: &WorkerRequest) -> String {
             package,
             name,
         } => format!(
-            "request {request_id} binding {}::{name} {} {}",
-            package.name, package.version, package.image_fingerprint
+            "request {request_id} binding {name} of {}",
+            described(package.as_ref())
         ),
         WorkerRequest::BindingBatch {
             request_id,
             package,
             names,
         } => format!(
-            "request {request_id} {} bindings of {} {} {}",
+            "request {request_id} {} bindings of {}",
             names.len(),
-            package.name,
-            package.version,
-            package.image_fingerprint
+            described(package.as_ref())
         ),
         WorkerRequest::DispatchGenerics {
             request_id,
@@ -663,6 +692,12 @@ fn request_context(request: &WorkerRequest) -> String {
                 .collect::<Vec<_>>()
                 .join(", ")
         ),
+        WorkerRequest::Evaluate { request_id, calls } => {
+            format!(
+                "request {request_id} evaluation of {} constant calls",
+                calls.len()
+            )
+        }
         WorkerRequest::ValidateSyntax { request_id, .. } => {
             format!("request {request_id} target syntax validation")
         }

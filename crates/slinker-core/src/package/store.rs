@@ -4,10 +4,10 @@ use crate::native::{NativeInspector, VisibleNames};
 use crate::package::inspection::{Batcher, Lanes, Slot};
 use crate::package::locator::fingerprint_strings;
 use crate::package::{
-    BindingName, ComponentName, Digest, DispatchObservation, EnvironmentLabel, FrozenPackages,
-    ImportSpec, InstalledPackage, LifecycleMetadata, NativeFacts, NativeLibrary,
-    NativeRoutineSummary, NativeSafety, ObjectImage, PackageData, PackageIdentity, PackageImage,
-    PackageIndex, PackageName, PrivateEnvironmentImage, ResourcePath,
+    BindingName, ComponentName, ConstantCall, Digest, DispatchObservation, EnvironmentLabel,
+    Evaluation, FrozenPackages, ImportSpec, InstalledPackage, LifecycleMetadata, NativeFacts,
+    NativeLibrary, NativeRoutineSummary, NativeSafety, ObjectImage, PackageData, PackageIdentity,
+    PackageImage, PackageIndex, PackageName, PrivateEnvironmentImage, ResourcePath,
 };
 use crate::syntax::{
     OakParseContext, OakParser, ParsedRFile, SourceId, facts::ParsedFacts, oak::Lookups,
@@ -47,9 +47,9 @@ struct CachedPackage<T> {
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct CachedDispatch {
+struct CachedAnswer<T> {
     target: Digest,
-    observation: DispatchObservation,
+    answer: T,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -323,6 +323,8 @@ pub trait PackageProvider: PackageResolver {
             .any(|candidate| candidate == path.as_str()))
     }
     fn dispatch_generics(&self, subject: DispatchSubject<'_>) -> Result<DispatchObservation>;
+    fn base_binding(&self, name: &str) -> Result<Arc<ObjectImage>>;
+    fn evaluate(&self, call: &ConstantCall) -> Result<Evaluation>;
     fn validate_syntax(&self, source: &str) -> Result<SyntaxValidation>;
     fn canonical_syntax(&self, source: &str) -> Result<CanonicalSyntax>;
     fn prefetch_canonical_syntax(&self, _sources: &[&str]) -> Result<()> {
@@ -376,6 +378,8 @@ pub struct PackageStore {
     published_environments: Mutex<HashSet<(PackageIdentity, EnvironmentLabel)>>,
     demanded: Mutex<HashSet<(PackageIdentity, String)>>,
     dispatch: Memo<(Option<PackageIdentity>, String), DispatchObservation>,
+    base: Memo<String, Arc<ObjectImage>>,
+    evaluations: Memo<ConstantCall, Evaluation>,
     normalizer: Batcher<String, CanonicalSyntax>,
     cache: Cache,
     target_fingerprint: Digest,
@@ -420,6 +424,8 @@ impl PackageStore {
             published_environments: Mutex::new(HashSet::new()),
             demanded: Mutex::new(HashSet::new()),
             dispatch: Memo::default(),
+            base: Memo::default(),
+            evaluations: Memo::default(),
             normalizer: Batcher::default(),
             cache: Cache::new(cache, ANALYSIS_SCHEMA)?,
             target_fingerprint,
@@ -533,11 +539,12 @@ impl PackageStore {
         worker: WorkerBinding,
         private_environments: HashMap<EnvironmentLabel, Arc<PrivateEnvironmentImage>>,
     ) -> Result<Arc<PackageImage>> {
-        if identity.name != worker.package_name
-            || worker.package_version != identity.version.to_string()
-            || worker.image_fingerprint != identity.image_fingerprint
-            || !index.binding_names.contains(&worker.binding.name)
-        {
+        let is_requested_package = worker.package.as_ref().is_some_and(|package| {
+            package.name == identity.name
+                && package.version == identity.version.to_string()
+                && package.image_fingerprint == identity.image_fingerprint
+        });
+        if !is_requested_package || !index.binding_names.contains(&worker.binding.name) {
             return Err(Error::Analysis(format!(
                 "worker returned unindexed binding {}::{}",
                 identity.name, worker.binding.name
@@ -797,12 +804,40 @@ impl PackageStore {
     ) -> Result<ArtifactKey> {
         match package {
             Some(package) => self.member_key(ArtifactKind::Dispatch, package, binding),
-            None => Ok(ArtifactKey {
-                kind: ArtifactKind::Dispatch,
-                package: None,
-                digest: fingerprint_strings([self.target_fingerprint.as_str(), binding]),
-            }),
+            None => Ok(self.target_key(ArtifactKind::Dispatch, binding)),
         }
+    }
+
+    fn target_key(&self, kind: ArtifactKind, member: &str) -> ArtifactKey {
+        ArtifactKey {
+            kind,
+            package: None,
+            digest: fingerprint_strings([self.target_fingerprint.as_str(), member]),
+        }
+    }
+
+    fn answer<T: Clone + Serialize + DeserializeOwned>(
+        &self,
+        key: &ArtifactKey,
+        lane: usize,
+        ask: impl FnOnce(&mut WorkerClient) -> Result<T>,
+    ) -> Result<T> {
+        if let Some(cached) = self
+            .cache
+            .read::<CachedAnswer<T>>(key)
+            .filter(|entry| entry.target == self.target_fingerprint)
+        {
+            return Ok(cached.answer);
+        }
+        let answer = ask(self.lanes.acquire(lane).client()?)?;
+        self.cache.publish(
+            key,
+            &CachedAnswer {
+                target: self.target_fingerprint.clone(),
+                answer: answer.clone(),
+            },
+        );
+        Ok(answer)
     }
 
     fn normalization_key(&self, source: &str) -> ArtifactKey {
@@ -976,7 +1011,7 @@ impl PackageStore {
     ) -> Result<Vec<Arc<PackageImage>>> {
         let refs = names.iter().map(String::as_str).collect::<Vec<_>>();
         client
-            .bindings(package, &refs)?
+            .bindings(Some(package), &refs)?
             .into_iter()
             .zip(names)
             .map(|(mut binding, name)| {
@@ -1152,27 +1187,45 @@ impl PackageProvider for PackageStore {
         );
         self.dispatch.get_or_compute(&key, || {
             let artifact = self.dispatch_key(package, binding)?;
-            if let Some(cached) = self
-                .cache
-                .read::<CachedDispatch>(&artifact)
-                .filter(|entry| entry.target == self.target_fingerprint)
-            {
-                return Ok(cached.observation);
-            }
             let lane = package.map_or(0, |package| self.affine_lane(&package.identity));
-            let observation = self
-                .lanes
-                .acquire(lane)
-                .client()?
-                .dispatch_generics(package, binding)?;
-            self.cache.publish(
-                &artifact,
-                &CachedDispatch {
-                    target: self.target_fingerprint.clone(),
-                    observation: observation.clone(),
-                },
-            );
-            Ok(observation)
+            self.answer(&artifact, lane, |client| {
+                client.dispatch_generics(package, binding)
+            })
+        })
+    }
+
+    fn base_binding(&self, name: &str) -> Result<Arc<ObjectImage>> {
+        self.base.get_or_compute(&name.to_owned(), || {
+            let key = self.target_key(ArtifactKind::BaseBinding, name);
+            let image = self.answer(&key, 0, |client| {
+                let mut bindings = client.bindings(None, &[name])?;
+                let binding = bindings
+                    .pop()
+                    .filter(|binding| binding.package.is_none())
+                    .ok_or_else(|| Error::Analysis(format!("worker returned no base::{name}")))?;
+                Ok(binding.binding.object)
+            })?;
+            image.validate().map_err(|detail| {
+                Error::Analysis(format!(
+                    "invalid installed object observation for base::{name}: {detail}"
+                ))
+            })?;
+            Ok(Arc::new(image))
+        })
+    }
+
+    fn evaluate(&self, call: &ConstantCall) -> Result<Evaluation> {
+        self.evaluations.get_or_compute(call, || {
+            let described = serde_json::to_string(call).map_err(|error| {
+                Error::Analysis(format!("failed to serialize a constant call: {error}"))
+            })?;
+            let key = self.target_key(ArtifactKind::Evaluation, &described);
+            self.answer(&key, 0, |client| {
+                client
+                    .evaluate(std::slice::from_ref(call))?
+                    .pop()
+                    .ok_or_else(|| Error::Analysis("worker evaluated no call".into()))
+            })
         })
     }
 

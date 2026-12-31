@@ -1,5 +1,6 @@
 use crate::package::{
     BindingName, ClassName, DispatchObservation, EnvironmentLabel, MemberPath, PackageIndex,
+    StoredValue,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -161,6 +162,7 @@ pub struct ObjectImage {
     pub representation: BindingRepresentation,
     #[serde(default)]
     pub classes: Vec<ClassName>,
+    pub value: StoredValue,
     pub held_classes: HeldClasses,
     pub holds_s4: bool,
     pub object_kind: ObjectKind,
@@ -319,6 +321,7 @@ impl ObjectImage {
                 | ObjectKind::Unsupported(_) => HeldClasses::Unknown,
                 _ => HeldClasses::none(),
             },
+            value: StoredValue::unknown(),
             holds_s4: false,
             object_kind,
             closure: None,

@@ -6,6 +6,7 @@ mod runtime;
 mod scan;
 mod serve;
 mod sexp;
+pub(crate) mod value;
 mod walk;
 
 pub use serve::run;

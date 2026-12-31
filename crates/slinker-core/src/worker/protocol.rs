@@ -1,8 +1,8 @@
 use crate::ir::ObjectStep;
 use crate::package::{
-    BindingImage, BindingName, DataSetId, DataStorage, DatasetName, Digest, DispatchObservation,
-    EnvironmentLabel, ExportMap, ImportSpec, NativeComponent, ObjectIssue, PackageName,
-    PrivateEnvironmentImage, S3Registration, S4Directives,
+    BindingImage, BindingName, ConstantCall, DataSetId, DataStorage, DatasetName, Digest,
+    DispatchObservation, EnvironmentLabel, Evaluation, ExportMap, ImportSpec, NativeComponent,
+    ObjectIssue, PackageName, PrivateEnvironmentImage, S3Registration, S4Directives,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -120,9 +120,7 @@ pub struct WorkerPackageIndex {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct WorkerBinding {
-    pub package_name: PackageName,
-    pub package_version: String,
-    pub image_fingerprint: Digest,
+    pub package: Option<WorkerPackageIdentity>,
     pub binding: BindingImage,
     pub private_environments: HashMap<EnvironmentLabel, PrivateEnvironmentImage>,
     #[serde(default)]
@@ -163,12 +161,12 @@ pub enum WorkerRequest {
     },
     Binding {
         request_id: u64,
-        package: PackageSpec,
+        package: Option<PackageSpec>,
         name: BindingName,
     },
     BindingBatch {
         request_id: u64,
-        package: PackageSpec,
+        package: Option<PackageSpec>,
         names: Vec<BindingName>,
     },
     DispatchGenerics {
@@ -191,6 +189,10 @@ pub enum WorkerRequest {
         request_id: u64,
         namespaces: Vec<NamespaceImageSpec>,
         payloads: Vec<PayloadSpec>,
+    },
+    Evaluate {
+        request_id: u64,
+        calls: Vec<ConstantCall>,
     },
     ValidateSyntax {
         request_id: u64,
@@ -256,6 +258,10 @@ pub enum WorkerResponse {
         request_id: u64,
         serialization: PayloadSerialization,
     },
+    Evaluated {
+        request_id: u64,
+        results: Vec<Evaluation>,
+    },
     SyntaxValidation {
         request_id: u64,
         accepted: bool,
@@ -284,6 +290,7 @@ impl WorkerResponse {
             | Self::DataLibrary { request_id, .. }
             | Self::DatasetInspection { request_id, .. }
             | Self::Payloads { request_id, .. }
+            | Self::Evaluated { request_id, .. }
             | Self::SyntaxValidation { request_id, .. }
             | Self::NormalizedSyntax { request_id, .. } => Some(*request_id),
             Self::Hello { .. } | Self::Error { .. } | Self::Shutdown => None,
@@ -295,11 +302,11 @@ impl WorkerRequest {
     pub(crate) fn images(&self) -> Vec<&PackageSpec> {
         match self {
             Self::PackageIndex { package, .. }
-            | Self::Binding { package, .. }
-            | Self::BindingBatch { package, .. }
             | Self::InspectDataset { package, .. }
             | Self::DataLibrary { package, .. } => vec![package],
-            Self::DispatchGenerics { package, .. } => package.iter().collect(),
+            Self::Binding { package, .. }
+            | Self::BindingBatch { package, .. }
+            | Self::DispatchGenerics { package, .. } => package.iter().collect(),
             Self::RegisterImages { packages, .. } => packages.iter().collect(),
             Self::SerializePayloads {
                 namespaces,
@@ -326,6 +333,7 @@ impl WorkerRequest {
             | Self::DispatchGenerics { request_id, .. }
             | Self::DataLibrary { request_id, .. }
             | Self::SerializePayloads { request_id, .. }
+            | Self::Evaluate { request_id, .. }
             | Self::ValidateSyntax { request_id, .. }
             | Self::NormalizeSyntax { request_id, .. }
             | Self::VerifyRelocation { request_id, .. } => Some(*request_id),

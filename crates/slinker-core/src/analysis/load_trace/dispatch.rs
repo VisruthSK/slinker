@@ -1,0 +1,746 @@
+use super::call::{Dispatched, Site};
+use super::environment::{Argument, Content, EnvironmentId, Place};
+use super::value::{Object, Owner, Part, Value};
+use super::{Finding, Stop, Traced, Tracer};
+use crate::analysis::state::AnalyzerState;
+use crate::base_classes::{CONDITIONS, FAMILIES, HOLDERS, IMPLICIT};
+use crate::package::{
+    Atom, BindingName, ClassName, ImportSpec, KnownValue, PackageId, PackageProvider, ValueData,
+};
+use crate::syntax::code::Code;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+const PLATFORM: [&str; 6] = ["graphics", "grDevices", "methods", "stats", "tools", "utils"];
+const OPERATORS: [&str; 16] = [
+    "+", "-", "*", "/", "^", "%%", "%/%", "==", "!=", "<", "<=", ">", ">=", "!", "&", "|",
+];
+const SUMMARIES: [&str; 7] = ["all", "any", "sum", "prod", "max", "min", "range"];
+const MATHEMATICS: [&str; 34] = [
+    "abs", "sign", "sqrt", "floor", "ceiling", "trunc", "round", "signif", "exp", "log", "expm1",
+    "log1p", "cos", "sin", "tan", "cospi", "sinpi", "tanpi", "acos", "asin", "atan", "cosh",
+    "sinh", "tanh", "acosh", "asinh", "atanh", "lgamma", "gamma", "digamma", "trigamma", "cumsum",
+    "cumprod", "cummax",
+];
+const INTERNAL_GENERICS: [&str; 47] = [
+    "$",
+    "$<-",
+    "%*%",
+    "@",
+    "@<-",
+    "[",
+    "[<-",
+    "[[",
+    "[[<-",
+    "anyNA",
+    "as.call",
+    "as.character",
+    "as.complex",
+    "as.double",
+    "as.environment",
+    "as.integer",
+    "as.logical",
+    "as.numeric",
+    "as.raw",
+    "as.vector",
+    "c",
+    "cbind",
+    "cummin",
+    "dim",
+    "dim<-",
+    "dimnames",
+    "dimnames<-",
+    "is.array",
+    "is.finite",
+    "is.infinite",
+    "is.matrix",
+    "is.na",
+    "is.nan",
+    "is.numeric",
+    "length",
+    "length<-",
+    "lengths",
+    "levels",
+    "levels<-",
+    "log10",
+    "log2",
+    "names",
+    "names<-",
+    "rbind",
+    "rep",
+    "unlist",
+    "xtfrm",
+];
+
+pub(super) fn group_of(generic: &str) -> Option<&'static str> {
+    if OPERATORS.contains(&generic) {
+        Some("Ops")
+    } else if SUMMARIES.contains(&generic) {
+        Some("Summary")
+    } else if MATHEMATICS.contains(&generic) || matches!(generic, "cummin" | "log2" | "log10") {
+        Some("Math")
+    } else if generic == "%*%" {
+        Some("matrixOps")
+    } else {
+        None
+    }
+}
+
+pub(super) fn dispatches_internally(function: &str) -> bool {
+    INTERNAL_GENERICS.contains(&function)
+        || group_of(function).is_some()
+        || matches!(function, "seq.int" | "seq_along")
+}
+
+struct Method {
+    generic_owner: Option<Owner>,
+    class: ClassName,
+    function: Value,
+}
+
+#[derive(Default)]
+pub(super) struct Methods {
+    pub(super) packages: BTreeSet<PackageId>,
+    outside: BTreeMap<Atom, Vec<Method>>,
+    platform: BTreeMap<Atom, Vec<Method>>,
+    platform_classes: BTreeSet<ClassName>,
+    classes: BTreeSet<ClassName>,
+    pub(super) replace_base: bool,
+}
+
+impl Methods {
+    pub(super) fn installed<P: PackageProvider>(
+        state: &AnalyzerState<P>,
+        also: &BTreeSet<PackageId>,
+    ) -> crate::Result<Self> {
+        let mut methods = Self::default();
+        let mut waiting = state
+            .encountered
+            .lock()
+            .iter()
+            .chain(state.external.lock().iter())
+            .chain(also)
+            .copied()
+            .collect::<Vec<_>>();
+        while let Some(package) = waiting.pop() {
+            if state.packages.is_platform(package) || !methods.packages.insert(package) {
+                continue;
+            }
+            for import in &state.packages.index(package)?.imports {
+                let (ImportSpec::All { package, .. } | ImportSpec::From { package, .. }) = import;
+                waiting.extend(state.packages.resolve(package)?);
+            }
+        }
+        for package in methods.packages.clone() {
+            methods.add_package(state, package, false)?;
+        }
+        for name in PLATFORM {
+            if let Some(package) = state.packages.resolve(name)? {
+                methods.add_package(state, package, true)?;
+            }
+        }
+        for name in &state.packages.target_environment().base_bindings {
+            for (at, _) in name.match_indices('.') {
+                methods.platform_classes.insert(name[at + 1..].into());
+            }
+        }
+        Ok(methods)
+    }
+
+    fn add_package<P: PackageProvider>(
+        &mut self,
+        state: &AnalyzerState<P>,
+        package: PackageId,
+        is_platform: bool,
+    ) -> crate::Result<()> {
+        let index = state.packages.index(package)?;
+        for registration in &index.s3 {
+            let generic = registration.generic.name.as_str();
+            let generic_owner = match &registration.generic.package {
+                Some(name) if name == "base" => Some(Owner::Base),
+                Some(name) => state.packages.resolve(name)?.map(Owner::Package),
+                None if index.binding_names.contains(generic) => Some(Owner::Package(package)),
+                None if state.packages.is_external(package) => None,
+                None => {
+                    let (owner, name) = state.defining_binding(package, generic.into())?;
+                    let is_defined = state.packages.index(owner)?.binding_names.contains(&name);
+                    if is_defined {
+                        Some(Owner::Package(owner))
+                    } else {
+                        state.packages.is_base_binding(generic).then_some(Owner::Base)
+                    }
+                }
+            };
+            let method = Method {
+                generic_owner,
+                class: registration.class.clone(),
+                function: Part::Installed(Owner::Package(package), registration.method.clone())
+                    .into(),
+            };
+            if is_platform {
+                self.platform_classes.insert(method.class.clone());
+                self.platform
+                    .entry(generic.into())
+                    .or_default()
+                    .push(method);
+            } else {
+                self.add(state, generic.into(), method);
+            }
+        }
+        if !is_platform {
+            for name in index.binding_names.iter() {
+                for (at, _) in name.match_indices('.') {
+                    let (generic, class) = (&name[..at], &name[at + 1..]);
+                    if at > 0
+                        && (index.binding_names.contains(generic)
+                            || state.packages.is_base_binding(generic))
+                    {
+                        self.classes.insert(class.into());
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn add<P: PackageProvider>(&mut self, state: &AnalyzerState<P>, generic: Atom, method: Method) {
+        self.replace_base |= method.generic_owner != Some(Owner::Package(state.root))
+            && state.packages.is_base_binding(&generic)
+            && (method.class == "default" || IMPLICIT.contains(&method.class.as_str()));
+        self.classes.insert(method.class.clone());
+        self.outside.entry(generic).or_default().push(method);
+    }
+
+    pub(super) fn classes_that_matter(&self) -> impl Iterator<Item = ClassName> + '_ {
+        self.classes.iter().cloned()
+    }
+
+    pub(super) fn may_come_from_base(&self, class: &str) -> bool {
+        self.platform_classes.contains(class)
+            || CONDITIONS.contains(&class)
+            || crate::base_classes::WITHOUT_METHODS.contains(&class)
+            || FAMILIES.iter().any(|family| family.contains(&class))
+            || HOLDERS.iter().any(|holder| holder.classes.contains(&class))
+    }
+}
+
+pub(super) enum Classes {
+    Exactly(Vec<ClassName>),
+    Among(BTreeSet<ClassName>),
+    Any,
+}
+
+struct Found {
+    function: Value,
+    class: ClassName,
+    remaining: Vec<ClassName>,
+}
+
+pub(super) enum Fallback {
+    Primitive(Atom),
+    DefaultMethod,
+}
+
+pub(super) struct Generic<'a> {
+    pub(super) name: &'a str,
+    pub(super) owner: Owner,
+    pub(super) fallback: Fallback,
+    pub(super) position: usize,
+}
+
+fn implicit_classes(value: &KnownValue) -> Vec<ClassName> {
+    let shape: &[&str] = match value.attribute("dim").and_then(|dim| dim.known()) {
+        None => &[],
+        Some(KnownValue {
+            data: ValueData::Integer(dimensions),
+            ..
+        }) if dimensions.len() == 2 => &["matrix", "array"],
+        Some(_) => &["array"],
+    };
+    let kind: &[&str] = match &value.data {
+        ValueData::Null => &["NULL"],
+        ValueData::Logical(_) => &["logical"],
+        ValueData::Integer(_) => &["integer", "numeric"],
+        ValueData::Double(_) => &["double", "numeric"],
+        ValueData::Character(_) => &["character"],
+        ValueData::List(_) => &["list"],
+        ValueData::Function(_) | ValueData::Primitive(_) => &["function"],
+        ValueData::Environment(_) => &["environment"],
+        ValueData::Symbol(_) => &["name"],
+        ValueData::Code(_) => &["call"],
+        ValueData::UnsentVector => IMPLICIT,
+    };
+    shape
+        .iter()
+        .chain(kind)
+        .map(|class| ClassName::from(*class))
+        .collect()
+}
+
+fn any_implicit() -> BTreeSet<ClassName> {
+    IMPLICIT
+        .iter()
+        .map(|class| ClassName::from(*class))
+        .collect()
+}
+
+impl<P: PackageProvider> Tracer<'_, P> {
+    pub(super) fn dispatch_classes(&self, part: &Part, with_implicit: bool) -> Vec<Classes> {
+        let implicit = |classes: Vec<ClassName>| {
+            Classes::Exactly(if with_implicit { classes } else { Vec::new() })
+        };
+        let any_unclassed = || {
+            if with_implicit {
+                Classes::Among(any_implicit())
+            } else {
+                Classes::Exactly(Vec::new())
+            }
+        };
+        vec![match part {
+            Part::Constant(value) => match value.classes() {
+                Some(classes) if !classes.is_empty() => Classes::Exactly(classes),
+                Some(_) => implicit(implicit_classes(value)),
+                None => Classes::Any,
+            },
+            Part::Code(Code::Name(_)) => implicit(vec!["name".into()]),
+            Part::Code(Code::Call(call)) => implicit(vec![match &call.function {
+                Code::Name(name) if IMPLICIT.contains(&name.as_str()) => name.as_str().into(),
+                _ => "call".into(),
+            }]),
+            Part::Code(_) | Part::AnyCode | Part::Plain => any_unclassed(),
+            Part::Inert(classes) => {
+                let mut among = BTreeSet::clone(classes);
+                if with_implicit {
+                    among.extend(any_implicit());
+                }
+                Classes::Among(among)
+            }
+            Part::Object(object) if !object.classes.is_empty() => {
+                Classes::Exactly(object.classes.clone())
+            }
+            Part::Object(_) if part.is_list() == Some(true) => implicit(vec!["list".into()]),
+            Part::Object(_) => any_unclassed(),
+            Part::Function(closure) if !closure.classes.is_empty() => {
+                Classes::Exactly(closure.classes.clone())
+            }
+            Part::Function(_) | Part::Installed(..) => implicit(vec!["function".into()]),
+            Part::Environment(environment) => {
+                let held = self.environments.get(*environment);
+                if held.place == Place::Outside
+                    || held.openness == super::environment::Openness::MayHoldAnything
+                {
+                    return vec![Classes::Any];
+                }
+                return std::iter::once(implicit(vec!["environment".into()]))
+                    .chain(held.classes.iter().cloned().map(Classes::Exactly))
+                    .collect();
+            }
+        }]
+    }
+
+    fn visible_method(&mut self, name: &str, caller: EnvironmentId) -> Traced<Option<Value>> {
+        let ancestors = self.environments.ancestors(caller).collect::<Vec<_>>();
+        for environment in ancestors {
+            let is_top = matches!(
+                self.environments.get(environment).place,
+                Place::Namespace(_) | Place::Global | Place::Base | Place::Outside
+            );
+            if self.environments.get(environment).place != Place::Outside
+                && let Some(value) = self.own_value(environment, name)?
+            {
+                let functions = value.functions();
+                if !functions.is_impossible() {
+                    return Ok(Some(functions));
+                }
+            }
+            if is_top {
+                break;
+            }
+        }
+        Ok(None)
+    }
+
+    fn method_for(
+        &mut self,
+        generic: &str,
+        owner: Owner,
+        class: &str,
+        caller: EnvironmentId,
+    ) -> Traced<Option<Value>> {
+        let name = format!("{generic}.{class}");
+        if let Some(visible) = self.visible_method(&name, caller)? {
+            return Ok(Some(visible));
+        }
+        let mut found = Vec::new();
+        let mut is_certain = false;
+        for table in [&self.methods.outside, &self.methods.platform] {
+            for method in table.get(generic).into_iter().flatten() {
+                if method.class == *class
+                    && method.generic_owner.is_none_or(|known| known == owner)
+                {
+                    is_certain |= method.generic_owner.is_some();
+                    found.push(method.function.clone());
+                }
+            }
+        }
+        if !is_certain
+            && self.state.packages.is_base_function(&name)
+            && let Some(value) = self.installed_value(Owner::Base, &name)?
+        {
+            found.push(value);
+        }
+        Ok((!found.is_empty()).then(|| self.domain.join_all(found)))
+    }
+
+    fn method_names(&self, generic: &str, owner: Owner, caller: EnvironmentId) -> Traced<BTreeSet<ClassName>> {
+        let mut classes = [&self.methods.outside, &self.methods.platform]
+            .into_iter()
+            .flat_map(|table| table.get(generic).into_iter().flatten())
+            .filter(|method| method.generic_owner.is_none_or(|known| known == owner))
+            .map(|method| method.class.clone())
+            .collect::<BTreeSet<_>>();
+        let prefix = format!("{generic}.");
+        if owner == Owner::Base {
+            classes.extend(
+                self.state
+                    .packages
+                    .target_environment()
+                    .base_bindings
+                    .iter()
+                    .filter(|name| self.state.packages.is_base_function(name))
+                    .filter_map(|name| name.strip_prefix(&prefix))
+                    .map(ClassName::from),
+            );
+        }
+        if let Owner::Package(package) = self.owner_of(caller) {
+            classes.extend(
+                self.state
+                    .packages
+                    .index(package)?
+                    .binding_names
+                    .iter()
+                    .filter_map(|name| name.strip_prefix(&prefix))
+                    .map(ClassName::from),
+            );
+        }
+        classes.remove("default");
+        Ok(classes)
+    }
+
+    fn candidates(
+        &mut self,
+        generic: &Generic<'_>,
+        classes: &Classes,
+        caller: EnvironmentId,
+    ) -> Traced<(Vec<Found>, bool)> {
+        let names = std::iter::once((generic.name, generic.owner))
+            .chain(group_of(generic.name).map(|group| (group, Owner::Base)))
+            .collect::<Vec<_>>();
+        match classes {
+            Classes::Exactly(classes) => {
+                for (position, class) in classes.iter().enumerate() {
+                    for (name, owner) in &names {
+                        if let Some(function) = self.method_for(name, *owner, class, caller)? {
+                            return Ok((
+                                vec![Found {
+                                    function,
+                                    class: class.clone(),
+                                    remaining: classes[position + 1..].to_vec(),
+                                }],
+                                false,
+                            ));
+                        }
+                    }
+                }
+                Ok((Vec::new(), true))
+            }
+            Classes::Among(_) | Classes::Any => {
+                let mut found = Vec::new();
+                for (name, owner) in &names {
+                    for class in self.method_names(name, *owner, caller)? {
+                        let is_possible = match classes {
+                            Classes::Among(among) => {
+                                among.contains(&class) || !self.domain.0.contains(&class)
+                            }
+                            _ => true,
+                        };
+                        if is_possible
+                            && let Some(function) = self.method_for(name, *owner, &class, caller)?
+                        {
+                            found.push(Found {
+                                function,
+                                class,
+                                remaining: Vec::new(),
+                            });
+                        }
+                    }
+                }
+                Ok((found, true))
+            }
+        }
+    }
+
+    fn cannot_reach_packages(&self, arguments: &[Value]) -> bool {
+        !self.methods.replace_base
+            && arguments.iter().all(|value| {
+                self.domain
+                    .inert_classes(value)
+                    .is_some_and(|classes| classes.is_empty())
+            })
+    }
+
+    pub(super) fn dispatch(
+        &mut self,
+        generic: &Generic<'_>,
+        object: &Value,
+        arguments: &[Argument],
+        caller: EnvironmentId,
+        site: &Site,
+    ) -> Traced<Value> {
+        let with_implicit = matches!(generic.fallback, Fallback::DefaultMethod);
+        let mut result = Value::impossible();
+        let mut parts = object
+            .parts()
+            .iter()
+            .map(|part| (Value::from(part.clone()), Some(part)))
+            .collect::<Vec<_>>();
+        if object.may_be_anything() {
+            parts.push((Value::unknown(), None));
+        }
+        for (value, part) in parts {
+            let classes = match part {
+                Some(part) => self.dispatch_classes(part, with_implicit),
+                None => vec![Classes::Any],
+            };
+            if generic.owner == Owner::Base
+                && with_implicit
+                && matches!(classes.as_slice(), [Classes::Among(_)])
+            {
+                let mut values = vec![value.clone()];
+                values.extend(self.argument_values(arguments)?.into_iter().skip(1));
+                if self.cannot_reach_packages(&values) {
+                    let made = self.made_by_base(&values);
+                    result = self.domain.join(&result, &made);
+                    continue;
+                }
+            }
+            for classes in classes {
+                let (found, falls_through) = self.candidates(generic, &classes, caller)?;
+                for found in found {
+                    let narrowed = match &classes {
+                        Classes::Exactly(_) => value.clone(),
+                        _ if IMPLICIT.contains(&found.class.as_str()) => value.clone(),
+                        _ => Object::holding(vec![found.class.clone()], value.clone()).into(),
+                    };
+                    let remaining = matches!(classes, Classes::Exactly(_)).then_some(found.remaining);
+                    let called = self.call_method(
+                        &found.function,
+                        with_argument(arguments, generic.position, narrowed.clone()),
+                        caller,
+                        &site.within(&format!("{}.{}", generic.name, found.class)),
+                        Dispatched {
+                            generic: generic.name.into(),
+                            owner: generic.owner,
+                            object: narrowed,
+                            remaining,
+                        },
+                    )?;
+                    result = self.domain.join(&result, &called);
+                }
+                if falls_through {
+                    let arguments = with_argument(arguments, generic.position, value.clone());
+                    let called = self.fall_back(generic, &value, arguments, caller, site)?;
+                    result = self.domain.join(&result, &called);
+                }
+            }
+        }
+        Ok(result)
+    }
+
+    fn fall_back(
+        &mut self,
+        generic: &Generic<'_>,
+        object: &Value,
+        arguments: Vec<Argument>,
+        caller: EnvironmentId,
+        site: &Site,
+    ) -> Traced<Value> {
+        match &generic.fallback {
+            Fallback::Primitive(name) => self.primitive_default(name, &arguments, caller, site),
+            Fallback::DefaultMethod => {
+                let default = self.method_for(generic.name, generic.owner, "default", caller)?;
+                match default {
+                    Some(default) => self.call_method(
+                        &default,
+                        arguments,
+                        caller,
+                        &site.within(&format!("{}.default", generic.name)),
+                        Dispatched {
+                            generic: generic.name.into(),
+                            owner: generic.owner,
+                            object: object.clone(),
+                            remaining: Some(Vec::new()),
+                        },
+                    ),
+                    None if generic.owner == Owner::Base
+                        && self.primitive_name(generic.name)?.is_some() =>
+                    {
+                        self.primitive_default(generic.name, &arguments, caller, site)
+                    }
+                    None => Ok(Value::impossible()),
+                }
+            }
+        }
+    }
+
+    pub(super) fn call_method(
+        &mut self,
+        method: &Value,
+        arguments: Vec<Argument>,
+        caller: EnvironmentId,
+        site: &Site,
+        dispatched: Dispatched,
+    ) -> Traced<Value> {
+        self.dispatching = Some(dispatched);
+        let result = self.call_value(method, arguments, caller, site);
+        self.dispatching = None;
+        result
+    }
+
+    pub(super) fn call_next_method(
+        &mut self,
+        environment: EnvironmentId,
+        extra: Vec<Argument>,
+        site: &Site,
+    ) -> Traced<Value> {
+        let Some(id) = self.frame_of(environment) else {
+            return self.unknown_call(&extra, site);
+        };
+        let Some(dispatched) = self.frames[id.0].dispatched.clone() else {
+            self.report(Finding::UnknownFunction("NextMethod()".into()));
+            return Ok(self.unfollowed());
+        };
+        let caller = self.frames[id.0].caller;
+        let mut arguments = self.frames[id.0].arguments.clone();
+        for argument in extra {
+            let known = argument.name.as_ref().and_then(|name| {
+                arguments
+                    .iter()
+                    .position(|known| known.name.as_ref() == Some(name))
+            });
+            match known {
+                Some(position) => arguments[position] = argument,
+                None => arguments.push(argument),
+            }
+        }
+        let fallback = if dispatched.owner == Owner::Base && dispatches_internally(&dispatched.generic) {
+            Fallback::Primitive(dispatched.generic.clone())
+        } else {
+            Fallback::DefaultMethod
+        };
+        let generic = Generic {
+            name: &dispatched.generic,
+            owner: dispatched.owner,
+            fallback,
+            position: 0,
+        };
+        let classes = match &dispatched.remaining {
+            Some(remaining) => Classes::Exactly(remaining.clone()),
+            None => Classes::Any,
+        };
+        let (found, falls_through) = self.candidates(&generic, &classes, caller)?;
+        let mut result = Value::impossible();
+        for found in found {
+            let called = self.call_method(
+                &found.function,
+                arguments.clone(),
+                caller,
+                &site.within(&format!("{}.{}", generic.name, found.class)),
+                Dispatched {
+                    remaining: dispatched.remaining.is_some().then_some(found.remaining),
+                    ..dispatched.clone()
+                },
+            )?;
+            result = self.domain.join(&result, &called);
+        }
+        if falls_through {
+            let called = self.fall_back(&generic, &dispatched.object, arguments, caller, site)?;
+            result = self.domain.join(&result, &called);
+        }
+        Ok(result)
+    }
+
+    pub(super) fn register_method(
+        &mut self,
+        generic: &Value,
+        class: &Value,
+        method: &Value,
+        environment: EnvironmentId,
+    ) -> Traced<()> {
+        let (Some(generics), Some(classes)) = (generic.only_strings(), class.only_strings()) else {
+            self.report(Finding::UnknownCode("registerS3method()".into()));
+            return Ok(());
+        };
+        let mut functions = method.functions();
+        for name in method.only_strings().into_iter().flatten() {
+            if let Some(found) = self.lookup(environment, &name, true)? {
+                functions = self.domain.join(&functions, &found);
+            }
+        }
+        for generic in &generics {
+            for class in &classes {
+                let class = ClassName::from(class.as_str());
+                let is_new = !self.domain.0.contains(&class);
+                let known = self.methods.outside.entry(generic.clone()).or_default();
+                let registered = known.iter_mut().find(|known| {
+                    known.class == class && known.function.is_same_as(&functions)
+                });
+                if registered.is_none() {
+                    self.methods.add(
+                        self.state,
+                        generic.clone(),
+                        Method {
+                            generic_owner: None,
+                            class: class.clone(),
+                            function: functions.clone(),
+                        },
+                    );
+                    self.changed = true;
+                }
+                if is_new {
+                    self.domain.0.insert(class);
+                    return Err(Stop::Restart);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn made_by_base(&self, arguments: &[Value]) -> Value {
+        let mut classes = self
+            .domain
+            .0
+            .iter()
+            .filter(|class| self.methods.may_come_from_base(class))
+            .cloned()
+            .collect::<BTreeSet<_>>();
+        for argument in arguments {
+            match self.domain.inert_classes(argument) {
+                Some(held) => classes.extend(held),
+                None => return Value::unknown(),
+            }
+        }
+        Part::Inert(Arc::new(classes)).into()
+    }
+}
+
+fn with_argument(arguments: &[Argument], position: usize, value: Value) -> Vec<Argument> {
+    let mut arguments = arguments.to_vec();
+    match arguments.get_mut(position) {
+        Some(argument) if !matches!(argument.content, Content::AnyNumberOf(_)) => {
+            argument.content = Content::Known(value);
+        }
+        _ => arguments.insert(position.min(arguments.len()), Argument::known(value)),
+    }
+    arguments
+}

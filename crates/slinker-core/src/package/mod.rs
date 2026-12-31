@@ -8,6 +8,7 @@ mod names;
 mod resource;
 pub(crate) mod store;
 mod universe;
+mod value;
 
 pub use dispatch::DispatchObservation;
 pub use identity::{
@@ -34,6 +35,10 @@ pub use store::{
     SyntaxValidation,
 };
 pub use universe::{DispatchCallee, PackageSources, TargetUniverse};
+pub use value::{
+    ConstantArgument, ConstantCall, DoubleBits, Evaluation, KnownValue, PureBaseFunction,
+    STORED_STRING_BYTES, STORED_VALUE_PARTS, StoredValue, ValueData,
+};
 
 pub use names::{
     Atom, BindingName, ClassName, ComponentName, DataSetId, DatasetName, EnvironmentLabel,

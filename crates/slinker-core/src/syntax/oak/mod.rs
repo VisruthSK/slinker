@@ -27,6 +27,7 @@ use census::{
     node_range, parameter_name, statement_expressions, static_arg_of,
 };
 mod caller_frames;
+mod code;
 mod context;
 mod contradictions;
 mod declarations;
@@ -43,6 +44,7 @@ mod removal;
 #[path = "../../../tests/unit/syntax/oak/parser.rs"]
 mod tests;
 
+pub use code::{UnreadableCode, read_code};
 pub(crate) use context::Lookups;
 pub use context::OakParseContext;
 pub(crate) use context::SharedNames;

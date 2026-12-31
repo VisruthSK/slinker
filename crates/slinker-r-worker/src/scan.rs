@@ -1,4 +1,5 @@
 use super::runtime::DelayedBinding;
+use super::value::ValueReader;
 use super::{InspectionError, InspectionResult};
 use harp::RFunctionExt;
 use harp::environment_iter::BindingValue;
@@ -7,7 +8,7 @@ use slinker_core::package::{
     BindingImage, BindingName, BindingOrigin, BindingRepresentation, ClassName, ClosureSource,
     EmbeddedClosureSource, EmbeddedEnvironmentRef, EnvironmentLabel, HeldClasses, MemberPath,
     MemberStep, ObjectImage, ObjectIssue, ObjectIssueKind, ObjectKind, PrivateBindingImage,
-    PrivateEnvironmentImage, UnsupportedObject,
+    PrivateEnvironmentImage, StoredValue, UnsupportedObject,
 };
 use slinker_core::worker::protocol::{NormalizedSource, WorkerNormalization};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -378,6 +379,7 @@ impl<'a> ObjectScanner<'a> {
         let mut image =
             self.scan_value(object.sexp, &MemberPath::root(), Site::Binding(name), 0)?;
         image.representation = representation;
+        image.value = self.stored_value(object.sexp)?;
         image.classes = object
             .class()?
             .unwrap_or_default()
@@ -386,6 +388,11 @@ impl<'a> ObjectScanner<'a> {
             .collect();
         image.uniquely_named_closures = uniquely_named_closures(&object);
         Ok(image)
+    }
+
+    fn stored_value(&mut self, value: libr::SEXP) -> InspectionResult<StoredValue> {
+        let mut label_of = |environment| self.environment_ref(environment).map(Some);
+        ValueReader::new(&mut label_of).read(value)
     }
 
     fn scan_value(

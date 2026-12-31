@@ -288,6 +288,32 @@ invisible(loadNamespace("tools", lib.loc = R.home("library")))
   .slinker_deparse_code(call("<-", as.name(name), definition))
 }
 
+.slinker_exact_code <- function(code) {
+  text <- .slinker_deparse_code(code)
+  parsed <- tryCatch(str2lang(text), error = function(error) NULL)
+  if (identical(parsed, code)) text
+}
+
+.slinker_is_ascii <- function(strings) {
+  strings <- strings[!is.na(strings)]
+  !anyNA(iconv(strings, "ASCII", "ASCII"))
+}
+
+.slinker_primitive_name <- function(value) str2lang(deparse(value))[[2L]]
+
+.slinker_evaluate <- function(name, arguments, names, missing) {
+  arguments[missing] <- list(quote(expr = ))
+  if (any(nzchar(names))) {
+    names(arguments) <- names
+  }
+  call <- as.call(c(list(get(name, envir = baseenv())), arguments))
+  tryCatch(
+    list(eval(call, baseenv())),
+    warning = function(condition) "warning",
+    error = function(condition) "error"
+  )
+}
+
 .slinker_normalize_source <- function(source) {
   expressions <- parse(text = source, keep.source = FALSE)
   paste(

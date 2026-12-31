@@ -24,6 +24,8 @@ pub enum ArtifactKind {
     Parsed,
     Normalization,
     Dispatch,
+    BaseBinding,
+    Evaluation,
 }
 
 impl ArtifactKind {
@@ -35,6 +37,8 @@ impl ArtifactKind {
             Self::Parsed => "parsed",
             Self::Normalization => "normalization",
             Self::Dispatch => "dispatch",
+            Self::BaseBinding => "base-binding",
+            Self::Evaluation => "evaluation",
         }
     }
 }
