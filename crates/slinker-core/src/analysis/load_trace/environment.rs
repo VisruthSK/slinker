@@ -183,12 +183,7 @@ impl Environments {
     }
 
     pub(super) fn share_all(&mut self, id: EnvironmentId) {
-        let names = self
-            .get(id)
-            .bindings
-            .keys()
-            .cloned()
-            .collect::<Vec<_>>();
+        let names = self.get(id).bindings.keys().cloned().collect::<Vec<_>>();
         for name in names {
             self.share(id, &name);
         }

@@ -2,8 +2,9 @@ use super::InspectionResult;
 use harp::RFunctionExt;
 use harp::object::RObject;
 use slinker_core::package::{
-    Atom, ClassName, ConstantCall, DoubleBits, EnvironmentLabel, Evaluation, KnownValue,
-    MemberPath, MemberStep, STORED_STRING_BYTES, STORED_VALUE_PARTS, StoredValue, ValueData,
+    Atom, BaseFunctionKind, ClassName, ConstantCall, DoubleBits, EnvironmentLabel, Evaluation,
+    KnownValue, MemberPath, MemberStep, STORED_STRING_BYTES, STORED_VALUE_PARTS, StoredValue,
+    ValueData,
 };
 
 const SOURCE_REFERENCES: [&str; 3] = ["srcref", "srcfile", "wholeSrcref"];
@@ -246,7 +247,8 @@ pub(super) fn evaluate(call: &ConstantCall) -> InspectionResult<Evaluation> {
         );
     }
     let outcome = harp::RFunction::new("", ".slinker_evaluate")
-        .add(call.function().name())
+        .add(call.function())
+        .add(call.kind() == BaseFunctionKind::Internal)
         .add(RObject::try_from(arguments)?)
         .add(names)
         .add(RObject::try_from(&missing)?)

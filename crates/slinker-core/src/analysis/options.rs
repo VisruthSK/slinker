@@ -177,17 +177,14 @@ impl<P: PackageProvider> AnalyzerState<P> {
         Ok(true)
     }
 
-    pub(super) fn finalize_private_options(&self) {
+    pub(super) fn finalize_private_options(&self) -> Vec<Span> {
         let OptionModel { held, kept, reads } = std::mem::take(&mut *self.options.lock());
         self.diagnose_unused_private_options(held.iter().chain(&kept));
-        self.reflection
-            .lock()
-            .process_observations
-            .retain(|observation| {
-                !kept
-                    .iter()
-                    .any(|kept| kept.statement().contains(&observation.span))
-            });
+        let accepted = held
+            .iter()
+            .chain(&kept)
+            .map(HeldSetting::statement)
+            .collect();
         for dropped in &held {
             self.relocations
                 .lock()
@@ -196,7 +193,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 });
         }
         if kept.is_empty() || self.has_external_package() {
-            return;
+            return accepted;
         }
         let names = kept
             .iter()
@@ -239,6 +236,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 ),
             }
         }
+        accepted
     }
 
     pub(super) fn option_call(

@@ -1,4 +1,5 @@
 use crate::package::{Atom, ClassName, EnvironmentLabel, MemberPath};
+use crate::target_env::TargetEnvironment;
 use serde::{Deserialize, Serialize};
 
 pub const STORED_VALUE_PARTS: usize = 256;
@@ -205,146 +206,117 @@ fn is_data_of_base_classes(value: &StoredValue) -> bool {
         .is_some_and(KnownValue::is_data_of_base_classes)
 }
 
-macro_rules! pure_base_functions {
-    ($($variant:ident = $name:literal => $needs:ident,)*) => {
-        #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
-        pub enum PureBaseFunction {
-            $(#[serde(rename = $name)] $variant,)*
-        }
-
-        impl PureBaseFunction {
-            pub fn named(name: &str) -> Option<Self> {
-                match name {
-                    $($name => Some(Self::$variant),)*
-                    _ => None,
-                }
-            }
-
-            pub fn name(self) -> &'static str {
-                match self {
-                    $(Self::$variant => $name,)*
-                }
-            }
-
-            fn needs(self) -> Needs {
-                match self {
-                    $(Self::$variant => Needs::$needs,)*
-                }
-            }
-        }
-    };
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BaseFunctionKind {
+    Primitive,
+    Internal,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Needs {
-    Data,
-    NoStrings,
-    NoDoubles,
-    NoNumbersAmongText,
     AsciiText,
-    FixedPattern,
+    NoText,
+    NoDoubles,
+    NoDoublesWithText,
+    FixedPattern { pattern: usize, fixed: usize },
 }
 
-pure_base_functions! {
-    Subset = "[" => Data,
-    Element = "[[" => Data,
-    Member = "$" => Data,
-    ReplaceSubset = "[<-" => Data,
-    ReplaceElement = "[[<-" => Data,
-    ReplaceMember = "$<-" => Data,
-    Attribute = "attr" => Data,
-    ReplaceAttribute = "attr<-" => Data,
-    Attributes = "attributes" => Data,
-    ReplaceAttributes = "attributes<-" => Data,
-    Names = "names" => Data,
-    ReplaceNames = "names<-" => Data,
-    Dimensions = "dim" => Data,
-    ReplaceDimensions = "dim<-" => Data,
-    Class = "class" => Data,
-    OldClass = "oldClass" => Data,
-    ReplaceClass = "class<-" => Data,
-    ReplaceOldClass = "oldClass<-" => Data,
-    Unclass = "unclass" => Data,
-    Inherits = "inherits" => Data,
-    Structure = "structure" => Data,
-    CompactRowNames = ".set_row_names" => Data,
-    Rows = "nrow" => Data,
-    Columns = "ncol" => Data,
-    Length = "length" => Data,
-    IndicesAlong = "seq_along" => Data,
-    IndicesTo = "seq_len" => Data,
-    Repeat = "rep" => Data,
-    RepeatToLength = "rep_len" => Data,
-    RepeatTimes = "rep.int" => Data,
-    Reverse = "rev" => Data,
-    Combine = "c" => NoNumbersAmongText,
-    List = "list" => Data,
-    AsList = "as.list" => Data,
-    Unlist = "unlist" => NoNumbersAmongText,
-    AsVector = "as.vector" => NoNumbersAmongText,
-    AsCharacter = "as.character" => NoDoubles,
-    AsInteger = "as.integer" => NoStrings,
-    AsDouble = "as.double" => NoStrings,
-    AsNumeric = "as.numeric" => NoStrings,
-    AsLogical = "as.logical" => Data,
-    Equal = "==" => NoNumbersAmongText,
-    NotEqual = "!=" => NoNumbersAmongText,
-    Less = "<" => NoStrings,
-    LessOrEqual = "<=" => NoStrings,
-    Greater = ">" => NoStrings,
-    GreaterOrEqual = ">=" => NoStrings,
-    Not = "!" => Data,
-    And = "&" => Data,
-    Or = "|" => Data,
-    ExclusiveOr = "xor" => Data,
-    Any = "any" => Data,
-    All = "all" => Data,
-    Add = "+" => NoStrings,
-    Subtract = "-" => NoStrings,
-    Multiply = "*" => NoStrings,
-    Largest = "max" => NoStrings,
-    Smallest = "min" => NoStrings,
-    Sum = "sum" => NoStrings,
-    Which = "which" => Data,
-    Match = "match" => NoNumbersAmongText,
-    IsIn = "%in%" => NoNumbersAmongText,
-    Unique = "unique" => NoNumbersAmongText,
-    SetDifference = "setdiff" => NoNumbersAmongText,
-    IsMissing = "is.na" => Data,
-    IsNull = "is.null" => Data,
-    IsCharacter = "is.character" => Data,
-    IsLogical = "is.logical" => Data,
-    IsNumeric = "is.numeric" => Data,
-    IsInteger = "is.integer" => Data,
-    IsDouble = "is.double" => Data,
-    IsList = "is.list" => Data,
-    IsAtomic = "is.atomic" => Data,
-    IsVector = "is.vector" => Data,
-    IsObject = "is.object" => Data,
-    IsFunction = "is.function" => Data,
-    IsEnvironment = "is.environment" => Data,
-    IsDataFrame = "is.data.frame" => Data,
-    TypeOf = "typeof" => Data,
-    Identical = "identical" => Data,
-    IsTrue = "isTRUE" => Data,
-    IsFalse = "isFALSE" => Data,
-    IsNotEmpty = "nzchar" => NoDoubles,
-    Paste = "paste" => NoDoubles,
-    PasteClosely = "paste0" => NoDoubles,
-    StartsWith = "startsWith" => AsciiText,
-    EndsWith = "endsWith" => AsciiText,
-    Characters = "nchar" => AsciiText,
-    Substring = "substr" => AsciiText,
-    Substrings = "substring" => AsciiText,
-    Matches = "grepl" => FixedPattern,
-    ReplaceFirst = "sub" => FixedPattern,
-    ReplaceEvery = "gsub" => FixedPattern,
-    SplitText = "strsplit" => FixedPattern,
+pub const PRIMITIVES_SETTLED_BY_HAND: &[&str] = &[
+    "$",
+    "$<-",
+    "[",
+    "[<-",
+    "[[",
+    "[[<-",
+    "as.character",
+    "as.double",
+    "as.integer",
+    "as.logical",
+    "attr",
+    "attr<-",
+    "attributes",
+    "attributes<-",
+    "class",
+    "class<-",
+    "dim",
+    "dim<-",
+    "is.array",
+    "is.character",
+    "is.double",
+    "is.integer",
+    "is.list",
+    "is.logical",
+    "is.matrix",
+    "is.na",
+    "is.null",
+    "is.numeric",
+    "is.object",
+    "length",
+    "list",
+    "names",
+    "names<-",
+    "nzchar",
+    "oldClass",
+    "oldClass<-",
+    "startsWith",
+    "endsWith",
+    "unclass",
+    "any",
+    "all",
+];
+
+pub const INTERNALS_SETTLED_BY_HAND: &[&str] = &[
+    "as.vector",
+    "duplicated",
+    "grepl",
+    "gsub",
+    "identical",
+    "inherits",
+    "is.vector",
+    "match",
+    "nchar",
+    "paste",
+    "paste0",
+    "rep_len",
+    "strsplit",
+    "sub",
+    "substr",
+    "typeof",
+    "unique",
+    "unlist",
+    "which",
+];
+
+fn needs(kind: BaseFunctionKind, name: &str) -> Needs {
+    use BaseFunctionKind::{Internal, Primitive};
+    match (kind, name) {
+        (Internal, "grepl" | "sub" | "gsub") => Needs::FixedPattern {
+            pattern: 0,
+            fixed: 5,
+        },
+        (Internal, "strsplit") => Needs::FixedPattern {
+            pattern: 1,
+            fixed: 2,
+        },
+        (Primitive, "as.character" | "nzchar")
+        | (Internal, "paste" | "paste0" | "nchar" | "substr") => Needs::NoDoubles,
+        (Primitive, "as.double" | "as.integer") => Needs::NoText,
+        (Primitive, "==" | "!=" | "c")
+        | (Internal, "as.vector" | "duplicated" | "match" | "unique" | "unlist") => {
+            Needs::NoDoublesWithText
+        }
+        (Primitive, "rep" | "seq_along" | "(") => Needs::AsciiText,
+        (Primitive, name) if PRIMITIVES_SETTLED_BY_HAND.contains(&name) => Needs::AsciiText,
+        (Internal, _) => Needs::AsciiText,
+        (Primitive, _) => Needs::NoText,
+    }
 }
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
 pub struct ConstantCall {
-    function: PureBaseFunction,
+    kind: BaseFunctionKind,
+    function: Atom,
     arguments: Vec<ConstantArgument>,
 }
 
@@ -363,37 +335,49 @@ pub enum Evaluation {
 }
 
 impl ConstantCall {
-    pub fn new(function: PureBaseFunction, arguments: Vec<ConstantArgument>) -> Option<Self> {
+    pub fn new(
+        target: &TargetEnvironment,
+        kind: BaseFunctionKind,
+        function: &str,
+        arguments: Vec<ConstantArgument>,
+    ) -> Option<Self> {
+        if !is_settled(target, kind, function) {
+            return None;
+        }
         let values = || {
             arguments
                 .iter()
                 .filter_map(|argument| argument.value.as_ref())
         };
-        let ascii = || values().all(|value| value.every_string(|text| text.is_ascii()));
-        let has_strings =
+        let has_text =
             || values().any(|value| value.holds(|data| matches!(data, ValueData::Character(_))));
         let has_doubles =
             || values().any(|value| value.holds(|data| matches!(data, ValueData::Double(_))));
-        let gives_the_same_everywhere = match function.needs() {
-            Needs::Data => ascii(),
-            Needs::NoStrings => !has_strings(),
-            Needs::NoDoubles => ascii() && !has_doubles(),
-            Needs::NoNumbersAmongText => ascii() && !(has_doubles() && has_strings()),
-            Needs::AsciiText => ascii(),
-            Needs::FixedPattern => {
-                ascii() && !has_doubles() && has_fixed_pattern(function, &arguments)
+        let gives_the_same_everywhere = match needs(kind, function) {
+            Needs::AsciiText => true,
+            Needs::NoText => !has_text(),
+            Needs::NoDoubles => !has_doubles(),
+            Needs::NoDoublesWithText => !(has_doubles() && has_text()),
+            Needs::FixedPattern { pattern, fixed } => {
+                !has_doubles() && has_fixed_pattern(&arguments, pattern, fixed)
             }
         };
-        (gives_the_same_everywhere && values().all(KnownValue::is_data_of_base_classes)).then_some(
-            Self {
-                function,
-                arguments,
-            },
-        )
+        (gives_the_same_everywhere
+            && values()
+                .all(|value| value.every_string(str::is_ascii) && value.is_data_of_base_classes()))
+        .then(|| Self {
+            kind,
+            function: function.into(),
+            arguments,
+        })
     }
 
-    pub fn function(&self) -> PureBaseFunction {
-        self.function
+    pub fn kind(&self) -> BaseFunctionKind {
+        self.kind
+    }
+
+    pub fn function(&self) -> &str {
+        &self.function
     }
 
     pub fn arguments(&self) -> &[ConstantArgument] {
@@ -401,14 +385,34 @@ impl ConstantCall {
     }
 }
 
-fn has_fixed_pattern(function: PureBaseFunction, arguments: &[ConstantArgument]) -> bool {
-    let position = usize::from(function == PureBaseFunction::SplitText);
-    arguments.iter().all(|argument| argument.name.is_none())
-        && arguments
-            .get(position)
-            .and_then(|argument| argument.value.as_ref())
-            .and_then(KnownValue::single_string)
-            .is_some_and(|pattern| matches_the_same_in_every_locale(pattern))
+pub fn is_settled(target: &TargetEnvironment, kind: BaseFunctionKind, function: &str) -> bool {
+    match kind {
+        BaseFunctionKind::Primitive => {
+            PRIMITIVES_SETTLED_BY_HAND.contains(&function)
+                || target.folded_by_the_compiler.contains(function)
+        }
+        BaseFunctionKind::Internal => INTERNALS_SETTLED_BY_HAND.contains(&function),
+    }
+}
+
+fn has_fixed_pattern(arguments: &[ConstantArgument], pattern: usize, fixed: usize) -> bool {
+    let is_true = |argument: &ConstantArgument| {
+        argument.value.as_ref().is_some_and(
+            |value| matches!(&value.data, ValueData::Logical(values) if values != &[Some(false)]),
+        )
+    };
+    let is_plain_text = arguments.get(fixed).is_some_and(is_true);
+    let other_flags = arguments
+        .iter()
+        .enumerate()
+        .any(|(position, argument)| position != fixed && is_true(argument));
+    !other_flags
+        && (is_plain_text
+            || arguments
+                .get(pattern)
+                .and_then(|argument| argument.value.as_ref())
+                .and_then(KnownValue::single_string)
+                .is_some_and(|pattern| matches_the_same_in_every_locale(pattern)))
 }
 
 fn matches_the_same_in_every_locale(pattern: &str) -> bool {

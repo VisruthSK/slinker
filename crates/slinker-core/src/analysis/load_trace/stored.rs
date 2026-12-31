@@ -1,7 +1,6 @@
 use super::environment::{Argument, Binding, Content, EnvironmentId, Openness, Place, Promise};
 use super::value::{Closure, Contents, DispatchClasses, Object, Owner, Part, Value};
 use super::{Finding, Stop, Traced, Tracer};
-use std::collections::BTreeMap;
 use crate::package::{
     Atom, BindingName, BindingRepresentation, ClosureSource, EnvironmentLabel, KnownValue,
     MemberPath, MemberStep, ObjectImage, PackageId, PackageImage, PackageProvider, StoredValue,
@@ -10,6 +9,7 @@ use crate::package::{
 use crate::syntax::SourceKey;
 use crate::syntax::code::Code;
 use crate::syntax::oak::read_code;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 const SESSION_FACTS: [&str; 9] = [
@@ -69,7 +69,11 @@ impl<P: PackageProvider> Tracer<'_, P> {
         self.environments.at(Place::Outside, None)
     }
 
-    fn environment_labelled(&mut self, holder: Owner, label: &EnvironmentLabel) -> Traced<EnvironmentId> {
+    fn environment_labelled(
+        &mut self,
+        holder: Owner,
+        label: &EnvironmentLabel,
+    ) -> Traced<EnvironmentId> {
         Ok(match label {
             EnvironmentLabel::Namespace(name) => match self.owner_named(name)? {
                 Some(owner) => self.namespace(owner),
@@ -140,9 +144,11 @@ impl<P: PackageProvider> Tracer<'_, P> {
                 Some(self.state.packages.base_binding(name)?)
             }
             Owner::Base => None,
-            Owner::Package(package) => self
-                .package_image(package, name)?
-                .and_then(|image| image.binding(name).map(|binding| Arc::new(binding.object.clone()))),
+            Owner::Package(package) => self.package_image(package, name)?.and_then(|image| {
+                image
+                    .binding(name)
+                    .map(|binding| Arc::new(binding.object.clone()))
+            }),
         };
         self.objects.insert(key, object.clone());
         Ok(object)
@@ -188,7 +194,8 @@ impl<P: PackageProvider> Tracer<'_, P> {
                 Ok(Value::unknown())
             }
             BindingRepresentation::Delayed { expression } => {
-                let code = self.source_code(holder.owner, &holder.key, &holder.label, expression)?;
+                let code =
+                    self.source_code(holder.owner, &holder.key, &holder.label, expression)?;
                 let Some(Code::Function(function)) = code else {
                     return Ok(self.unreadable(&holder.label));
                 };
@@ -200,9 +207,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
                     frame: self.frame,
                 }))
             }
-            BindingRepresentation::Promise { forced: false } => {
-                Ok(self.unreadable(&holder.label))
-            }
+            BindingRepresentation::Promise { forced: false } => Ok(self.unreadable(&holder.label)),
             _ => self.import(holder, &holder.object.value, &MemberPath::root()),
         }
     }
@@ -273,9 +278,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
                 }
                 environment.into()
             }
-            ValueData::Primitive(name) => {
-                Part::Installed(Owner::Base, name.as_str().into()).into()
-            }
+            ValueData::Primitive(name) => Part::Installed(Owner::Base, name.as_str().into()).into(),
             ValueData::Function(at) => {
                 let source = if at.is_root() {
                     holder.object.closure.clone()
@@ -326,12 +329,11 @@ impl<P: PackageProvider> Tracer<'_, P> {
                         .filter(|name| !name.is_empty());
                     elements.push((name, self.import(holder, part, &path.child(step))?));
                 }
-                self.domain
-                    .settled(Object {
-                        classes,
-                        contents: Contents::Ordered(elements),
-                        attributes,
-                    })
+                self.domain.settled(Object {
+                    classes,
+                    contents: Contents::Ordered(elements),
+                    attributes,
+                })
             }
             _ => Object {
                 classes,
@@ -446,11 +448,11 @@ impl<P: PackageProvider> Tracer<'_, P> {
     fn imported_value(&mut self, package: PackageId, name: &str) -> Traced<Option<Value>> {
         use crate::syntax::NamespaceImportResolution;
         let index = self.state.packages.index(package)?;
-        if index.dynlibs.iter().any(|component| {
-            component
-                .bindings()
-                .any(|symbol| symbol.binding == *name)
-        }) {
+        if index
+            .dynlibs
+            .iter()
+            .any(|component| component.bindings().any(|symbol| symbol.binding == *name))
+        {
             return Ok(Some(
                 Object::holding(vec!["NativeSymbolInfo".into()], Value::plain()).into(),
             ));
@@ -694,9 +696,7 @@ fn is_data(value: &KnownValue) -> bool {
         | ValueData::Integer(_)
         | ValueData::Double(_)
         | ValueData::Character(_) => true,
-        ValueData::List(parts) => parts
-            .iter()
-            .all(|part| part.known().is_some_and(is_data)),
+        ValueData::List(parts) => parts.iter().all(|part| part.known().is_some_and(is_data)),
         _ => false,
     };
     data && value

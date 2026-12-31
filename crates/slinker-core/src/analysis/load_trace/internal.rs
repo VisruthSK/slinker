@@ -5,33 +5,164 @@ use super::environment::{Argument, EnvironmentId, Openness, Place};
 use super::evaluate::{code_held_by, quoted};
 use super::value::{Closure, Contents, Object, Owner, Part, Truth, Value};
 use super::{Cover, Finding, Traced, Tracer};
-use crate::package::{Atom, KnownValue, PackageProvider, ValueData};
+use crate::package::{Atom, BaseFunctionKind, KnownValue, PackageProvider, ValueData};
 use crate::syntax::code::{Code, CodeArgument, CodeCall};
 use std::sync::Arc;
 
-const ANSWERS_WITH_PLAIN_DATA: [&str; 150] = [
-    "R.home", "Encoding", "Sys.getenv", "Sys.getpid", "Sys.info", "Sys.sleep", "Version",
-    "aperm", "all.names", "any", "all", "anyDuplicated", "anyNA", "array", "attrgets",
-    "basename", "bindingIsActive", "bindingIsLocked", "bindtextdomain", "bitwiseAnd",
-    "bitwiseOr", "charToRaw", "charmatch", "chartr", "col", "commandArgs",
-    "compareNumericVersion", "crossprod", "date", "deparse", "diag", "dim", "dir.exists",
-    "dirname", "drop", "duplicated", "eSoftVersion", "encodeString", "endsWith",
-    "environmentIsLocked", "environmentName", "exists", "file.access", "file.exists",
-    "file.info", "file.path", "findInterval", "format", "formatC", "getwd", "gettext",
-    "gregexpr", "grep", "grepl", "gsub", "iconv", "icuSetCollate", "identical", "inherits",
-    "intToUtf8", "is.array", "is.builtin.internal", "is.call", "is.character", "is.complex",
-    "is.double", "is.expression", "is.finite", "is.infinite", "is.integer", "is.language",
-    "is.logical", "is.matrix", "is.na", "is.name", "is.nan", "is.numeric", "is.object",
-    "is.pairlist", "is.raw", "is.recursive", "is.single", "is.symbol", "is.unsorted",
-    "is.vector", "isNamespaceEnv", "isRegisteredNamespace", "isS4", "isatty", "islistfactor",
-    "length", "lengths", "list.files", "ls", "machine", "make.names", "make.unique", "match",
-    "matrix", "max", "max.col", "merge", "min", "nchar", "ngettext", "normalizePath", "nzchar",
-    "order", "paste", "paste0", "path.expand", "pmatch", "prettyNum", "prod", "psort",
-    "radixsort", "range", "rank", "rawToChar", "regexpr", "row", "rowSums", "search",
-    "seq_along", "seq_len", "setEncoding", "shortRowNames", "sort", "split", "sprintf",
-    "startsWith", "strrep", "strsplit", "strtoi", "strtrim", "sub", "substr", "sum",
-    "t.default", "tabulate", "tempdir", "tempfile", "tolower", "toupper", "trunc", "typeof",
-    "unlink", "utf8ToInt", "validUTF8", "vector", "which", "which.max", "which.min",
+const ANSWERS_WITH_PLAIN_DATA: [&str; 153] = [
+    "R.home",
+    "Encoding",
+    "Sys.getenv",
+    "Sys.getpid",
+    "Sys.info",
+    "Sys.sleep",
+    "Version",
+    "aperm",
+    "all.names",
+    "any",
+    "all",
+    "anyDuplicated",
+    "anyNA",
+    "array",
+    "attrgets",
+    "basename",
+    "bindingIsActive",
+    "bindingIsLocked",
+    "bindtextdomain",
+    "bitwiseAnd",
+    "bitwiseOr",
+    "charToRaw",
+    "charmatch",
+    "chartr",
+    "col",
+    "commandArgs",
+    "compareNumericVersion",
+    "crossprod",
+    "date",
+    "deparse",
+    "diag",
+    "dim",
+    "dir.exists",
+    "dirname",
+    "drop",
+    "duplicated",
+    "eSoftVersion",
+    "encodeString",
+    "endsWith",
+    "environmentIsLocked",
+    "environmentName",
+    "exists",
+    "file.access",
+    "file.exists",
+    "file.info",
+    "file.path",
+    "findInterval",
+    "format",
+    "formatC",
+    "getwd",
+    "gettext",
+    "gregexpr",
+    "grep",
+    "grepl",
+    "gsub",
+    "iconv",
+    "icuSetCollate",
+    "identical",
+    "inherits",
+    "intToUtf8",
+    "is.array",
+    "is.builtin.internal",
+    "is.call",
+    "is.character",
+    "is.complex",
+    "is.double",
+    "is.expression",
+    "is.finite",
+    "is.infinite",
+    "is.integer",
+    "is.language",
+    "is.logical",
+    "is.matrix",
+    "is.na",
+    "is.name",
+    "is.nan",
+    "is.numeric",
+    "is.object",
+    "is.pairlist",
+    "is.raw",
+    "is.recursive",
+    "is.single",
+    "is.symbol",
+    "is.unsorted",
+    "is.vector",
+    "isNamespaceEnv",
+    "isRegisteredNamespace",
+    "isS4",
+    "isatty",
+    "islistfactor",
+    "length",
+    "lengths",
+    "list.files",
+    "ls",
+    "machine",
+    "make.names",
+    "make.unique",
+    "match",
+    "matrix",
+    "max",
+    "max.col",
+    "merge",
+    "min",
+    "nchar",
+    "ngettext",
+    "normalizePath",
+    "nzchar",
+    "order",
+    "paste",
+    "paste0",
+    "path.expand",
+    "pmatch",
+    "prettyNum",
+    "prod",
+    "psort",
+    "radixsort",
+    "range",
+    "rank",
+    "rawToChar",
+    "regexpr",
+    "row",
+    "rowSums",
+    "search",
+    "seq_along",
+    "seq_len",
+    "setEncoding",
+    "shortRowNames",
+    "sort",
+    "split",
+    "sprintf",
+    "startsWith",
+    "strrep",
+    "strsplit",
+    "strtoi",
+    "strtrim",
+    "sub",
+    "substr",
+    "sum",
+    "t.default",
+    "tabulate",
+    "tempdir",
+    "tempfile",
+    "tolower",
+    "toupper",
+    "trunc",
+    "typeof",
+    "unlink",
+    "utf8ToInt",
+    "validUTF8",
+    "vector",
+    "which",
+    "which.max",
+    "which.min",
 ];
 
 impl<P: PackageProvider> Tracer<'_, P> {
@@ -46,14 +177,16 @@ impl<P: PackageProvider> Tracer<'_, P> {
         if values.iter().any(Value::is_impossible) && name != "delayedAssign" {
             return Ok(Value::impossible());
         }
+        if let Some(answer) = self.constant_call(BaseFunctionKind::Internal, name, &arguments)? {
+            return Ok(answer);
+        }
         let value = |position: usize| values.get(position).cloned().unwrap_or_default();
         Ok(match name {
             "lapply" | "vapply" => {
                 let mut passed = vec![Argument::known(self.element(&value(0), None)?)];
                 passed.extend(self.dots(environment));
-                let returned = self.many_times(|tracer| {
-                    tracer.call_value(&value(1), passed, environment, site)
-                })?;
+                let returned = self
+                    .many_times(|tracer| tracer.call_value(&value(1), passed, environment, site))?;
                 if name == "vapply" && self.domain.inert_classes(&returned).is_some() {
                     Value::plain()
                 } else {
@@ -94,33 +227,28 @@ impl<P: PackageProvider> Tracer<'_, P> {
                 for more in self.list_arguments(&value(2), environment) {
                     passed.extend(more);
                 }
-                let returned = self.many_times(|tracer| {
-                    tracer.call_value(&value(0), passed, environment, site)
-                })?;
+                let returned = self
+                    .many_times(|tracer| tracer.call_value(&value(0), passed, environment, site))?;
                 unordered(returned)
             }
             "eapply" => {
                 let held = self.element(&value(0), None)?;
                 let mut passed = vec![Argument::known(held)];
                 passed.extend(self.dots(environment));
-                let returned = self.many_times(|tracer| {
-                    tracer.call_value(&value(1), passed, environment, site)
-                })?;
+                let returned = self
+                    .many_times(|tracer| tracer.call_value(&value(1), passed, environment, site))?;
                 unordered(returned)
             }
             "rapply" => {
                 let held = self.everything_in(&value(0))?;
                 let mut passed = vec![Argument::known(held.clone())];
                 passed.extend(self.dots(environment));
-                let returned = self.many_times(|tracer| {
-                    tracer.call_value(&value(1), passed, environment, site)
-                })?;
+                let returned = self
+                    .many_times(|tracer| tracer.call_value(&value(1), passed, environment, site))?;
                 unordered(self.domain.join(&held, &returned))
             }
             "eval" => self.evaluate_value(&value(0), &value(1), &value(2), site)?,
-            "do.call" => {
-                self.do_call(&value(0), &value(1), &value(2), environment, site)?
-            }
+            "do.call" => self.do_call(&value(0), &value(1), &value(2), environment, site)?,
             "stop" | ".dfltStop" => Value::impossible(),
             "warning" | ".dfltWarn" | "printDeferredWarnings" => {
                 self.report(Finding::Effect("warning".into()));
@@ -270,9 +398,9 @@ impl<P: PackageProvider> Tracer<'_, P> {
         values: &[Value],
         site: &Site,
     ) -> Traced<Value> {
-        let holds_functions = values.iter().any(|value| {
-            value.may_be_anything() || value.parts().iter().any(Part::is_function)
-        });
+        let holds_functions = values
+            .iter()
+            .any(|value| value.may_be_anything() || value.parts().iter().any(Part::is_function));
         if holds_functions {
             self.report(Finding::UnknownFunction(
                 format!(".Internal({name}())").into(),
@@ -335,11 +463,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
         self.of_each_closure(function, |closure| quoted(&closure.code.body))
     }
 
-    fn of_each_closure(
-        &mut self,
-        function: &Value,
-        read: impl Fn(&Closure) -> Value,
-    ) -> Value {
+    fn of_each_closure(&mut self, function: &Value, read: impl Fn(&Closure) -> Value) -> Value {
         if function.may_be_anything() {
             return Value::unknown();
         }
@@ -429,9 +553,9 @@ impl<P: PackageProvider> Tracer<'_, P> {
                                 held
                             }
                             None => {
-                                let held = self.domain.join_all(
-                                    fields.values().cloned().chain([rest.clone()]),
-                                );
+                                let held = self
+                                    .domain
+                                    .join_all(fields.values().cloned().chain([rest.clone()]));
                                 if key.is_some() {
                                     self.domain.join(&held, &Value::null())
                                 } else {
@@ -479,27 +603,25 @@ impl<P: PackageProvider> Tracer<'_, P> {
                 }
                 Part::Plain => Value::plain(),
                 Part::Inert(_) => part.clone().into(),
-                Part::Code(Code::Call(call)) => {
-                    match keys.as_deref().and_then(sole_index) {
-                        Some(1) => quoted(&call.function),
-                        Some(position) => match call.arguments.get(position - 2) {
-                            Some(argument) => argument
-                                .value
-                                .as_ref()
-                                .map_or_else(|| Part::AnyCode.into(), quoted),
-                            None => Value::impossible(),
-                        },
-                        None => {
-                            let parts = std::iter::once(quoted(&call.function)).chain(
-                                call.arguments
-                                    .iter()
-                                    .filter_map(|argument| argument.value.as_ref())
-                                    .map(quoted),
-                            );
-                            self.domain.join_all(parts)
-                        }
+                Part::Code(Code::Call(call)) => match keys.as_deref().and_then(sole_index) {
+                    Some(1) => quoted(&call.function),
+                    Some(position) => match call.arguments.get(position - 2) {
+                        Some(argument) => argument
+                            .value
+                            .as_ref()
+                            .map_or_else(|| Part::AnyCode.into(), quoted),
+                        None => Value::impossible(),
+                    },
+                    None => {
+                        let parts = std::iter::once(quoted(&call.function)).chain(
+                            call.arguments
+                                .iter()
+                                .filter_map(|argument| argument.value.as_ref())
+                                .map(quoted),
+                        );
+                        self.domain.join_all(parts)
                     }
-                }
+                },
                 Part::Code(_) | Part::AnyCode => {
                     self.domain.join(&Part::AnyCode.into(), &Value::plain())
                 }
@@ -603,9 +725,12 @@ impl<P: PackageProvider> Tracer<'_, P> {
                 _ => Value::plain(),
             });
         };
-        let has_spread = arguments
-            .iter()
-            .any(|argument| matches!(argument.content, super::environment::Content::AnyNumberOf(_)));
+        let has_spread = arguments.iter().any(|argument| {
+            matches!(
+                argument.content,
+                super::environment::Content::AnyNumberOf(_)
+            )
+        });
         let second = values.get(1).cloned();
         let last = values.last().cloned().unwrap_or_default();
         if arguments.len() == 1
@@ -739,9 +864,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
                 }
             },
             "xtfrm" | "seq.int" | "enc2utf8" | "enc2native" | "as.character" | "as.integer"
-            | "as.double" | "as.numeric" | "as.logical" | "as.complex" | "as.raw" => {
-                Value::plain()
-            }
+            | "as.double" | "as.numeric" | "as.logical" | "as.complex" | "as.raw" => Value::plain(),
             _ if ANSWERS_WITH_PLAIN_DATA.contains(&name) => Value::plain(),
             _ => self.keeping_attributes(&values),
         })
@@ -779,7 +902,10 @@ impl<P: PackageProvider> Tracer<'_, P> {
         let arguments = &self.frames[frame.0].arguments;
         let is_open = self.frames[frame.0].was_merged
             || arguments.iter().any(|argument| {
-                matches!(argument.content, super::environment::Content::AnyNumberOf(_))
+                matches!(
+                    argument.content,
+                    super::environment::Content::AnyNumberOf(_)
+                )
             });
         match i32::try_from(arguments.len()) {
             Ok(count) if !is_open => integer(count),
@@ -987,9 +1113,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
                     self.environments.get(*environment).attributes.clone()
                 }
                 Part::Inert(_) => part.clone().into(),
-                Part::Plain | Part::Code(_) | Part::AnyCode | Part::Installed(..) => {
-                    Value::null()
-                }
+                Part::Plain | Part::Code(_) | Part::AnyCode | Part::Installed(..) => Value::null(),
             };
             found = self.domain.join(&found, &held);
         }
@@ -1108,9 +1232,11 @@ impl<P: PackageProvider> Tracer<'_, P> {
                         ..Closure::clone(closure)
                     }))
                     .into(),
-                    None => {
-                        self.with_attribute(&part.clone().into(), ".Environment", &(*environment).into())
-                    }
+                    None => self.with_attribute(
+                        &part.clone().into(),
+                        ".Environment",
+                        &(*environment).into(),
+                    ),
                 };
                 result = self.domain.join(&result, &changed);
             }
@@ -1139,9 +1265,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
                         (None, contents) => Contents::Mixed {
                             fields: Default::default(),
                             rest: self.domain.join(
-                                &self
-                                    .domain
-                                    .join_all(contents.values().into_iter().cloned()),
+                                &self.domain.join_all(contents.values().into_iter().cloned()),
                                 &Value::null(),
                             ),
                         },
@@ -1154,14 +1278,8 @@ impl<P: PackageProvider> Tracer<'_, P> {
                         Object::list(contents.clone()).into()
                     };
                     if is_factor {
-                        self.domain.join(
-                            &subset,
-                            &Object {
-                                contents,
-                                ..object
-                            }
-                            .into(),
-                        )
+                        self.domain
+                            .join(&subset, &Object { contents, ..object }.into())
                     } else {
                         subset
                     }
@@ -1271,7 +1389,8 @@ impl<P: PackageProvider> Tracer<'_, P> {
                         }
                         _ => self.opened(part),
                     };
-                    object.contents = self.stored_in(object.contents, names.as_deref(), key, value, removes);
+                    object.contents =
+                        self.stored_in(object.contents, names.as_deref(), key, value, removes);
                     self.domain.settled(object)
                 }
             };
@@ -1400,7 +1519,10 @@ impl<P: PackageProvider> Tracer<'_, P> {
                 return Ok(Value::unknown());
             }
             let is_single = value.parts().len() == 1
-                && !matches!(argument.content, super::environment::Content::AnyNumberOf(_));
+                && !matches!(
+                    argument.content,
+                    super::environment::Content::AnyNumberOf(_)
+                );
             let prefix = argument.name.clone().filter(|name| !name.is_empty());
             for part in value.parts() {
                 let inner = match part {
@@ -1483,9 +1605,9 @@ impl<P: PackageProvider> Tracer<'_, P> {
             "symbol" | "name" => {
                 let names = names_in(value);
                 match names {
-                    Some(names) if value.environments().is_empty() => self.domain.join_all(
-                        names.into_iter().map(|name| quoted(&Code::Name(name))),
-                    ),
+                    Some(names) if value.environments().is_empty() => self
+                        .domain
+                        .join_all(names.into_iter().map(|name| quoted(&Code::Name(name)))),
                     _ => Part::AnyCode.into(),
                 }
             }
@@ -1496,10 +1618,10 @@ impl<P: PackageProvider> Tracer<'_, P> {
                 let mut result = Value::impossible();
                 for part in value.parts() {
                     let changed = match part {
-                        Part::Constant(constant) if mode != "any" => Object::list(
-                            Contents::Ordered(self.elements_of_constant(constant)),
-                        )
-                        .into(),
+                        Part::Constant(constant) if mode != "any" => {
+                            Object::list(Contents::Ordered(self.elements_of_constant(constant)))
+                                .into()
+                        }
                         Part::Constant(constant)
                             if !matches!(constant.data, ValueData::List(_)) =>
                         {

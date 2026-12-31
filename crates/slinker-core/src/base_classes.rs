@@ -459,6 +459,8 @@ pub const CONDITIONS: &[&str] = &[
     "warningCondition",
 ];
 
+pub const WITHOUT_METHODS: &[&str] = &["try-error"];
+
 pub const FAMILIES: &[&[&str]] = &[
     &["POSIXct", "POSIXt", "POSIXlt", "difftime"],
     &["numeric_version", "package_version", "R_system_version"],

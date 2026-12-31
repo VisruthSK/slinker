@@ -188,6 +188,14 @@ impl<P: PackageProvider> TargetUniverse<P> {
         self.store.binding_image(&self.entry(id).package, name)
     }
 
+    pub fn base_binding(&self, name: &str) -> Result<Arc<super::ObjectImage>> {
+        self.store.base_binding(name)
+    }
+
+    pub fn evaluate(&self, call: &super::ConstantCall) -> Result<super::Evaluation> {
+        self.store.evaluate(call)
+    }
+
     pub fn dispatch_generics(&self, callee: DispatchCallee<'_>) -> Result<DispatchObservation> {
         match callee {
             DispatchCallee::Base { binding } => self

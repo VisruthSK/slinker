@@ -5,13 +5,20 @@ use super::{Finding, Stop, Traced, Tracer};
 use crate::analysis::state::AnalyzerState;
 use crate::base_classes::{CONDITIONS, FAMILIES, HOLDERS, IMPLICIT};
 use crate::package::{
-    Atom, BindingName, ClassName, ImportSpec, KnownValue, PackageId, PackageProvider, ValueData,
+    Atom, ClassName, ImportSpec, KnownValue, PackageId, PackageProvider, ValueData,
 };
 use crate::syntax::code::Code;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-const PLATFORM: [&str; 6] = ["graphics", "grDevices", "methods", "stats", "tools", "utils"];
+const PLATFORM: [&str; 6] = [
+    "graphics",
+    "grDevices",
+    "methods",
+    "stats",
+    "tools",
+    "utils",
+];
 const OPERATORS: [&str; 16] = [
     "+", "-", "*", "/", "^", "%%", "%/%", "==", "!=", "<", "<=", ">", ">=", "!", "&", "|",
 ];
@@ -167,7 +174,10 @@ impl Methods {
                     if is_defined {
                         Some(Owner::Package(owner))
                     } else {
-                        state.packages.is_base_binding(generic).then_some(Owner::Base)
+                        state
+                            .packages
+                            .is_base_binding(generic)
+                            .then_some(Owner::Base)
                     }
                 }
             };
@@ -375,8 +385,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
         let mut is_certain = false;
         for table in [&self.methods.outside, &self.methods.platform] {
             for method in table.get(generic).into_iter().flatten() {
-                if method.class == *class
-                    && method.generic_owner.is_none_or(|known| known == owner)
+                if method.class == *class && method.generic_owner.is_none_or(|known| known == owner)
                 {
                     is_certain |= method.generic_owner.is_some();
                     found.push(method.function.clone());
@@ -392,7 +401,12 @@ impl<P: PackageProvider> Tracer<'_, P> {
         Ok((!found.is_empty()).then(|| self.domain.join_all(found)))
     }
 
-    fn method_names(&self, generic: &str, owner: Owner, caller: EnvironmentId) -> Traced<BTreeSet<ClassName>> {
+    fn method_names(
+        &self,
+        generic: &str,
+        owner: Owner,
+        caller: EnvironmentId,
+    ) -> Traced<BTreeSet<ClassName>> {
         let mut classes = [&self.methods.outside, &self.methods.platform]
             .into_iter()
             .flat_map(|table| table.get(generic).into_iter().flatten())
@@ -532,7 +546,8 @@ impl<P: PackageProvider> Tracer<'_, P> {
                         _ if IMPLICIT.contains(&found.class.as_str()) => value.clone(),
                         _ => Object::holding(vec![found.class.clone()], value.clone()).into(),
                     };
-                    let remaining = matches!(classes, Classes::Exactly(_)).then_some(found.remaining);
+                    let remaining =
+                        matches!(classes, Classes::Exactly(_)).then_some(found.remaining);
                     let called = self.call_method(
                         &found.function,
                         with_argument(arguments, generic.position, narrowed.clone()),
@@ -633,11 +648,12 @@ impl<P: PackageProvider> Tracer<'_, P> {
                 None => arguments.push(argument),
             }
         }
-        let fallback = if dispatched.owner == Owner::Base && dispatches_internally(&dispatched.generic) {
-            Fallback::Primitive(dispatched.generic.clone())
-        } else {
-            Fallback::DefaultMethod
-        };
+        let fallback =
+            if dispatched.owner == Owner::Base && dispatches_internally(&dispatched.generic) {
+                Fallback::Primitive(dispatched.generic.clone())
+            } else {
+                Fallback::DefaultMethod
+            };
         let generic = Generic {
             name: &dispatched.generic,
             owner: dispatched.owner,
@@ -692,9 +708,9 @@ impl<P: PackageProvider> Tracer<'_, P> {
                 let class = ClassName::from(class.as_str());
                 let is_new = !self.domain.0.contains(&class);
                 let known = self.methods.outside.entry(generic.clone()).or_default();
-                let registered = known.iter_mut().find(|known| {
-                    known.class == class && known.function.is_same_as(&functions)
-                });
+                let registered = known
+                    .iter_mut()
+                    .find(|known| known.class == class && known.function.is_same_as(&functions));
                 if registered.is_none() {
                     self.methods.add(
                         self.state,

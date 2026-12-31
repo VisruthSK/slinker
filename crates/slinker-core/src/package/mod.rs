@@ -36,8 +36,9 @@ pub use store::{
 };
 pub use universe::{DispatchCallee, PackageSources, TargetUniverse};
 pub use value::{
-    ConstantArgument, ConstantCall, DoubleBits, Evaluation, KnownValue, PureBaseFunction,
-    STORED_STRING_BYTES, STORED_VALUE_PARTS, StoredValue, ValueData,
+    BaseFunctionKind, ConstantArgument, ConstantCall, DoubleBits, Evaluation,
+    INTERNALS_SETTLED_BY_HAND, KnownValue, PRIMITIVES_SETTLED_BY_HAND, STORED_STRING_BYTES,
+    STORED_VALUE_PARTS, StoredValue, ValueData, is_settled,
 };
 
 pub use names::{

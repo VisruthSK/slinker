@@ -433,7 +433,10 @@ impl DispatchClasses {
     fn join_contents(&self, left: &Contents, right: &Contents) -> Contents {
         if let (Contents::Ordered(left), Contents::Ordered(right)) = (left, right)
             && left.len() == right.len()
-            && left.iter().zip(right).all(|(left, right)| left.0 == right.0)
+            && left
+                .iter()
+                .zip(right)
+                .all(|(left, right)| left.0 == right.0)
         {
             return Contents::Ordered(
                 left.iter()
@@ -443,9 +446,9 @@ impl DispatchClasses {
             );
         }
         if matches!(left, Contents::Unlisted(_)) || matches!(right, Contents::Unlisted(_)) {
-            return Contents::Unlisted(self.join_all(
-                left.values().into_iter().chain(right.values()).cloned(),
-            ));
+            return Contents::Unlisted(
+                self.join_all(left.values().into_iter().chain(right.values()).cloned()),
+            );
         }
         let (left, left_rest) = self.fields(left);
         let (right, right_rest) = self.fields(right);

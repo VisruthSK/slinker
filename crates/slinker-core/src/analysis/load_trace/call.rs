@@ -138,9 +138,9 @@ impl Matched {
             if *used {
                 continue;
             }
-            let mut partial = formals[..before_dots]
-                .iter()
-                .filter(|formal| formal.starts_with(name.as_str()) && !given.contains_key(**formal));
+            let mut partial = formals[..before_dots].iter().filter(|formal| {
+                formal.starts_with(name.as_str()) && !given.contains_key(**formal)
+            });
             if let (Some(formal), None) = (partial.next(), partial.next()) {
                 given.insert(Atom::from(*formal), argument.clone());
                 *used = true;
@@ -185,11 +185,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
         }
     }
 
-    pub(super) fn given_value(
-        &mut self,
-        matched: &Matched,
-        formal: &str,
-    ) -> Traced<Option<Value>> {
+    pub(super) fn given_value(&mut self, matched: &Matched, formal: &str) -> Traced<Option<Value>> {
         match matched.given.get(formal) {
             Some(argument) => self.argument_value(&argument.clone()).map(Some),
             None => Ok(matched.spread.clone()),
@@ -242,10 +238,12 @@ impl<P: PackageProvider> Tracer<'_, P> {
     pub(super) fn frame_of(&self, environment: EnvironmentId) -> Option<FrameId> {
         self.environments
             .ancestors(environment)
-            .find_map(|environment| match self.environments.get(environment).place {
-                Place::Frame(frame) => Some(frame),
-                _ => None,
-            })
+            .find_map(
+                |environment| match self.environments.get(environment).place {
+                    Place::Frame(frame) => Some(frame),
+                    _ => None,
+                },
+            )
     }
 
     pub(super) fn call_value(
@@ -304,12 +302,14 @@ impl<P: PackageProvider> Tracer<'_, P> {
     pub(super) fn owner_of(&self, environment: EnvironmentId) -> Owner {
         self.environments
             .ancestors(environment)
-            .find_map(|environment| match &self.environments.get(environment).place {
-                Place::Namespace(package) | Place::Private(package, _) => {
-                    Some(Owner::Package(*package))
-                }
-                _ => None,
-            })
+            .find_map(
+                |environment| match &self.environments.get(environment).place {
+                    Place::Namespace(package) | Place::Private(package, _) => {
+                        Some(Owner::Package(*package))
+                    }
+                    _ => None,
+                },
+            )
             .unwrap_or(Owner::Base)
     }
 
@@ -320,7 +320,10 @@ impl<P: PackageProvider> Tracer<'_, P> {
             .and_then(|span| self.sources.text(span))
             .map(|text| text.split_whitespace().collect::<Vec<_>>().join(" "))
             .unwrap_or_default();
-        let shown = text.char_indices().nth(60).map_or(text.len(), |(end, _)| end);
+        let shown = text
+            .char_indices()
+            .nth(60)
+            .map_or(text.len(), |(end, _)| end);
         self.report(Finding::UnknownFunction(text[..shown].into()));
         if !self.follows_unknown_calls() {
             return Ok(Value::plain());
@@ -577,10 +580,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
                     names_kept_by_inner_code(default, &mut shared);
                 }
             }
-            self.environments
-                .get_mut(environment)
-                .shared
-                .extend(shared);
+            self.environments.get_mut(environment).shared.extend(shared);
         }
         {
             let held = self.environments.get_mut(environment);
@@ -718,10 +718,9 @@ impl<P: PackageProvider> Tracer<'_, P> {
     }
 
     fn flowing_enclosures(&self, id: FrameId) -> Vec<(EnvironmentId, u64)> {
-        let above = std::iter::successors(self.frames[id.0].above, |frame| {
-            self.frames[frame.0].above
-        })
-        .map(|frame| self.frames[frame.0].environment);
+        let above =
+            std::iter::successors(self.frames[id.0].above, |frame| self.frames[frame.0].above)
+                .map(|frame| self.frames[frame.0].environment);
         self.environments
             .ancestors(self.frames[id.0].environment)
             .skip(1)
@@ -761,12 +760,8 @@ impl<P: PackageProvider> Tracer<'_, P> {
                 .get(name)
                 .filter(|argument| argument.content != Content::Empty);
             if let Some(argument) = given {
-                self.environments.bind_argument(
-                    &self.domain,
-                    environment,
-                    name,
-                    &argument.content,
-                );
+                self.environments
+                    .bind_argument(&self.domain, environment, name, &argument.content);
                 self.frames[id.0].given.insert(name.clone());
                 continue;
             }
@@ -836,7 +831,11 @@ impl<P: PackageProvider> Tracer<'_, P> {
         self.environments.get_mut(environment).dots = Some(merged);
     }
 
-    pub(super) fn list_arguments(&mut self, list: &Value, environment: EnvironmentId) -> Vec<Vec<Argument>> {
+    pub(super) fn list_arguments(
+        &mut self,
+        list: &Value,
+        environment: EnvironmentId,
+    ) -> Vec<Vec<Argument>> {
         let mut ways = Vec::new();
         if list.may_be_anything() {
             ways.push(vec![Argument::any_number_of(Value::unknown())]);
@@ -883,7 +882,11 @@ impl<P: PackageProvider> Tracer<'_, P> {
     }
 
     fn evaluated_later(&self, value: Value) -> Value {
-        if value.parts().iter().any(|part| matches!(part, Part::Code(_))) {
+        if value
+            .parts()
+            .iter()
+            .any(|part| matches!(part, Part::Code(_)))
+        {
             Value::unknown()
         } else {
             value

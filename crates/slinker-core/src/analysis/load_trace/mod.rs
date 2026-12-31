@@ -8,15 +8,14 @@ mod stored;
 mod value;
 
 use super::state::AnalyzerState;
-use crate::package::{
-    Atom, BindingName, ClassName, EnvironmentLabel, ObjectImage, PackageId,
-    PrivateEnvironmentImage,
-};
 use crate::package::PackageProvider;
+use crate::package::{
+    Atom, BindingName, ClassName, EnvironmentLabel, ObjectImage, PackageId, PrivateEnvironmentImage,
+};
 use crate::syntax::code::Code;
 use crate::syntax::{SourceId, SourceKey, Sources, Span};
 use call::{Frame, FrameKey};
-use environment::{Argument, EnvironmentId, Environments, FrameId, Promise};
+use environment::{Argument, Environments, FrameId, Promise};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use value::{Closure, DispatchClasses, Owner, Part, Value};
@@ -53,11 +52,63 @@ pub(super) enum Finding {
 #[derive(Clone, Debug)]
 pub(super) struct TracedFinding {
     pub(super) finding: Finding,
+    pub(super) hook: PackageId,
+    pub(super) written: Option<Written>,
+    pub(super) route: Vec<Atom>,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct Written {
     pub(super) package: PackageId,
     pub(super) key: SourceKey,
+    pub(super) text: Arc<str>,
     pub(super) start: usize,
     pub(super) end: usize,
-    pub(super) route: Vec<Atom>,
+}
+
+impl TracedFinding {
+    pub(super) fn sets_options(&self) -> bool {
+        matches!(&self.finding, Finding::Effect(name) if &**name == "options")
+    }
+}
+
+impl std::fmt::Display for TracedFinding {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.finding {
+            Finding::Effect(name) => write!(
+                f,
+                "Linked load hook runs `{name}`, whose effect on the R session slinker does not reproduce"
+            ),
+            Finding::UnknownFunction(name) => write!(
+                f,
+                "Linked load hook runs a function slinker cannot follow: `{name}`"
+            ),
+            Finding::UnknownCode(code) => {
+                write!(
+                    f,
+                    "Linked load hook does what slinker cannot follow: `{code}`"
+                )
+            }
+            Finding::Contradiction(name) => write!(
+                f,
+                "a function declared `idempotent()` always runs `{name}`, which shows its output again"
+            ),
+            Finding::TooLong => write!(
+                f,
+                "Linked load hook runs more code than slinker follows, which is {TRACED_CALLS} calls"
+            ),
+        }?;
+        if !self.route.is_empty() {
+            write!(f, ", through {}", self.route.join(" > "))?;
+        }
+        if self.sets_options() {
+            write!(
+                f,
+                "; `--private-option PKG::OPTION` accepts a statement that sets one option"
+            )?;
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -66,8 +117,23 @@ pub(super) struct LoadTrace {
     pub(super) called: BTreeSet<(Atom, Atom)>,
 }
 
+#[cfg(feature = "profile")]
+impl LoadTrace {
+    pub(super) fn document(&self) -> serde_json::Value {
+        let findings = self.findings.iter().map(ToString::to_string);
+        let called = self
+            .called
+            .iter()
+            .map(|(package, function)| format!("{package}::{function}"));
+        serde_json::json!({
+            "findings": findings.collect::<Vec<_>>(),
+            "called": called.collect::<Vec<_>>(),
+        })
+    }
+}
+
 struct Reported {
-    hook: Option<PackageId>,
+    hook: PackageId,
     route: Vec<Atom>,
     survives_errors: bool,
 }
@@ -82,7 +148,7 @@ struct Tracer<'a, P: PackageProvider> {
     state: &'a AnalyzerState<P>,
     found_packages: BTreeSet<PackageId>,
     every_hook_is_covered: bool,
-    hook: Option<PackageId>,
+    hook: PackageId,
     clean_options: Option<Arc<BTreeMap<Atom, Value>>>,
     dispatching: Option<call::Dispatched>,
     idempotent: HashSet<(PackageId, BindingName)>,
@@ -97,6 +163,7 @@ struct Tracer<'a, P: PackageProvider> {
     code: HashMap<(Owner, SourceKey, Atom), Option<Code>>,
     private_environments: HashMap<(PackageId, EnvironmentLabel), Arc<PrivateEnvironmentImage>>,
     looks_up_names: HashMap<(Owner, BindingName), bool>,
+    answers_from_its_arguments: HashMap<BindingName, bool>,
     options: BTreeMap<Atom, Value>,
     any_option_may_be_set: bool,
     frames: Vec<Frame>,
@@ -132,10 +199,15 @@ impl<P: PackageProvider + Sync> AnalyzerState<P> {
         hooks: &[PackageId],
         idempotent: HashSet<(PackageId, BindingName)>,
     ) -> crate::Result<LoadTrace> {
+        let Some(first) = hooks.first() else {
+            return Ok(LoadTrace::default());
+        };
         std::thread::scope(|scope| {
             std::thread::Builder::new()
                 .stack_size(STACK_BYTES)
-                .spawn_scoped(scope, || self.trace_on_this_thread(hooks, &idempotent))
+                .spawn_scoped(scope, || {
+                    self.trace_on_this_thread(*first, hooks, &idempotent)
+                })
                 .map_err(|error| {
                     crate::Error::Analysis(format!("failed to start the load trace: {error}"))
                 })?
@@ -146,13 +218,15 @@ impl<P: PackageProvider + Sync> AnalyzerState<P> {
 
     fn trace_on_this_thread(
         &self,
+        first: PackageId,
         hooks: &[PackageId],
         idempotent: &HashSet<(PackageId, BindingName)>,
     ) -> crate::Result<LoadTrace> {
         let mut classes = BTreeSet::new();
         let mut packages = BTreeSet::new();
         loop {
-            let mut tracer = Tracer::new(self, hooks, idempotent.clone(), classes, packages)?;
+            let mut tracer =
+                Tracer::new(self, first, hooks, idempotent.clone(), classes, packages)?;
             match tracer.settle_hooks(hooks) {
                 Ok(()) => return Ok(tracer.finish(None)),
                 Err(Stop::Failed(error)) => return Err(error),
@@ -169,6 +243,7 @@ impl<P: PackageProvider + Sync> AnalyzerState<P> {
 impl<'a, P: PackageProvider> Tracer<'a, P> {
     fn new(
         state: &'a AnalyzerState<P>,
+        first: PackageId,
         hooks: &[PackageId],
         idempotent: HashSet<(PackageId, BindingName)>,
         classes: BTreeSet<ClassName>,
@@ -184,7 +259,7 @@ impl<'a, P: PackageProvider> Tracer<'a, P> {
             state,
             found_packages,
             every_hook_is_covered,
-            hook: None,
+            hook: first,
             clean_options: None,
             dispatching: None,
             idempotent,
@@ -199,6 +274,7 @@ impl<'a, P: PackageProvider> Tracer<'a, P> {
             code: HashMap::new(),
             private_environments: HashMap::new(),
             looks_up_names: HashMap::new(),
+            answers_from_its_arguments: HashMap::new(),
             options: BTreeMap::new(),
             any_option_may_be_set: false,
             frames: Vec::new(),
@@ -238,15 +314,13 @@ impl<'a, P: PackageProvider> Tracer<'a, P> {
                 return Ok(());
             }
         }
-        Err(Stop::TooLong {
-            route: Vec::new(),
-        })
+        Err(Stop::TooLong { route: Vec::new() })
     }
 
     fn run_hook(&mut self, package: PackageId) -> Traced<()> {
         let owner = Owner::Package(package);
         self.frame = None;
-        self.hook = Some(package);
+        self.hook = package;
         let global = self.global();
         let name = self.package_name(owner);
         self.call_value(
@@ -265,35 +339,31 @@ impl<'a, P: PackageProvider> Tracer<'a, P> {
         let hook = self.hook;
         let mut findings = Vec::new();
         for ((finding, span), reported) in &self.found {
-            let written = span.and_then(|(source, start, end)| match self.origins[source].0 {
-                Owner::Package(package) => Some((
+            let written = span.and_then(|(source, start, end)| {
+                let Owner::Package(package) = self.origins[source].0 else {
+                    return None;
+                };
+                let source = self.sources.get(&SourceId(source))?;
+                Some(Written {
                     package,
-                    self.sources.origin(&SourceId(source)).key.clone(),
+                    key: source.origin.key.clone(),
+                    text: Arc::clone(&source.text),
                     start,
                     end,
-                )),
-                Owner::Base => None,
+                })
             });
-            let hook = || Some((reported.hook?, SourceKey::Binding(".onLoad".into()), 0, 0));
-            let Some((package, key, start, end)) = written.or_else(hook) else {
-                continue;
-            };
             findings.push(TracedFinding {
                 finding: finding.clone(),
-                package,
-                key,
-                start,
-                end,
+                hook: reported.hook,
+                written,
                 route: reported.route.clone(),
             });
         }
-        if let (Some(route), Some(package)) = (too_long, hook) {
+        if let Some(route) = too_long {
             findings.push(TracedFinding {
                 finding: Finding::TooLong,
-                package,
-                key: SourceKey::Binding(".onLoad".into()),
-                start: 0,
-                end: 0,
+                hook,
+                written: None,
                 route,
             });
         }

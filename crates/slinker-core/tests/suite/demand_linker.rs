@@ -3,13 +3,13 @@ use slinker_core::analysis::{
 };
 use slinker_core::package::{
     BindingImage, BindingName, BindingOrigin, BindingRepresentation, CanonicalSyntax,
-    ClosureSource, DatasetName, Digest, DispatchObservation, DispatchSubject,
-    EmbeddedClosureSource, ExportMap, GenericName, ImportBinding, ImportSpec, InstalledPackage,
-    LifecycleMetadata, NativeComponent, NativeFacts, NativeLibrary, NativeRegistration,
-    NativeRoutineSummary, NativeSafety, NativeSymbolBinding, ObjectImage, ObjectIssue, ObjectKind,
-    PackageData, PackageIdentity, PackageImage, PackageIndex, PackageLocation, PackageProvider,
-    PackageResolver, PrivateBindingImage, PrivateEnvironmentImage, S3Registration,
-    SyntaxValidation,
+    ClosureSource, ConstantCall, DatasetName, Digest, DispatchObservation, DispatchSubject,
+    EmbeddedClosureSource, Evaluation, ExportMap, GenericName, ImportBinding, ImportSpec,
+    InstalledPackage, LifecycleMetadata, NativeComponent, NativeFacts, NativeLibrary,
+    NativeRegistration, NativeRoutineSummary, NativeSafety, NativeSymbolBinding, ObjectImage,
+    ObjectIssue, ObjectKind, PackageData, PackageIdentity, PackageImage, PackageIndex,
+    PackageLocation, PackageProvider, PackageResolver, PrivateBindingImage,
+    PrivateEnvironmentImage, S3Registration, SyntaxValidation,
 };
 use slinker_core::package::{EnvironmentLabel, MemberPath, ObjectIssueKind, UnsupportedObject};
 use slinker_core::{Description, Error, Result, Target, TargetEnvironment};
@@ -47,6 +47,7 @@ impl FakeProvider {
                 },
                 libraries: Vec::new(),
                 base_values: Default::default(),
+                folded_by_the_compiler: Default::default(),
                 compiler_names: Default::default(),
                 base_bindings: [
                     "library",
@@ -223,6 +224,17 @@ impl PackageProvider for FakeProvider {
         Ok(DispatchObservation::from_generics(
             self.dispatch.get(&key).cloned().unwrap_or_default(),
         ))
+    }
+
+    fn base_binding(&self, name: &str) -> Result<Arc<ObjectImage>> {
+        Err(Error::Analysis(format!("missing fake base binding {name}")))
+    }
+
+    fn evaluate(&self, call: &ConstantCall) -> Result<Evaluation> {
+        Err(Error::Analysis(format!(
+            "missing fake answer to {}",
+            call.function()
+        )))
     }
 
     fn validate_syntax(&self, _source: &str) -> Result<SyntaxValidation> {
@@ -420,6 +432,7 @@ fn test_target() -> TargetEnvironment {
         libraries: Vec::new(),
         base_bindings: Default::default(),
         base_values: Default::default(),
+        folded_by_the_compiler: Default::default(),
         compiler_names: Default::default(),
     }
 }
@@ -4700,6 +4713,7 @@ fn graph_export_is_deterministic_semantic_and_count_consistent() {
         libraries: Vec::new(),
         base_bindings: Default::default(),
         base_values: Default::default(),
+        folded_by_the_compiler: Default::default(),
         compiler_names: Default::default(),
     };
 
@@ -4750,6 +4764,7 @@ fn graph_export_survives_blocked_analysis() {
         libraries: Vec::new(),
         base_bindings: Default::default(),
         base_values: Default::default(),
+        folded_by_the_compiler: Default::default(),
         compiler_names: Default::default(),
     };
     let export = ExplanationDag::from_plan(&plan, &target, "root").unwrap();

@@ -10,8 +10,8 @@ use crate::worker::protocol::{
     PayloadSite, PayloadSpec, RelocationSiteSpec, TargetSpec, WorkerRequest, WorkerResponse,
 };
 use crate::worker::protocol::{RESPONSE_READY, WorkerBinding};
-use crate::{Error, Result, Target, TargetEnvironment, WorkerExecutable};
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use crate::{Error, Result, TargetEnvironment, WorkerExecutable};
+use std::collections::{BTreeMap, HashSet};
 use std::fs::File;
 use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
@@ -133,18 +133,7 @@ impl WorkerClient {
                 harp_worker: true,
                 target,
             } => {
-                let target = TargetEnvironment {
-                    r_home: target.r_home,
-                    target: Target {
-                        r_version: target.r_version,
-                        os: target.os,
-                        arch: target.arch,
-                    },
-                    libraries: target.libraries,
-                    base_bindings: target.base_bindings.into_iter().collect::<BTreeSet<_>>(),
-                    base_values: target.base_values.into_iter().collect(),
-                    compiler_names: target.compiler_names.into_iter().collect(),
-                };
+                let target = TargetEnvironment::from(target);
                 Ok((
                     Self {
                         connection: client,
@@ -347,18 +336,7 @@ impl WorkerClient {
                 libraries,
             },
             |response| match response {
-                WorkerResponse::Configured { target, .. } => Some(TargetEnvironment {
-                    r_home: target.r_home,
-                    target: Target {
-                        r_version: target.r_version,
-                        os: target.os,
-                        arch: target.arch,
-                    },
-                    libraries: target.libraries,
-                    base_bindings: target.base_bindings.into_iter().collect(),
-                    base_values: target.base_values.into_iter().collect(),
-                    compiler_names: target.compiler_names.into_iter().collect(),
-                }),
+                WorkerResponse::Configured { target, .. } => Some(TargetEnvironment::from(target)),
                 _ => None,
             },
         )?;

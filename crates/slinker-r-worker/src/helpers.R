@@ -301,12 +301,16 @@ invisible(loadNamespace("tools", lib.loc = R.home("library")))
 
 .slinker_primitive_name <- function(value) str2lang(deparse(value))[[2L]]
 
-.slinker_evaluate <- function(name, arguments, names, missing) {
+.slinker_evaluate <- function(name, internal, arguments, names, missing) {
   arguments[missing] <- list(quote(expr = ))
   if (any(nzchar(names))) {
     names(arguments) <- names
   }
-  call <- as.call(c(list(get(name, envir = baseenv())), arguments))
+  call <- if (internal) {
+    call(".Internal", as.call(c(list(as.name(name)), arguments)))
+  } else {
+    as.call(c(list(get(name, envir = baseenv())), arguments))
+  }
   tryCatch(
     list(eval(call, baseenv())),
     warning = function(condition) "warning",
@@ -725,6 +729,15 @@ invisible(loadNamespace("tools", lib.loc = R.home("library")))
     compiler$languageFuns,
     compiler$constNames
   ))
+}
+
+.slinker_folded_by_the_compiler <- function() {
+  folded <- get0("foldFuns", envir = asNamespace("compiler"), inherits = FALSE)
+  if (!is.character(folded)) {
+    return(character())
+  }
+  is_primitive <- function(name) is.primitive(get0(name, envir = baseenv(), inherits = FALSE))
+  folded[vapply(folded, is_primitive, NA)]
 }
 
 .slinker_base_values <- function() {

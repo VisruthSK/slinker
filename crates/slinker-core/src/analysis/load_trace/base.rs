@@ -7,8 +7,8 @@ use super::{Cover, Finding, Traced, Tracer};
 use crate::analysis::arguments::affects_or_reads_the_session;
 use crate::base_classes::CLASSLESS;
 use crate::package::{
-    Atom, BindingName, ClassName, ConstantArgument, ConstantCall, Evaluation, KnownValue,
-    PackageId, PackageProvider, PureBaseFunction, StoredValue, ValueData,
+    Atom, BaseFunctionKind, BindingName, ClassName, ConstantArgument, ConstantCall, Evaluation,
+    KnownValue, PackageId, PackageProvider, StoredValue, ValueData,
 };
 use crate::syntax::code::{Code, CodeArgument, CodeCall};
 use std::collections::BTreeSet;
@@ -16,9 +16,32 @@ use std::sync::Arc;
 
 const CONSTANT_WAYS: usize = 30;
 const FORMS: [&str; 26] = [
-    "{", "(", "if", "for", "while", "repeat", "break", "next", "return", "quote", "~",
-    "expression", "&&", "||", "missing", "substitute", "on.exit", "switch", "<-", "=", "<<-",
-    "::", ":::", "UseMethod", "NextMethod", ".Internal",
+    "{",
+    "(",
+    "if",
+    "for",
+    "while",
+    "repeat",
+    "break",
+    "next",
+    "return",
+    "quote",
+    "~",
+    "expression",
+    "&&",
+    "||",
+    "missing",
+    "substitute",
+    "on.exit",
+    "switch",
+    "<-",
+    "=",
+    "<<-",
+    "::",
+    ":::",
+    "UseMethod",
+    "NextMethod",
+    ".Internal",
 ];
 const COMPILED: [&str; 7] = [
     ".C",
@@ -106,8 +129,8 @@ impl<P: PackageProvider> Tracer<'_, P> {
         if affects_or_reads_the_session(&platform, name) {
             return self.session_effect(name, arguments);
         }
-        if let Some(value) = self.constant_call(name, arguments)? {
-            return Ok(value);
+        if self.are_constants(arguments)? && self.answers_from_its_arguments(owner, name)? {
+            return self.follow(owner, name, arguments, caller, site, dispatched);
         }
         if !self.looks_up_names(owner, name)?
             && let Some(value) = self.untouched_by_packages(name, arguments)?
@@ -289,11 +312,82 @@ impl<P: PackageProvider> Tracer<'_, P> {
         Some(list)
     }
 
-    fn constant_call(&mut self, name: &str, arguments: &[Argument]) -> Traced<Option<Value>> {
-        let Some(function) = PureBaseFunction::named(name) else {
-            return Ok(None);
+    fn are_constants(&mut self, arguments: &[Argument]) -> Traced<bool> {
+        for argument in arguments {
+            match argument.content {
+                Content::AnyNumberOf(_) => return Ok(false),
+                Content::Empty => continue,
+                Content::Waiting(_) | Content::Known(_) => {}
+            }
+            let value = self.argument_value(argument)?;
+            if value.is_impossible() || self.constants_of(&value).is_none() {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    fn answers_from_its_arguments(&mut self, owner: Owner, name: &BindingName) -> Traced<bool> {
+        if owner != Owner::Base {
+            return Ok(false);
+        }
+        if let Some(known) = self.answers_from_its_arguments.get(name) {
+            return Ok(*known);
+        }
+        self.answers_from_its_arguments.insert(name.clone(), true);
+        let answers = match self.installed_function(owner, name)? {
+            Some(closure) => {
+                let mut calls = BTreeSet::new();
+                let mut internals = BTreeSet::new();
+                called_names(&closure.code.body, &mut calls, &mut internals);
+                for parameter in &closure.code.parameters {
+                    if let Some(default) = &parameter.default {
+                        called_names(default, &mut calls, &mut internals);
+                    }
+                }
+                let target = self.state.packages.target_environment();
+                let mut answers = internals.iter().all(|name| {
+                    crate::package::is_settled(target, BaseFunctionKind::Internal, name)
+                });
+                for called in calls {
+                    answers = answers && self.is_settled_call(&called)?;
+                }
+                answers
+            }
+            None => false,
         };
-        if self.methods.replace_base {
+        self.answers_from_its_arguments
+            .insert(name.clone(), answers);
+        Ok(answers)
+    }
+
+    fn is_settled_call(&mut self, name: &Atom) -> Traced<bool> {
+        if FORMS.contains(&name.as_str())
+            || matches!(
+                name.as_str(),
+                "stop" | "warning" | "inherits" | "identical" | "match.arg" | "structure"
+            )
+        {
+            return Ok(true);
+        }
+        if self.primitive_name(name)?.is_some() {
+            return Ok(crate::package::is_settled(
+                self.state.packages.target_environment(),
+                BaseFunctionKind::Primitive,
+                name,
+            ));
+        }
+        self.answers_from_its_arguments(Owner::Base, &name.as_str().into())
+    }
+
+    pub(super) fn constant_call(
+        &mut self,
+        kind: BaseFunctionKind,
+        name: &str,
+        arguments: &[Argument],
+    ) -> Traced<Option<Value>> {
+        let target = self.state.packages.target_environment();
+        if self.methods.replace_base || !crate::package::is_settled(target, kind, name) {
             return Ok(None);
         }
         let mut ways: Vec<Vec<ConstantArgument>> = vec![Vec::new()];
@@ -336,7 +430,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
         }
         let calls = ways
             .into_iter()
-            .map(|way| ConstantCall::new(function, way))
+            .map(|way| ConstantCall::new(self.state.packages.target_environment(), kind, name, way))
             .collect::<Option<Vec<_>>>();
         let Some(calls) = calls else {
             return Ok(None);
@@ -387,14 +481,18 @@ impl<P: PackageProvider> Tracer<'_, P> {
         if affects_or_reads_the_session("base", name) {
             return self.session_effect(name, &arguments);
         }
-        if let Some(value) = self.constant_call(name, &arguments)? {
+        if let Some(value) = self.constant_call(BaseFunctionKind::Primitive, name, &arguments)? {
             return Ok(value);
         }
         if !dispatches_internally(name) || arguments.is_empty() {
             return self.primitive_default(name, &arguments, caller, site);
         }
         let is_operator = super::dispatch::group_of(name) == Some("Ops");
-        let positions = if is_operator && values.len() > 1 { 2 } else { 1 };
+        let positions = if is_operator && values.len() > 1 {
+            2
+        } else {
+            1
+        };
         let mut result = Value::impossible();
         for position in 0..positions {
             if position > 0 && self.domain.is_unclassed(&values[position]) {
@@ -462,10 +560,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
             } else if value.is_impossible() {
                 return Ok(value);
             } else {
-                elements.push((
-                    argument.name.clone().filter(|name| !name.is_empty()),
-                    value,
-                ));
+                elements.push((argument.name.clone().filter(|name| !name.is_empty()), value));
             }
         }
         let ordered = Contents::Ordered(elements);
@@ -557,7 +652,10 @@ impl<P: PackageProvider> Tracer<'_, P> {
             None => return Ok(Value::unknown()),
             Some(classes) if classes.is_empty() => Value::plain(),
             Some(classes) => Part::Inert(Arc::new(
-                self.domain.matter(classes).cloned().collect::<BTreeSet<_>>(),
+                self.domain
+                    .matter(classes)
+                    .cloned()
+                    .collect::<BTreeSet<_>>(),
             ))
             .into(),
         };
@@ -576,9 +674,11 @@ impl<P: PackageProvider> Tracer<'_, P> {
         let index = self.state.packages.index(package)?;
         let component = match index.dynlibs.as_slice() {
             [only] => Some(only),
-            several => several
-                .iter()
-                .find(|component| component.bindings().any(|symbol| symbol.binding == *selector)),
+            several => several.iter().find(|component| {
+                component
+                    .bindings()
+                    .any(|symbol| symbol.binding == *selector)
+            }),
         };
         Ok(match component.map(|component| &component.safety) {
             Some(NativeSafety::Safe(facts)) => Some(facts.clone()),
@@ -623,7 +723,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
         Ok(())
     }
 
-    fn modelled(
+    pub(super) fn modelled(
         &mut self,
         package: &str,
         name: &str,
@@ -639,7 +739,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
             return Ok(None);
         }
         macro_rules! given {
-            ($matched:expr, $formal:literal, $default:expr) => {
+            ($matched:expr, $formal:expr, $default:expr) => {
                 match self.given_value(&$matched, $formal)? {
                     Some(value) if value.is_impossible() => return Ok(Some(value)),
                     Some(value) => value,
@@ -677,7 +777,11 @@ impl<P: PackageProvider> Tracer<'_, P> {
                 self.top_environment(&environment)
             }
             "asNamespace" | "getNamespace" | ".getNamespace" | "loadNamespace" => {
-                let formal = if name == "loadNamespace" { "package" } else { "ns" };
+                let formal = if name == "loadNamespace" {
+                    "package"
+                } else {
+                    "ns"
+                };
                 let matched = match name {
                     "loadNamespace" => self.matched(&["package", "lib.loc"], arguments),
                     "getNamespace" | ".getNamespace" => Matched {
@@ -708,13 +812,16 @@ impl<P: PackageProvider> Tracer<'_, P> {
                 let matched = self.matched(&["ns"], arguments);
                 let value = given!(matched, "ns", Value::unknown());
                 match value.only_environments() {
-                    Some(environments) => self.domain.join_all(environments.into_iter().map(
-                        |environment| match &self.environments.get(environment).place {
-                            Place::Outside => Value::either(),
-                            Place::Namespace(_) | Place::Base => Value::logical(true),
-                            _ => Value::logical(false),
-                        },
-                    )),
+                    Some(environments) => {
+                        self.domain
+                            .join_all(environments.into_iter().map(|environment| {
+                                match &self.environments.get(environment).place {
+                                    Place::Outside => Value::either(),
+                                    Place::Namespace(_) | Place::Base => Value::logical(true),
+                                    _ => Value::logical(false),
+                                }
+                            }))
+                    }
                     None => Value::either(),
                 }
             }
@@ -767,9 +874,8 @@ impl<P: PackageProvider> Tracer<'_, P> {
                 }
                 let mut passed = vec![Argument::known(element)];
                 passed.extend(matched.dots.clone());
-                let returned = self.many_times(|tracer| {
-                    tracer.call_value(&function, passed, caller, site)
-                })?;
+                let returned =
+                    self.many_times(|tracer| tracer.call_value(&function, passed, caller, site))?;
                 if name == "lapply" {
                     self.listing(returned, &over)
                 } else if self.domain.is_unclassed(&returned)
@@ -796,10 +902,8 @@ impl<P: PackageProvider> Tracer<'_, P> {
                 let right = given!(matched, "y", Value::unknown());
                 match self.are_identical(&left, &right) {
                     Some(answer) => Value::logical(answer),
-                    None => match self.constant_call(name, arguments)? {
-                        Some(value) => value,
-                        None => Value::either(),
-                    },
+                    None if self.are_constants(arguments)? => return Ok(None),
+                    None => Value::either(),
                 }
             }
             "getOption" => {
@@ -839,8 +943,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
                 value
             }
             "delayedAssign" => {
-                let matched =
-                    self.matched(&["x", "value", "eval.env", "assign.env"], arguments);
+                let matched = self.matched(&["x", "value", "eval.env", "assign.env"], arguments);
                 let names = given!(matched, "x", Value::unknown());
                 let evaluated_in = given!(matched, "eval.env", caller.into());
                 let assigned_in = given!(matched, "assign.env", caller.into());
@@ -1079,12 +1182,10 @@ impl<P: PackageProvider> Tracer<'_, P> {
             let environment = match part {
                 Part::Constant(value) if value.data == ValueData::Null => Some(caller),
                 Part::Function(closure) => Some(closure.environment),
-                Part::Installed(owner, name) => {
-                    match self.installed_function(*owner, name) {
-                        Ok(Some(closure)) => Some(closure.environment),
-                        _ => None,
-                    }
-                }
+                Part::Installed(owner, name) => match self.installed_function(*owner, name) {
+                    Ok(Some(closure)) => Some(closure.environment),
+                    _ => None,
+                },
                 Part::Inert(_) | Part::Object(_) => {
                     found = Value::unknown();
                     continue;
@@ -1127,12 +1228,15 @@ impl<P: PackageProvider> Tracer<'_, P> {
             Value::impossible()
         };
         for environment in value.environments() {
-            let top = self.environments.ancestors(environment).find(|environment| {
-                matches!(
-                    self.environments.get(*environment).place,
-                    Place::Namespace(_) | Place::Base | Place::Global | Place::Outside
-                )
-            });
+            let top = self
+                .environments
+                .ancestors(environment)
+                .find(|environment| {
+                    matches!(
+                        self.environments.get(*environment).place,
+                        Place::Namespace(_) | Place::Base | Place::Global | Place::Outside
+                    )
+                });
             let top = match top {
                 Some(top) => top,
                 None => self.global(),
@@ -1192,7 +1296,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
         match owner {
             Owner::Base => true,
             Owner::Package(package) => {
-                Some(package) == self.hook || self.state.packages.name(package) == "methods"
+                package == self.hook || self.state.packages.name(package) == "methods"
             }
         }
     }
@@ -1326,9 +1430,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
         self.alternatives -= 1;
         self.cleanups += 1;
         for argument in arguments {
-            if name == "tryCatch"
-                && argument.name.as_ref().is_some_and(|name| name == "finally")
-            {
+            if name == "tryCatch" && argument.name.as_ref().is_some_and(|name| name == "finally") {
                 self.argument_value(argument)?;
             }
         }
@@ -1337,9 +1439,6 @@ impl<P: PackageProvider> Tracer<'_, P> {
     }
 
     fn structure(&mut self, arguments: &[Argument]) -> Traced<Option<Value>> {
-        if let Some(value) = self.constant_call("structure", arguments)? {
-            return Ok(Some(value));
-        }
         let matched = self.matched(&[".Data", "..."], arguments);
         let Some(mut value) = self.given_value(&matched, ".Data")? else {
             return Ok(Some(Value::impossible()));
@@ -1362,11 +1461,14 @@ impl<P: PackageProvider> Tracer<'_, P> {
     pub(super) fn with_attribute(&mut self, value: &Value, name: &str, given: &Value) -> Value {
         match name {
             "class" => match class_vectors(given) {
-                Some(vectors) => self.domain.join_all(
-                    vectors
-                        .into_iter()
-                        .map(|classes| self.with_classes(value, &classes)),
-                ),
+                Some(vectors) => {
+                    let mut result = Value::impossible();
+                    for classes in vectors {
+                        let changed = self.with_classes(value, &classes);
+                        result = self.domain.join(&result, &changed);
+                    }
+                    result
+                }
                 None if self.domain.inert_classes(value).is_some() => Part::Inert(Arc::new(
                     self.domain.0.iter().cloned().collect::<BTreeSet<_>>(),
                 ))
@@ -1383,11 +1485,8 @@ impl<P: PackageProvider> Tracer<'_, P> {
                 for part in value.parts() {
                     let changed = match part {
                         Part::Environment(environment) => {
-                            self.environments.hold_attribute(
-                                &self.domain,
-                                *environment,
-                                given,
-                            );
+                            self.environments
+                                .hold_attribute(&self.domain, *environment, given);
                             part.clone().into()
                         }
                         Part::Function(closure) => {
@@ -1395,11 +1494,12 @@ impl<P: PackageProvider> Tracer<'_, P> {
                             closure.attributes = self.domain.join(&closure.attributes, given);
                             Part::Function(Arc::new(closure)).into()
                         }
-                        Part::Installed(owner, name) => match self.attributed(*owner, name, given)
-                        {
-                            Some(value) => value,
-                            None => Value::unknown(),
-                        },
+                        Part::Installed(owner, name) => {
+                            match self.attributed(*owner, name, given) {
+                                Some(value) => value,
+                                None => Value::unknown(),
+                            }
+                        }
                         Part::Code(_) | Part::AnyCode => part.clone().into(),
                         Part::Inert(_) if self.domain.inert_classes(given).is_none() => {
                             Value::unknown()
@@ -1456,9 +1556,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
                                 .collect(),
                         ),
                         (contents, _) => {
-                            let held = self
-                                .domain
-                                .join_all(contents.values().into_iter().cloned());
+                            let held = self.domain.join_all(contents.values().into_iter().cloned());
                             match contents {
                                 Contents::Unlisted(_) => Contents::Unlisted(held),
                                 _ => Contents::Mixed {
@@ -1734,9 +1832,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
         if arguments.is_empty() {
             return Ok(Value::unknown());
         }
-        Ok(self
-            .domain
-            .settled(Object::list(Contents::Ordered(before))))
+        Ok(self.domain.settled(Object::list(Contents::Ordered(before))))
     }
 
     fn get(
@@ -1785,8 +1881,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
             },
             _ => Value::impossible(),
         };
-        let (Some(names), Some(environments)) =
-            (names.only_strings(), held_in.only_environments())
+        let (Some(names), Some(environments)) = (names.only_strings(), held_in.only_environments())
         else {
             return Ok(Some(if name == "exists" {
                 Value::either()
@@ -1860,7 +1955,8 @@ impl<P: PackageProvider> Tracer<'_, P> {
                     for name in held {
                         self.assign_with(operation, environment, &name, value);
                     }
-                    self.environments.open(environment, Openness::MayHoldAnything);
+                    self.environments
+                        .open(environment, Openness::MayHoldAnything);
                     if matches!(
                         self.environments.get(environment).place,
                         Place::Global | Place::Base
@@ -2182,6 +2278,43 @@ pub(super) fn evaluated(value: &StoredValue) -> Value {
         | ValueData::Primitive(_)
         | ValueData::Environment(_) => Value::unknown(),
         _ => known.clone().into(),
+    }
+}
+
+fn called_names(code: &Code, calls: &mut BTreeSet<Atom>, internals: &mut BTreeSet<Atom>) {
+    let Code::Call(call) = code else {
+        return;
+    };
+    let is_internal = matches!(&call.function, Code::Name(name) if name == ".Internal");
+    if let Code::Name(name) | Code::Character(Some(name)) = &call.function {
+        calls.insert(name.clone());
+        if matches!(name.as_str(), "<-" | "=" | "<<-")
+            && let Some(Code::Call(target)) = call
+                .arguments
+                .first()
+                .and_then(|argument| argument.value.as_ref())
+            && let Code::Name(replaced) = &target.function
+        {
+            calls.insert(format!("{replaced}<-").into());
+        }
+    } else {
+        calls.insert("a computed function".into());
+    }
+    for argument in &call.arguments {
+        match &argument.value {
+            Some(Code::Call(inner)) if is_internal => {
+                if let Code::Name(name) = &inner.function {
+                    internals.insert(name.clone());
+                }
+                for argument in &inner.arguments {
+                    if let Some(code) = &argument.value {
+                        called_names(code, calls, internals);
+                    }
+                }
+            }
+            Some(code) => called_names(code, calls, internals),
+            None => {}
+        }
     }
 }
 

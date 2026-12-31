@@ -5,12 +5,13 @@ use crate::serve::write_response;
 use crate::value::ValueReader;
 use crate::*;
 use harp::RFunctionExt;
+use slinker_core::TargetEnvironment;
 use slinker_core::package::BindingName;
 use slinker_core::package::BindingOrigin;
 use slinker_core::package::BindingRepresentation;
 use slinker_core::package::EnvironmentLabel;
 use slinker_core::package::{
-    Atom, ConstantArgument, ConstantCall, Evaluation, KnownValue, PureBaseFunction, StoredValue,
+    Atom, BaseFunctionKind, ConstantArgument, ConstantCall, Evaluation, KnownValue, StoredValue,
     ValueData,
 };
 use std::collections::{HashMap, HashSet};
@@ -278,7 +279,7 @@ fn harp_inspection_preserves_lazy_active_altrep_and_private_state() {
     );
     payload_identity_stays_within_one_bundle(&mut runtime, &package, &fixture_temp);
     stored_values_keep_what_r_holds();
-    constant_calls_answer_as_r_does();
+    constant_calls_answer_as_r_does(&runtime.target().expect("target").into());
     drop(runtime);
     std::fs::remove_dir_all(fixture_temp).expect("remove installed fixture");
 }
@@ -345,7 +346,7 @@ fn stored_values_keep_what_r_holds() {
     );
 }
 
-fn constant_calls_answer_as_r_does() {
+fn constant_calls_answer_as_r_does(target: &TargetEnvironment) {
     let argument = |name: Option<&str>, code: Option<&str>| ConstantArgument {
         name: name.map(Atom::from),
         value: code.map(|code| {
@@ -359,11 +360,11 @@ fn constant_calls_answer_as_r_does() {
                 .clone()
         }),
     };
-    let answer = |function: &str, arguments: Vec<ConstantArgument>| {
-        let function = PureBaseFunction::named(function).expect(function);
-        ConstantCall::new(function, arguments)
+    let ask = |kind, function: &str, arguments| {
+        ConstantCall::new(target, kind, function, arguments)
             .map(|call| crate::value::evaluate(&call).expect("evaluate a constant call"))
     };
+    let answer = |function: &str, arguments| ask(BaseFunctionKind::Primitive, function, arguments);
     let value = |code: &str| {
         let argument = argument(None, Some(code));
         Some(Evaluation::Value(StoredValue::Known(
@@ -400,21 +401,22 @@ fn constant_calls_answer_as_r_does() {
         ),
         Some(Evaluation::Fails)
     );
-    for (pattern, depends_on_the_locale) in [
-        ("^a.c$", false),
-        ("[[:alpha:]]", true),
-        ("[a-z]", true),
-        ("\\\\w", true),
+    for (pattern, fixed, depends_on_the_locale) in [
+        ("^a.c$", false, false),
+        ("[[:alpha:]]", false, true),
+        ("[a-z]", false, true),
+        ("\\\\w", false, true),
+        ("[[:alpha:]]", true, false),
     ] {
+        let fixed = if fixed { "TRUE" } else { "FALSE" };
+        let pattern = format!("'{pattern}'");
+        let arguments = [
+            &pattern, "'abc'", "FALSE", "FALSE", "FALSE", fixed, "FALSE", "FALSE",
+        ]
+        .map(|code| argument(None, Some(code)))
+        .into();
         assert_eq!(
-            answer(
-                "grepl",
-                vec![
-                    argument(None, Some(&format!("'{pattern}'"))),
-                    argument(None, Some("'abc'")),
-                ]
-            )
-            .is_none(),
+            ask(BaseFunctionKind::Internal, "grepl", arguments).is_none(),
             depends_on_the_locale,
             "{pattern}"
         );

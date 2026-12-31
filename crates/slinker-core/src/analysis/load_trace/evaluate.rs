@@ -231,14 +231,12 @@ impl<P: PackageProvider> Tracer<'_, P> {
                 Some(code) => quoted(code),
                 None => Value::unknown(),
             },
-            "~" => {
-                Object {
-                    classes: vec!["formula".into()],
-                    contents: Contents::Unlisted(Value::unknown()),
-                    attributes: environment.into(),
-                }
-                .into()
+            "~" => Object {
+                classes: vec!["formula".into()],
+                contents: Contents::Unlisted(Value::unknown()),
+                attributes: environment.into(),
             }
+            .into(),
             "expression" => Object::list(Contents::Ordered(
                 call.arguments
                     .iter()
@@ -444,11 +442,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
         if !frame.given.contains(name) {
             return Value::logical(true);
         }
-        let binding = self
-            .environments
-            .get(frame.environment)
-            .bindings
-            .get(name);
+        let binding = self.environments.get(frame.environment).bindings.get(name);
         let passes_a_name = binding.is_none_or(|binding| {
             binding
                 .promises
@@ -497,10 +491,9 @@ impl<P: PackageProvider> Tracer<'_, P> {
             return Ok(chosen);
         }
         let alternatives = &call.arguments[1..];
-        if alternatives
-            .iter()
-            .any(|alternative| matches!(&alternative.value, Some(Code::Name(name)) if name == "..."))
-        {
+        if alternatives.iter().any(
+            |alternative| matches!(&alternative.value, Some(Code::Name(name)) if name == "..."),
+        ) {
             self.report(Finding::UnknownCode("switch(...)".into()));
             return Ok(self.unfollowed());
         }
@@ -515,7 +508,9 @@ impl<P: PackageProvider> Tracer<'_, P> {
         let default = || {
             alternatives
                 .iter()
-                .position(|alternative| alternative.name.as_ref().is_none_or(|name| name.is_empty()))
+                .position(|alternative| {
+                    alternative.name.as_ref().is_none_or(|name| name.is_empty())
+                })
                 .and_then(following)
         };
         let mut ways = Vec::new();
@@ -742,7 +737,8 @@ impl<P: PackageProvider> Tracer<'_, P> {
             self.report(Finding::UnknownFunction(self.text(target)));
             return Ok(());
         };
-        let names_a_member = matches!(&call.function, Code::Name(name) if name == "$" || name == "@");
+        let names_a_member =
+            matches!(&call.function, Code::Name(name) if name == "$" || name == "@");
         let mut arguments = vec![Argument::known(object.clone())];
         if names_a_member
             && let Some(Code::Name(member)) = call
@@ -759,8 +755,8 @@ impl<P: PackageProvider> Tracer<'_, P> {
         if replaced.is_impossible() {
             return Ok(());
         }
-        let only_changes_an_environment = object.only_environments().is_some()
-            && object.is_same_as(&replaced);
+        let only_changes_an_environment =
+            object.only_environments().is_some() && object.is_same_as(&replaced);
         if only_changes_an_environment {
             return Ok(());
         }
@@ -918,10 +914,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
         let Some(binding) = held.bindings.get(name) else {
             return Some(Vec::new());
         };
-        let current = held
-            .flow
-            .as_ref()
-            .and_then(|flow| flow.current.get(name));
+        let current = held.flow.as_ref().and_then(|flow| flow.current.get(name));
         let value = match current {
             Some(Current::Value(value)) => return Some(vec![code_held_by(value)?]),
             Some(Current::Argument) => &binding.argument,
@@ -945,7 +938,6 @@ impl<P: PackageProvider> Tracer<'_, P> {
         }
         Some(codes)
     }
-
 }
 
 fn plain(data: ValueData) -> Value {
@@ -1031,11 +1023,7 @@ fn assigned_names(call: &CodeCall, names: &mut BTreeSet<Atom>) {
     }
 }
 
-fn replaced(
-    code: &Code,
-    chosen: &BTreeMap<Atom, Code>,
-    dots: Option<&[CodeArgument]>,
-) -> Code {
+fn replaced(code: &Code, chosen: &BTreeMap<Atom, Code>, dots: Option<&[CodeArgument]>) -> Code {
     match code {
         Code::Name(name) => chosen.get(name).cloned().unwrap_or_else(|| code.clone()),
         Code::Call(call) => {
@@ -1057,13 +1045,11 @@ fn replaced(
                 span: call.span.clone(),
             }))
         }
-        Code::Function(function) => {
-            Code::Function(Arc::new(crate::syntax::code::FunctionCode {
-                parameters: function.parameters.clone(),
-                body: replaced(&function.body, chosen, dots),
-                span: function.span.clone(),
-            }))
-        }
+        Code::Function(function) => Code::Function(Arc::new(crate::syntax::code::FunctionCode {
+            parameters: function.parameters.clone(),
+            body: replaced(&function.body, chosen, dots),
+            span: function.span.clone(),
+        })),
         _ => code.clone(),
     }
 }

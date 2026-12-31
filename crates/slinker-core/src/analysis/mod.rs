@@ -17,6 +17,7 @@ mod guarded;
 mod guards;
 mod invocation;
 mod load_classes;
+mod load_trace;
 mod namespace;
 mod namespace_use;
 mod native;
