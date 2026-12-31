@@ -373,6 +373,10 @@ pub enum RelocationTarget {
         names: BTreeSet<BindingName>,
     },
     LoadedQuery,
+    AskedWhileRunning {
+        question: PackageQuestion,
+        linked: BTreeSet<PackageId>,
+    },
     NamespaceArgument {
         package: PackageId,
     },
@@ -399,6 +403,15 @@ pub enum RelocationTarget {
     InstalledQuery {
         check: bool,
     },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PackageQuestion {
+    CanBeLoaded,
+    IsLoaded,
+    Version,
+    Namespace,
+    Folder,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

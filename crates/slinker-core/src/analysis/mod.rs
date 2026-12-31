@@ -1,6 +1,7 @@
 mod activation;
 mod arguments;
 mod call;
+mod caller_frames;
 mod calls;
 pub(crate) mod data_scripts;
 mod dataset;
@@ -21,6 +22,7 @@ mod namespace_use;
 mod native;
 pub mod need;
 mod options;
+mod package_questions;
 mod parse_cache;
 mod process;
 mod reflection;

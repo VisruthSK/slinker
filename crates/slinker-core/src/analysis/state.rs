@@ -1,3 +1,4 @@
+use super::caller_frames::{FrameReach, FrameUses, Function};
 use super::dependencies::Dependencies;
 use super::diagnostic::{Cause, DiagnosticSink, Evidence};
 use super::dynamic_names::DynamicNames;
@@ -8,11 +9,12 @@ use super::namespace::NamespaceBuilder;
 use super::native::NativeBindingIndex;
 use super::need::{Schedule, WorkKey};
 use super::options::{OptionModel, PrivateOption};
+use super::package_questions::PackageQuestions;
 use super::parse_cache::ParseCache;
 use super::reflection::ReflectionFacts;
 use super::relocation::RelocationPlan;
 use super::s3::{CallableId, S3Model};
-use super::s4::ClassUse;
+use super::s4::FunctionUse;
 use super::scheduler::{Claim, Machine};
 use crate::analysis::{Diagnostic, EdgeKind, GenericId, Graph, Need, NodeId, NodeKind, RejectCode};
 use crate::ir::ExternalBindingAccess;
@@ -100,6 +102,10 @@ impl SettledProgram {
         self.linked.get(name).copied()
     }
 
+    pub(super) fn linked_packages(&self) -> impl Iterator<Item = PackageId> {
+        self.linked.values().copied()
+    }
+
     pub(super) fn links_packages(&self) -> bool {
         !self.linked.is_empty()
     }
@@ -115,6 +121,7 @@ pub(crate) struct AnalyzerState<P: PackageProvider> {
     pub(super) linked_packages: HashSet<PackageName>,
     pub(super) private_options: BTreeSet<PrivateOption>,
     pub(super) options: Guarded<OptionModel>,
+    pub(super) questions: Guarded<PackageQuestions>,
     pub(super) explicit_external_packages: HashSet<PackageName>,
     pub(super) threads: usize,
     pub(super) schedule: Schedule,
@@ -136,8 +143,10 @@ pub(crate) struct AnalyzerState<P: PackageProvider> {
     pub(super) dependencies: Guarded<Dependencies>,
     pub(super) external_bindings:
         Guarded<BTreeMap<(PackageId, BindingName), ExternalBindingAccess>>,
-    pub(super) class_uses: Guarded<Vec<ClassUse>>,
-    pub(super) external_caller_observers: Guarded<HashMap<CallableId, bool>>,
+    pub(super) class_uses: Guarded<Vec<FunctionUse>>,
+    pub(super) external_frame_reach: Guarded<HashMap<Function, FrameReach>>,
+    pub(super) frame_uses: Guarded<FrameUses>,
+    pub(super) method_providers: Guarded<BTreeSet<PackageId>>,
     pub(super) provenance: bool,
     pub(super) root: PackageId,
     pub(super) declared_dependencies: Guarded<HashMap<PackageId, Arc<DeclaredDependencies>>>,
@@ -172,6 +181,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
             linked_packages: options.linked_packages,
             private_options: options.private_options,
             options: Guarded::default(),
+            questions: Guarded::default(),
             explicit_external_packages: options.explicit_external_packages,
             threads: options.threads.max(1),
             schedule: options.schedule,
@@ -193,7 +203,9 @@ impl<P: PackageProvider> AnalyzerState<P> {
             dependencies: Guarded::default(),
             external_bindings: Guarded::default(),
             class_uses: Guarded::default(),
-            external_caller_observers: Guarded::default(),
+            external_frame_reach: Guarded::default(),
+            frame_uses: Guarded::default(),
+            method_providers: Guarded::default(),
             provenance: options.provenance,
             root,
             declared_dependencies: Guarded::default(),
@@ -276,6 +288,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 self.settle_skipped_values();
                 let program = self.settled_program();
                 self.settle_linked_reads(&program);
+                self.settle_package_questions(&program)?;
                 return self.settle_loaded_queries(&program);
             }
             for resource in resources {

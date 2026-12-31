@@ -180,3 +180,31 @@ fn startup_files_can_choose_the_libraries() {
     );
     assert_eq!(tree(&from_environment), tree(&from_site));
 }
+
+#[test]
+fn shell_variables_can_choose_the_libraries_unless_they_are_named() {
+    let fixture = fixture();
+    let library = fixture.build_library();
+    let directory = tempfile::tempdir().expect("directory");
+    let plain = directory.path().join("plain");
+    assert_success(
+        &build(&fixture, directory.path(), &plain, &[&library]),
+        "build with a named library",
+    );
+    let empty = tempfile::tempdir().expect("empty library");
+    let location = library.to_string_lossy();
+    for variable in ["R_LIBS", "R_LIBS_USER", "R_LIBS_SITE"] {
+        let shell = [(variable, location.as_ref())];
+        let found = directory.path().join(variable);
+        assert_success(
+            &build_in(&fixture, directory.path(), &found, &[], &shell),
+            variable,
+        );
+        assert_eq!(tree(&plain), tree(&found));
+
+        let named = directory.path().join(format!("named-{variable}"));
+        let missing = build_in(&fixture, directory.path(), &named, &[empty.path()], &shell);
+        assert!(!missing.status.success(), "{variable} was used with --lib");
+        assert!(String::from_utf8_lossy(&missing.stderr).contains("linkdep"));
+    }
+}

@@ -3,7 +3,7 @@ use super::call::{ResolvedCall, ResolvedCallee};
 use super::parse_cache::ParseState;
 use super::reflection::{NamespaceUseObservation, ProcessObservation};
 use super::resolution::{BindingTarget, ReferenceUse, Resolution};
-use super::s4::ClassUse;
+use super::s4::FunctionUse;
 use super::state::AnalyzerState;
 use crate::Result;
 use crate::analysis::{EdgeKind, Need, RejectCode};
@@ -631,6 +631,14 @@ impl<P: PackageProvider> AnalyzerState<P> {
         let mut added = false;
         for observation in &observations {
             let usage = &observation.usage;
+            let is_answered = self
+                .questions
+                .lock()
+                .answered_namespaces
+                .contains(&(observation.source, usage.producer.clone()));
+            if is_answered {
+                continue;
+            }
             let Some(producer) = self
                 .calls
                 .lock()
@@ -769,9 +777,9 @@ impl<P: PackageProvider> AnalyzerState<P> {
                         NamespaceAction::Escape | NamespaceAction::Enumerate => None,
                         _ => continue,
                     };
-                    self.observe_external_class_use(
+                    self.observe_external_use(
                         package,
-                        ClassUse {
+                        FunctionUse {
                             node: observation.node,
                             package: observation.owner,
                             binding: Some(observation.binding.as_str().into()),

@@ -87,7 +87,7 @@ fn blocked_fixture(parent: &Path) -> PathBuf {
         &source,
         "blockedroot",
         "export(discover, dispatch)\n",
-        "discover <- function(package) requireNamespace(package)\ndispatch <- function(x, generic) UseMethod(generic)\n",
+        "discover <- function(package) loadNamespace(package)\ndispatch <- function(x, generic) UseMethod(generic)\n",
     );
     source
 }
