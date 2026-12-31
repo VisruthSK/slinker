@@ -58,6 +58,7 @@ pub fn run(
     stderr: &Path,
     limits: &Limits,
 ) -> std::io::Result<Run> {
+    let mut system = System::new().map_err(std::io::Error::other)?;
     let started = Instant::now();
     let mut child = command
         .stdin(std::process::Stdio::null())
@@ -65,7 +66,6 @@ pub fn run(
         .stderr(File::create(stderr)?)
         .spawn()?;
     let root = Pid::from_u32(child.id());
-    let mut system = System::new();
     let mut peak_memory = 0;
     let mut last_work = (0, Instant::now());
     let outcome = loop {
