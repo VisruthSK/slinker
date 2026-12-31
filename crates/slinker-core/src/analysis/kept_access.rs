@@ -22,7 +22,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
     ) -> Result<AccessText> {
         if self.is_root(site.package)
             || !self.reaches_a_linked_namespace(site.image, site.lexical_environment)?
-            || self.may_capture_the_reference(reference)?
+            || self.may_name_itself_in_a_captured_call(site.package, reference)?
         {
             return Ok(AccessText::Rewritten);
         }
@@ -38,7 +38,17 @@ impl<P: PackageProvider> AnalyzerState<P> {
         Ok(AccessText::Kept)
     }
 
-    fn may_capture_the_reference(&self, reference: &PackageRef) -> Result<bool> {
+    fn may_name_itself_in_a_captured_call(
+        &self,
+        caller: PackageId,
+        reference: &PackageRef,
+    ) -> Result<bool> {
+        let is_linked = self
+            .program_package(caller, &reference.package)?
+            .is_some_and(|package| self.is_linked_code(package));
+        if !is_linked {
+            return Ok(false);
+        }
         let found = if reference.internal {
             self.internal_function(&reference.package, &reference.symbol)?
         } else {
