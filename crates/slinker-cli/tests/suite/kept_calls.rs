@@ -76,18 +76,20 @@ fn a_call_evaluated_away_from_its_namespace_uses_the_private_copy() {
 }
 
 const EVALUATORS: (&str, &str) = (
-    "export(elsewhere, evaluate)\n",
-    "elsewhere <- function(x) eval(substitute(x), list(), baseenv())\nevaluate <- function(code) eval(code, list(), baseenv())\n",
+    "export(elsewhere, evaluate)\nS3method(format, linkcls)\nS3method(c, linkcls)\nS3method('+', linkcls)\nS3method('[', linkcls)\n",
+    "elsewhere <- function(x) eval(substitute(x), list(), baseenv())\nevaluate <- function(code) eval(code, list(), baseenv())\nformat.linkcls <- function(x, ...) eval(substitute(x), list(), baseenv())\nc.linkcls <- function(x, ...) eval(substitute(x), list(), baseenv())\n`+.linkcls` <- function(e1, e2) eval(substitute(e1), list(), baseenv())\n`[.linkcls` <- function(x, i) eval(substitute(i), list(), baseenv())\n",
 );
 const LINKED_DECOY: (&str, &str) = (
-    "export(run, value, captured)\n",
-    "run <- function() 'decoy'\nvalue <- function() 'decoy'\ncaptured <- 'decoy'\n",
+    "export(run, value, object, captured)\n",
+    "run <- function() 'decoy'\nvalue <- function() 'decoy'\nobject <- function() structure('decoy', class = 'linkcls')\ncaptured <- 'decoy'\n",
 );
 
 fn assert_captured_code_uses_the_private_copy(linked: &str, expected: &str) {
-    let linked = format!("value <- function() 'real'\n{linked}");
+    let linked = format!(
+        "value <- function() 'real'\nobject <- function() structure('real', class = 'linkcls')\n{linked}"
+    );
     let fixture = LinkedFixture::with_external(
-        ("export(run, value, captured)\n", &linked),
+        ("export(run, value, object, captured)\n", &linked),
         EVALUATORS,
         ROOT,
     );
@@ -149,4 +151,31 @@ fn a_function_named_in_its_captured_call_uses_the_private_copy() {
         "captured <- function() is.function(extdep::evaluate(sys.call()[[1]]))\nrun <- function() linkdep::captured()\n",
         "TRUE",
     );
+}
+
+#[test]
+fn an_argument_captured_by_a_method_uses_the_private_copy() {
+    for call in [
+        "unclass(format(linkdep::object()))",
+        "unclass(c(linkdep::object()))",
+        "unclass(linkdep::object() + 1)",
+        "{ x <- object(); x[linkdep::value()] }",
+    ] {
+        assert_captured_code_uses_the_private_copy(
+            &format!("captured <- NULL\nrun <- function() {{ extdep::evaluate(1); {call} }}\n"),
+            "'real'",
+        );
+    }
+}
+
+#[test]
+fn an_argument_captured_by_a_callback_uses_the_private_copy() {
+    for call in ["callback()", "lapply(1, callback)[[1]]"] {
+        assert_captured_code_uses_the_private_copy(
+            &format!(
+                "captured <- function(x, callback) {call}\nreader <- function(...) extdep::evaluate(Find(function(call) identical(call[[1]], as.name('captured')), sys.calls())[[2]])\nrun <- function() captured(linkdep::value(), reader)\n"
+            ),
+            "'real'",
+        );
+    }
 }
