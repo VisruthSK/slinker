@@ -250,25 +250,8 @@ impl Lookups {
     }
 }
 
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum FrameAccess {
-    #[default]
-    OwnCode,
-    UnknownCode,
-}
-
-impl FrameAccess {
-    pub(crate) fn label(self) -> &'static str {
-        match self {
-            Self::OwnCode => "own",
-            Self::UnknownCode => "unknown",
-        }
-    }
-}
-
 #[derive(Debug, Default, Clone)]
 pub struct OakParseContext {
-    frame: FrameAccess,
     lookups: Option<std::cell::RefCell<Lookups>>,
     shadowed_names: SharedNames,
     imports: Arc<NamespaceImports>,
@@ -277,7 +260,6 @@ pub struct OakParseContext {
 impl OakParseContext {
     pub fn new(shadowed_names: BTreeSet<BindingName>) -> Self {
         Self {
-            frame: FrameAccess::default(),
             lookups: None,
             shadowed_names: shadowed_names.into(),
             imports: Arc::default(),
@@ -289,20 +271,10 @@ impl OakParseContext {
         imports: Arc<NamespaceImports>,
     ) -> Self {
         Self {
-            frame: FrameAccess::default(),
             lookups: None,
             shadowed_names,
             imports,
         }
-    }
-
-    pub(crate) fn with_frame_access(mut self, frame: FrameAccess) -> Self {
-        self.frame = frame;
-        self
-    }
-
-    pub(crate) fn frame_access(&self) -> FrameAccess {
-        self.frame
     }
 
     #[cfg(test)]

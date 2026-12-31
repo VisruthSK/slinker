@@ -64,13 +64,13 @@ impl<P: PackageProvider> AnalyzerState<P> {
     }
 
     pub(super) fn finalize(self) -> Result<LinkIr> {
-        self.finalize_function_arguments()?;
-        self.finalize_private_options();
         self.finalize_syntax_observations();
         self.finalize_s4()?;
         self.finalize_external_callers()?;
         self.settle_member_calls()?;
-        self.settle_environment_writes();
+        self.settle_environments()?;
+        self.finalize_function_arguments()?;
+        self.finalize_private_options();
         self.finalize_process_observations()?;
         let root = self.root;
         let retained = self
@@ -698,6 +698,12 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     }
                 }
                 PendingRelocation::LoadedQuery { .. } => RelocationTarget::LoadedQuery,
+                PendingRelocation::AskedWhileRunning {
+                    question, linked, ..
+                } => RelocationTarget::AskedWhileRunning {
+                    question: *question,
+                    linked: linked.clone(),
+                },
                 PendingRelocation::InstalledQuery { check, .. } => {
                     RelocationTarget::InstalledQuery { check: *check }
                 }
