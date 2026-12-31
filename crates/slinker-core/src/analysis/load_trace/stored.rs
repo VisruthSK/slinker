@@ -222,6 +222,11 @@ impl<P: PackageProvider> Tracer<'_, P> {
         if owner == Owner::Base && SESSION_FACTS.contains(&name) {
             return Ok(Some(Value::base_data()));
         }
+        match (owner, name) {
+            (Owner::Base, ".GlobalEnv") => return Ok(Some(self.global().into())),
+            (Owner::Base, ".BaseNamespaceEnv") => return Ok(Some(self.base().into())),
+            _ => {}
+        }
         let key = (owner, BindingName::from(name));
         if let Some(known) = self.stored.get(&key) {
             return Ok(known.clone());

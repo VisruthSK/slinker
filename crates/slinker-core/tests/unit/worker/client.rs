@@ -35,7 +35,7 @@ fn worker_crash_context_identifies_exact_binding_request() {
 
     assert_eq!(
         request_context(&request),
-        "request 41 binding fixture::bad 1.0.0 abc123"
+        "request 41 binding bad of fixture 1.0.0 abc123"
     );
 }
 

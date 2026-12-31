@@ -43,6 +43,7 @@ computes_a_class <- c(
   "methods::S3Part<-",
   "methods::setDataPart",
   "methods::tryNew",
+  "parallel::mcfork",
   "stats::.preformat.ts",
   "stats::get_all_vars",
   "stats::glm",

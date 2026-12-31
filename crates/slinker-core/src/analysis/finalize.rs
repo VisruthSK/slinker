@@ -1256,9 +1256,19 @@ impl<P: PackageProvider> AnalyzerState<P> {
         Ok(idempotent)
     }
 
+    pub(super) fn in_name_order<'a>(
+        &self,
+        packages: impl IntoIterator<Item = &'a PackageId>,
+    ) -> Vec<PackageId> {
+        let mut packages = packages.into_iter().copied().collect::<Vec<_>>();
+        packages.sort_by_cached_key(|package| self.packages.name(*package));
+        packages
+    }
+
     fn finalize_load_hooks(&self, accepted_options: &[Span]) -> Result<()> {
         let mut hooks = Vec::new();
-        for package in self.encountered.lock().iter().copied().collect::<Vec<_>>() {
+        let encountered = self.encountered.lock().clone();
+        for package in self.in_name_order(&encountered) {
             if self.packages.role(package) == LinkedPackageRole::Linked
                 && self.image(package)?.index.lifecycle.on_load
             {

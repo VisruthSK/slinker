@@ -130,7 +130,7 @@ fn defining_binding<P: PackageProvider>(
         let Some(package) = state.packages.resolve(&package)? else {
             return Ok(current);
         };
-        current = (package, binding.clone());
+        current = (package, binding);
     }
     Ok(start)
 }
@@ -175,7 +175,7 @@ impl Methods {
                 waiting.extend(state.packages.resolve(package)?);
             }
         }
-        for package in methods.packages.clone() {
+        for package in state.in_name_order(&methods.packages) {
             methods.add_package(state, package, false)?;
         }
         for name in PLATFORM {

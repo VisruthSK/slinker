@@ -67,7 +67,7 @@ fn a_load_hook_may_read_the_session() {
         "file.mtime('hook')",
     ] {
         let fixture = fixture(&format!(
-            "state$read <- {read}; assign('status', 'ready', envir = environment(anchor))"
+            "state$read <- {read}; makeActiveBinding('status', function() 'ready', environment(anchor))"
         ));
         assert_success(&fixture.build(), read);
     }
@@ -93,7 +93,6 @@ fn a_load_hook_may_not_change_the_session() {
         ("traceback(1)", "traceback"),
         ("dump('anchor', '')", "dump"),
         (".NotYetUsed('a', error = FALSE)", ".NotYetUsed"),
-        ("methods::show(1)", "show"),
         ("utils::write.table(1)", "write.table"),
         ("utils::write.csv(1)", "write.csv"),
         ("utils::timestamp()", "timestamp"),
@@ -110,6 +109,17 @@ fn a_load_hook_may_not_change_the_session() {
         ("assign('hook', 1, envir = globalenv())", "assign"),
         ("assign('hook', 1, envir = .GlobalEnv)", "assign"),
     ]);
+}
+
+#[test]
+fn a_load_hook_may_not_show_an_object() {
+    let result = fixture("methods::show(1)").build();
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(!result.status.success());
+    assert!(
+        stderr.contains("slinker cannot follow: `methods::show(1)`"),
+        "{stderr}"
+    );
 }
 
 #[test]

@@ -651,7 +651,7 @@ fn load_hook_that_enters_compiled_code_able_to_run_r_blocks() {
     );
     if !stderr.contains(UNAUDITED_R) {
         assert!(stderr.contains("Linked load hook runs"), "{stderr}");
-        assert!(stderr.contains("Rf_eval"), "{stderr}");
+        assert!(stderr.contains("`.Call(C_run, environment())`"), "{stderr}");
     }
 }
 
@@ -673,20 +673,26 @@ fn a_load_hook_runs_methods_for_the_classes_its_c_code_declares() {
     )
     .unwrap();
     fs::write(fixture.root.join("R/code.R"), "use <- function() run()\n").unwrap();
-    for (facts, blocks) in [
-        ("", true),
-        (r#","returned_classes":["noisy"]"#, true),
-        (r#","returned_classes":["quiet"]"#, false),
-        (r#","returned_classes":[]"#, false),
+    for (facts, blocker) in [
+        ("", Some("cannot follow: `sapply(.Call(C_zero), identity)`")),
+        (
+            r#","returned_classes":["noisy"]"#,
+            Some("Linked load hook runs `cat`"),
+        ),
+        (r#","returned_classes":["quiet"]"#, None),
+        (r#","returned_classes":[]"#, None),
     ] {
         let result = fixture.build_declaring(facts);
         let stderr = String::from_utf8_lossy(&result.stderr);
-        assert_eq!(
-            stderr.contains("Linked load hook runs `cat`"),
-            blocks,
+        assert!(
+            blocker.is_none_or(|blocker| stderr.contains(blocker)),
             "{facts}: {stderr}"
         );
-        assert_eq!(result.status.success(), !blocks, "{facts}: {stderr}");
+        assert_eq!(
+            result.status.success(),
+            blocker.is_none(),
+            "{facts}: {stderr}"
+        );
         if fixture.output.exists() {
             fs::remove_dir_all(&fixture.output).unwrap();
         }
