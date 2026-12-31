@@ -1,6 +1,6 @@
 use crate::ir::ObjectStep;
 use crate::package::{
-    BindingImage, BindingName, DataSetId, DataStorage, DatasetName, Digest, DispatchObservation,
+    BindingImage, BindingName, CallableObservation, DataSetId, DataStorage, DatasetName, Digest,
     EnvironmentLabel, ExportMap, ImportSpec, NativeComponent, ObjectIssue, PackageName,
     PrivateEnvironmentImage, S3Registration, S4Directives,
 };
@@ -171,7 +171,7 @@ pub enum WorkerRequest {
         package: PackageSpec,
         names: Vec<BindingName>,
     },
-    DispatchGenerics {
+    ObserveCallable {
         request_id: u64,
         package: Option<PackageSpec>,
         name: BindingName,
@@ -240,9 +240,9 @@ pub enum WorkerResponse {
         request_id: u64,
         bindings: Vec<WorkerBinding>,
     },
-    DispatchGenerics {
+    ObserveCallable {
         request_id: u64,
-        observation: DispatchObservation,
+        observation: CallableObservation,
     },
     DataLibrary {
         request_id: u64,
@@ -280,7 +280,7 @@ impl WorkerResponse {
             | Self::PackageIndex { request_id, .. }
             | Self::Binding { request_id, .. }
             | Self::Bindings { request_id, .. }
-            | Self::DispatchGenerics { request_id, .. }
+            | Self::ObserveCallable { request_id, .. }
             | Self::DataLibrary { request_id, .. }
             | Self::DatasetInspection { request_id, .. }
             | Self::Payloads { request_id, .. }
@@ -299,7 +299,7 @@ impl WorkerRequest {
             | Self::BindingBatch { package, .. }
             | Self::InspectDataset { package, .. }
             | Self::DataLibrary { package, .. } => vec![package],
-            Self::DispatchGenerics { package, .. } => package.iter().collect(),
+            Self::ObserveCallable { package, .. } => package.iter().collect(),
             Self::RegisterImages { packages, .. } => packages.iter().collect(),
             Self::SerializePayloads {
                 namespaces,
@@ -323,7 +323,7 @@ impl WorkerRequest {
             | Self::Binding { request_id, .. }
             | Self::BindingBatch { request_id, .. }
             | Self::InspectDataset { request_id, .. }
-            | Self::DispatchGenerics { request_id, .. }
+            | Self::ObserveCallable { request_id, .. }
             | Self::DataLibrary { request_id, .. }
             | Self::SerializePayloads { request_id, .. }
             | Self::ValidateSyntax { request_id, .. }

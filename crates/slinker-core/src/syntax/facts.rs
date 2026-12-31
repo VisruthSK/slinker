@@ -54,6 +54,7 @@ pub struct PackageRef {
     pub internal: bool,
     pub guards: Vec<PackageGuard>,
     pub argument_of: Vec<TextRange>,
+    pub is_in_formula: bool,
     pub span: TextRange,
 }
 

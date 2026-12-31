@@ -1,4 +1,4 @@
-use super::arguments::matched_arg_index;
+use super::arguments::{matched_arg_index, matched_function_formals};
 use super::diagnostic::RejectCode;
 use super::s4::FunctionUse;
 use super::state::AnalyzerState;
@@ -8,8 +8,8 @@ use crate::package::{
     PackageProvider,
 };
 use crate::syntax::{
-    CallSite, CalleeKind, OakParser, ParsedRFile, QualifiedCall, SourceId, SourceKey, Sources,
-    Span, StaticArg,
+    CallSite, CalledFunction, CalleeKind, FunctionOrigin, OakParser, ParsedExpression, ParsedRFile,
+    QualifiedCall, SourceId, SourceKey, Sources, Span, StaticArg,
 };
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -472,6 +472,9 @@ impl<P: PackageProvider> AnalyzerState<P> {
         };
         self.add_calls(&place, &parsed, &closure.source, &mut facts.uses)?;
         self.add_values(&place, &parsed, &mut facts.uses)?;
+        if parsed.expressions.iter().any(calls_an_unknown_function) {
+            facts.uses.push(FrameUse::CallsAbove);
+        }
         Ok(facts)
     }
 
@@ -725,6 +728,39 @@ impl<P: PackageProvider> AnalyzerState<P> {
 
     fn base_function(&self, name: &str) -> Option<Found> {
         self.packages.is_base_binding(name).then_some(Found::Base)
+    }
+}
+
+fn calls_an_unknown_function(expression: &ParsedExpression) -> bool {
+    !expression.member_calls.is_empty()
+        || expression.calls.iter().any(|call| {
+            let calls_a_local = call.callee_kind != CalleeKind::DefinitelyExternal
+                && !call.callee_functions.as_deref().is_some_and(|functions| {
+                    functions.iter().all(|function| {
+                        matches!(function, CalledFunction::Written(FunctionOrigin::Literal))
+                    })
+                });
+            calls_a_local || applies_a_local(call, &expression.parameters)
+        })
+}
+
+fn applies_a_local(call: &CallSite, parameters: &[Atom]) -> bool {
+    let (formals, function): (&[&str], _) = match call.callee.as_str() {
+        "do.call" => (&["what", "args", "quote", "envir"], "what"),
+        "match.fun" => (&["FUN", "descend"], "FUN"),
+        callee => match matched_function_formals(callee) {
+            Some(formals) => formals,
+            None => return false,
+        },
+    };
+    let Some(argument) = matched_arg_index(call, formals, function) else {
+        return true;
+    };
+    let argument = &call.arguments[argument];
+    match &argument.value {
+        Some(StaticArg::Symbol(name)) => argument.binding.is_some() || parameters.contains(name),
+        Some(_) => false,
+        None => !argument.is_function_literal,
     }
 }
 

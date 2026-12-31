@@ -33,8 +33,9 @@ Linked code keeps `pkg::f` and `pkg:::f` as written, so errors, function bodies 
 The private operators are found only by code that runs under a Linked namespace, so some calls are rewritten to name the private runtime directly:
 
 - every call in the Root, whose errors and function bodies therefore show the rewritten text;
-- a call written in an argument to an External function, to a function slinker cannot identify, or to `eval()`, `evalq()`, `local()`, `with()`, `within()` or `delayedAssign()`, which may evaluate the argument somewhere else;
-- a call written in an argument to a Linked function that may read the argument's code: it takes `...`, uses `substitute()`, `match.call()`, `sys.call()`, `environment()` or `parent.frame()`, dispatches to methods, or calls a function that may read its caller's frame or call. An argument to a function defined inside the calling function counts too;
+- a call written in an argument to an External function or to a function slinker cannot identify;
+- a call written in an argument to a function or operator of base, stats, utils or methods that passes the argument's code on, except inside a formula. Functions that dispatch to methods, such as `format()`, `c()`, `length()`, `[` and `+`, do so, and so do `local()`, `with()`, `lapply()` and others. Slinker works this out from the installed R;
+- a call written in an argument to a Linked function that may read the argument's code: it takes `...`, uses `substitute()`, `match.call()`, `sys.call()`, `environment()` or `parent.frame()`, dispatches to methods, calls a function it is given, or calls a function that may read its caller's frame or call. An argument to a function defined inside the calling function counts too;
 - a call to a Linked function that may read its own call: it uses `match.call()` or `sys.call()`, dispatches to methods, or calls such a function;
 - a call in a function whose environment does not lead to a Linked namespace.
 

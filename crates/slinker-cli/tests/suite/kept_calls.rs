@@ -29,7 +29,7 @@ fn assert_same_beside_another_linkbase(run: &str, expected: &str) {
 #[test]
 fn errors_from_linked_code_show_the_call_as_written() {
     assert_same_beside_another_linkbase(
-        "shown <- function(e) deparse(conditionCall(e))\nrun <- function() c(tryCatch(linkbase::bad(1), error = shown), tryCatch(linkbase:::hidden(2), error = shown))\n",
+        "shown <- function(e) deparse(conditionCall(e))\nrun <- function() { first <- tryCatch(linkbase::bad(1), error = shown); second <- tryCatch(linkbase:::hidden(2), error = shown); c(first, second) }\n",
         "c('linkbase::bad(1)', 'linkbase:::hidden(2)')",
     );
 }

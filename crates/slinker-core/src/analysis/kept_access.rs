@@ -3,7 +3,7 @@ use super::caller_frames::{Found, Function};
 use super::resolution::{BindingTarget, Resolution};
 use super::state::{AnalyzerState, ParsedSite};
 use crate::Result;
-use crate::package::{EnvironmentLabel, PackageId, PackageImage, PackageProvider};
+use crate::package::{DispatchCallee, EnvironmentLabel, PackageId, PackageImage, PackageProvider};
 use crate::syntax::{CallSite, PackageRef, ParsedExpression};
 use std::collections::HashSet;
 
@@ -28,7 +28,9 @@ impl<P: PackageProvider> AnalyzerState<P> {
         }
         for receiver in &reference.argument_of {
             let evaluates_in_caller = match expression.calls.spanning(*receiver) {
-                Some(call) => self.evaluates_arguments_in_caller(site, call)?,
+                Some(call) => {
+                    self.evaluates_arguments_in_caller(site, call, reference.is_in_formula)?
+                }
                 None => false,
             };
             if !evaluates_in_caller {
@@ -86,7 +88,12 @@ impl<P: PackageProvider> AnalyzerState<P> {
         !self.is_root(package) && !self.packages.is_external(package)
     }
 
-    fn evaluates_arguments_in_caller(&self, site: ParsedSite<'_>, call: &CallSite) -> Result<bool> {
+    fn evaluates_arguments_in_caller(
+        &self,
+        site: ParsedSite<'_>,
+        call: &CallSite,
+        is_in_formula: bool,
+    ) -> Result<bool> {
         let resolved = self.resolved_call(
             site.source,
             site.package,
@@ -97,11 +104,31 @@ impl<P: PackageProvider> AnalyzerState<P> {
         Ok(match resolved.callee() {
             ResolvedCallee::Local | ResolvedCallee::Conditional(_) => false,
             ResolvedCallee::Established { target, name } => match target {
-                Resolution::Static(BindingTarget::Base) => !takes_an_environment(name.as_str()),
-                Resolution::Static(BindingTarget::External { package, .. }) => matches!(
-                    self.packages.name(*package).as_str(),
-                    "stats" | "utils" | "methods"
-                ),
+                Resolution::Static(BindingTarget::Base) if is_in_formula => {
+                    !takes_an_environment(name.as_str())
+                }
+                Resolution::Static(BindingTarget::Base) => {
+                    let binding = name.as_str();
+                    !self
+                        .packages
+                        .observe_callable(DispatchCallee::Base { binding })?
+                        .exposes_arguments
+                }
+                Resolution::Static(BindingTarget::External { package, binding })
+                    if matches!(
+                        self.packages.name(*package).as_str(),
+                        "stats" | "utils" | "methods"
+                    ) =>
+                {
+                    is_in_formula
+                        || !self
+                            .packages
+                            .observe_callable(DispatchCallee::Package {
+                                package: *package,
+                                binding,
+                            })?
+                            .exposes_arguments
+                }
                 Resolution::Static(
                     BindingTarget::Namespace { package, binding }
                     | BindingTarget::Imported { package, binding },

@@ -193,13 +193,48 @@ fn calls_receiving(access: &RNamespaceExpression) -> Vec<TextRange> {
             AnyRExpression::RCall(call) => call
                 .arguments()
                 .is_ok_and(|arguments| node_range(&arguments).start <= start),
-            AnyRExpression::RBinaryExpression(binary) => binary.operator().is_ok_and(|operator| {
-                matches!(operator.kind(), RSyntaxKind::PIPE | RSyntaxKind::SPECIAL)
-            }),
+            AnyRExpression::RBinaryExpression(binary) => binary
+                .operator()
+                .is_ok_and(|operator| !is_syntax_only(operator.kind())),
+            AnyRExpression::RUnaryExpression(unary) => unary
+                .operator()
+                .is_ok_and(|operator| !is_syntax_only(operator.kind())),
+            AnyRExpression::RSubset(_)
+            | AnyRExpression::RSubset2(_)
+            | AnyRExpression::RExtractExpression(_) => true,
             _ => false,
         })
         .map(|ancestor| node_range(&ancestor))
         .collect()
+}
+
+fn is_syntax_only(operator: RSyntaxKind) -> bool {
+    matches!(
+        operator,
+        RSyntaxKind::ASSIGN
+            | RSyntaxKind::ASSIGN_RIGHT
+            | RSyntaxKind::SUPER_ASSIGN
+            | RSyntaxKind::SUPER_ASSIGN_RIGHT
+            | RSyntaxKind::EQUAL
+            | RSyntaxKind::AND2
+            | RSyntaxKind::OR2
+            | RSyntaxKind::TILDE
+    )
+}
+
+fn is_in_formula(access: &RNamespaceExpression) -> bool {
+    access
+        .syntax()
+        .ancestors()
+        .filter_map(AnyRExpression::cast)
+        .any(|ancestor| {
+            let operator = match &ancestor {
+                AnyRExpression::RBinaryExpression(binary) => binary.operator(),
+                AnyRExpression::RUnaryExpression(unary) => unary.operator(),
+                _ => return false,
+            };
+            operator.is_ok_and(|operator| operator.kind() == RSyntaxKind::TILDE)
+        })
 }
 
 pub(super) fn namespace_access_facts(
@@ -251,6 +286,7 @@ pub(super) fn namespace_access_facts(
             internal,
             guards: Vec::new(),
             argument_of: calls_receiving(&namespace),
+            is_in_formula: is_in_formula(&namespace),
             span: TextRange::new(start, access_end),
         });
 
