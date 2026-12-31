@@ -21,6 +21,7 @@ use std::sync::Arc;
 use value::{Closure, DispatchClasses, Owner, Part, Value};
 
 const TRACED_CALLS: usize = 2_500;
+const PLATFORM_CALLS: usize = 300;
 const TRACED_STEPS: usize = 4_000_000;
 const PASSES: usize = 40;
 const STACK_BYTES: usize = 1 << 30;
@@ -37,6 +38,7 @@ type Traced<T> = std::result::Result<T, Stop>;
 enum Stop {
     Failed(crate::Error),
     TooLong { route: Vec<Atom> },
+    PlatformTooLong,
     Restart,
 }
 
@@ -167,7 +169,9 @@ struct Tracer<'a, P: PackageProvider> {
     code: HashMap<(Owner, SourceKey, Atom), Option<Code>>,
     private_environments: HashMap<(PackageId, EnvironmentLabel), Arc<PrivateEnvironmentImage>>,
     looks_up_names: HashMap<(Owner, BindingName), bool>,
-    answers_from_its_arguments: HashMap<BindingName, bool>,
+    summarized: HashSet<BindingName>,
+    too_long: HashSet<(BindingName, Option<SpanKey>)>,
+    platform_calls_left: Option<usize>,
     options: BTreeMap<Atom, Value>,
     any_option_may_be_set: bool,
     frames: Vec<Frame>,
@@ -235,6 +239,7 @@ impl<P: PackageProvider + Sync> AnalyzerState<P> {
                 Ok(()) => return Ok(tracer.finish(None)),
                 Err(Stop::Failed(error)) => return Err(error),
                 Err(Stop::TooLong { route }) => return Ok(tracer.finish(Some(route))),
+                Err(Stop::PlatformTooLong) => return Ok(tracer.finish(Some(Vec::new()))),
                 Err(Stop::Restart) => {
                     classes = tracer.domain.0;
                     packages = tracer.found_packages;
@@ -278,7 +283,9 @@ impl<'a, P: PackageProvider> Tracer<'a, P> {
             code: HashMap::new(),
             private_environments: HashMap::new(),
             looks_up_names: HashMap::new(),
-            answers_from_its_arguments: HashMap::new(),
+            summarized: HashSet::new(),
+            too_long: HashSet::new(),
+            platform_calls_left: None,
             options: BTreeMap::new(),
             any_option_may_be_set: false,
             frames: Vec::new(),

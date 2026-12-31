@@ -3,7 +3,7 @@ use super::dispatch::{Fallback, Generic, dispatches_internally};
 use super::environment::{Argument, Content, EnvironmentId, Openness, Place, Promise};
 use super::evaluate::quoted;
 use super::value::{Contents, Object, Owner, Part, Truth, Value};
-use super::{Cover, Finding, Traced, Tracer};
+use super::{Cover, Finding, Logged, PLATFORM_CALLS, Stop, Traced, Tracer, span_key};
 use crate::analysis::arguments::affects_or_reads_the_session;
 use crate::base_classes::CLASSLESS;
 use crate::package::{
@@ -155,15 +155,79 @@ impl<P: PackageProvider> Tracer<'_, P> {
         if affects_or_reads_the_session(&platform, name) {
             return self.session_effect(name, arguments);
         }
-        if self.are_constants(arguments)? && self.answers_from_its_arguments(owner, name)? {
-            return self.follow(owner, name, arguments, caller, site, dispatched);
+        let summary = if self.looks_up_names(owner, name)? {
+            None
+        } else {
+            self.untouched_by_packages(name, arguments)?
+        };
+        if let Some(summary) = summary {
+            if self.summarized.contains(name) || !self.are_unclassed(arguments)? {
+                return Ok(summary);
+            }
+            let mark = self.log.len();
+            let followed = self.follow_briefly(owner, name, arguments, caller, site, dispatched)?;
+            let has_findings = self.log[mark..]
+                .iter()
+                .any(|entry| matches!(entry, Logged::Finding(..)));
+            if let Some(value) = followed.filter(|_| !has_findings) {
+                return Ok(value);
+            }
+            self.forget_failed_branch(mark);
+            self.summarized.insert(name.clone());
+            return Ok(summary);
         }
-        if !self.looks_up_names(owner, name)?
-            && let Some(value) = self.untouched_by_packages(name, arguments)?
-        {
-            return Ok(value);
+        let called_at = (name.clone(), self.linked_site().as_ref().map(span_key));
+        if !self.too_long.contains(&called_at) {
+            let followed = self.follow_briefly(owner, name, arguments, caller, site, dispatched)?;
+            if let Some(value) = followed {
+                return Ok(value);
+            }
+            self.too_long.insert(called_at);
         }
-        self.follow(owner, name, arguments, caller, site, dispatched)
+        self.argument_values(arguments)?;
+        self.unknown_call(arguments, site)
+    }
+
+    fn follow_briefly(
+        &mut self,
+        owner: Owner,
+        name: &BindingName,
+        arguments: &[Argument],
+        caller: EnvironmentId,
+        site: &Site,
+        dispatched: Option<Dispatched>,
+    ) -> Traced<Option<Value>> {
+        if self.platform_calls_left.is_some() {
+            return self
+                .follow(owner, name, arguments, caller, site, dispatched)
+                .map(Some);
+        }
+        self.platform_calls_left = Some(PLATFORM_CALLS);
+        let mark = self.log.len();
+        let counts = (
+            self.handlers,
+            self.cleanups,
+            self.alternatives,
+            self.exits,
+            self.exits_elsewhere,
+        );
+        let followed = self.follow(owner, name, arguments, caller, site, dispatched);
+        self.platform_calls_left = None;
+        match followed {
+            Err(Stop::PlatformTooLong) => {
+                (
+                    self.handlers,
+                    self.cleanups,
+                    self.alternatives,
+                    self.exits,
+                    self.exits_elsewhere,
+                ) = counts;
+                self.dispatching = None;
+                self.forget_failed_branch(mark);
+                Ok(None)
+            }
+            followed => followed.map(Some),
+        }
     }
 
     fn follow(
@@ -338,72 +402,14 @@ impl<P: PackageProvider> Tracer<'_, P> {
         Some(list)
     }
 
-    fn are_constants(&mut self, arguments: &[Argument]) -> Traced<bool> {
+    fn are_unclassed(&mut self, arguments: &[Argument]) -> Traced<bool> {
         for argument in arguments {
-            match argument.content {
-                Content::AnyNumberOf(_) => return Ok(false),
-                Content::Empty => continue,
-                Content::Waiting(_) | Content::Known(_) => {}
-            }
             let value = self.argument_value(argument)?;
-            if value.is_impossible() || self.constants_of(&value).is_none() {
+            if value.may_be_anything() || !self.domain.is_unclassed(&value) {
                 return Ok(false);
             }
         }
         Ok(true)
-    }
-
-    fn answers_from_its_arguments(&mut self, owner: Owner, name: &BindingName) -> Traced<bool> {
-        if owner != Owner::Base {
-            return Ok(false);
-        }
-        if let Some(known) = self.answers_from_its_arguments.get(name) {
-            return Ok(*known);
-        }
-        self.answers_from_its_arguments.insert(name.clone(), true);
-        let answers = match self.installed_function(owner, name)? {
-            Some(closure) => {
-                let mut calls = BTreeSet::new();
-                let mut internals = BTreeSet::new();
-                called_names(&closure.code.body, &mut calls, &mut internals);
-                for parameter in &closure.code.parameters {
-                    if let Some(default) = &parameter.default {
-                        called_names(default, &mut calls, &mut internals);
-                    }
-                }
-                let target = self.state.packages.target_environment();
-                let mut answers = internals.iter().all(|name| {
-                    crate::package::is_settled(target, BaseFunctionKind::Internal, name)
-                });
-                for called in calls {
-                    answers = answers && self.is_settled_call(&called)?;
-                }
-                answers
-            }
-            None => false,
-        };
-        self.answers_from_its_arguments
-            .insert(name.clone(), answers);
-        Ok(answers)
-    }
-
-    fn is_settled_call(&mut self, name: &Atom) -> Traced<bool> {
-        if FORMS.contains(&name.as_str())
-            || matches!(
-                name.as_str(),
-                "stop" | "warning" | "inherits" | "identical" | "match.arg" | "structure"
-            )
-        {
-            return Ok(true);
-        }
-        if self.primitive_name(name)?.is_some() {
-            return Ok(crate::package::is_settled(
-                self.state.packages.target_environment(),
-                BaseFunctionKind::Primitive,
-                name,
-            ));
-        }
-        self.answers_from_its_arguments(Owner::Base, &name.as_str().into())
     }
 
     pub(super) fn constant_call(
@@ -772,6 +778,22 @@ impl<P: PackageProvider> Tracer<'_, P> {
             let matched = self.matched(&["x", "ns"], arguments);
             return self.exported(&matched, "ns", "x").map(Some);
         }
+        if package == "utils" && name == "packageVersion" {
+            let is_impossible = self
+                .argument_values(arguments)?
+                .iter()
+                .any(Value::is_impossible);
+            return Ok(Some(if is_impossible {
+                Value::impossible()
+            } else {
+                Part::Object(Arc::new(Object {
+                    classes: vec!["package_version".into(), "numeric_version".into()],
+                    contents: Contents::Unlisted(Value::plain()),
+                    attributes: Value::impossible(),
+                }))
+                .into()
+            }));
+        }
         if package != "base" {
             return Ok(None);
         }
@@ -939,7 +961,12 @@ impl<P: PackageProvider> Tracer<'_, P> {
                 let right = given!(matched, "y", Value::unknown());
                 match self.are_identical(&left, &right) {
                     Some(answer) => Value::logical(answer),
-                    None if self.are_constants(arguments)? => return Ok(None),
+                    None if [&left, &right]
+                        .iter()
+                        .all(|value| self.constants_of(value).is_some()) =>
+                    {
+                        return Ok(None);
+                    }
                     None => Value::either(),
                 }
             }
@@ -2317,43 +2344,6 @@ pub(super) fn evaluated(value: &StoredValue) -> Value {
         | ValueData::Primitive(_)
         | ValueData::Environment(_) => Value::unknown(),
         _ => known.clone().into(),
-    }
-}
-
-fn called_names(code: &Code, calls: &mut BTreeSet<Atom>, internals: &mut BTreeSet<Atom>) {
-    let Code::Call(call) = code else {
-        return;
-    };
-    let is_internal = matches!(&call.function, Code::Name(name) if name == ".Internal");
-    if let Code::Name(name) | Code::Character(Some(name)) = &call.function {
-        calls.insert(name.clone());
-        if matches!(name.as_str(), "<-" | "=" | "<<-")
-            && let Some(Code::Call(target)) = call
-                .arguments
-                .first()
-                .and_then(|argument| argument.value.as_ref())
-            && let Code::Name(replaced) = &target.function
-        {
-            calls.insert(format!("{replaced}<-").into());
-        }
-    } else {
-        calls.insert("a computed function".into());
-    }
-    for argument in &call.arguments {
-        match &argument.value {
-            Some(Code::Call(inner)) if is_internal => {
-                if let Code::Name(name) = &inner.function {
-                    internals.insert(name.clone());
-                }
-                for argument in &inner.arguments {
-                    if let Some(code) = &argument.value {
-                        called_names(code, calls, internals);
-                    }
-                }
-            }
-            Some(code) => called_names(code, calls, internals),
-            None => {}
-        }
     }
 }
 

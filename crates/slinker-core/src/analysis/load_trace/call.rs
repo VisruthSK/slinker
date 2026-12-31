@@ -566,7 +566,19 @@ impl<P: PackageProvider> Tracer<'_, P> {
             }
             return Ok(self.frames[id.0].returned.clone());
         }
+        if self.is_platform(owner)
+            && let Some(left) = &mut self.platform_calls_left
+        {
+            *left = left.checked_sub(1).ok_or(Stop::PlatformTooLong)?;
+        }
         self.run_frame(id, closure, enclosing)
+    }
+
+    fn is_platform(&self, owner: Owner) -> bool {
+        match owner {
+            Owner::Base => true,
+            Owner::Package(package) => self.state.packages.is_platform(package),
+        }
     }
 
     fn run_frame(
