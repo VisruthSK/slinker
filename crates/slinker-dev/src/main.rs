@@ -1,7 +1,6 @@
 mod census;
 mod fixture;
 mod guarded;
-mod load;
 
 use clap::{Args, Parser, Subcommand};
 use fixture::{R, export_directive, exports, write_package};
@@ -39,19 +38,13 @@ enum Task {
     },
     /// Count what blocks a package that uses PKG::FUNCTION, against the last run
     Blockers(Targets),
-    /// Show what a package's load hook reaches, and what ignoring edges would clear
+    /// Show what blocks a package's load hook, with the calls that lead there
     Load {
         #[command(flatten)]
         target: Target,
-        /// Ignore these edges: 'cli::err>*'
-        #[arg(long = "cut", value_name = "FROM>TO")]
-        cuts: Vec<load::Cut>,
-        /// List every node still reached after all cuts
+        /// List every function the load hooks call
         #[arg(long)]
-        nodes: bool,
-        /// Show a shortest path from a load hook to this node after all cuts
-        #[arg(long = "why", value_name = "NODE")]
-        why: Vec<String>,
+        called: bool,
     },
     /// Compare original and generated behavior with the dependency absent, and with a decoy of it installed or loaded
     Probe {
@@ -154,12 +147,7 @@ fn run(task: Task) -> Result<bool> {
                 .args(arguments),
         ),
         Task::Blockers(targets) => blockers(&targets),
-        Task::Load {
-            target,
-            cuts,
-            nodes,
-            why,
-        } => load(&target, &cuts, nodes, &why),
+        Task::Load { target, called } => load(&target, called),
         Task::Probe {
             dep,
             dep2,
@@ -260,7 +248,7 @@ struct Checked {
     run: Run,
     document: Value,
     errors: String,
-    graph: Value,
+    load_trace: Value,
 }
 
 fn check_use(
@@ -280,14 +268,15 @@ fn check_use(
         &format!("importFrom({package}, {function})\nexport(use)\n"),
         &format!("use <- function(...) {function}(...)\n"),
     )?;
-    let [stdout, stderr, graph] = ["stdout", "stderr", "graph"].map(|name| work.path().join(name));
+    let [stdout, stderr, load_trace] =
+        ["stdout", "stderr", "load-trace"].map(|name| work.path().join(name));
     let default_cache = state().join("cache");
     let run = guarded::run(
         Command::new(program)
             .args(["check", "--json"])
             .args(flags)
             .arg(&root)
-            .env("SLINKER_LOAD_GRAPH", &graph)
+            .env("SLINKER_LOAD_TRACE", &load_trace)
             .env("SLINKER_CACHE_DIR", cache.unwrap_or(&default_cache)),
         &stdout,
         &stderr,
@@ -299,7 +288,7 @@ fn check_use(
         run,
         document: serde_json::from_str(&read(&stdout)).unwrap_or_default(),
         errors: read(&stderr),
-        graph: serde_json::from_str(&read(&graph)).unwrap_or_default(),
+        load_trace: serde_json::from_str(&read(&load_trace)).unwrap_or_default(),
     })
 }
 
@@ -392,21 +381,22 @@ fn blockers(targets: &Targets) -> Result<bool> {
     Ok(all_finished)
 }
 
-fn load(target: &Target, cuts: &[load::Cut], nodes: bool, why: &[String]) -> Result<bool> {
+fn load(target: &Target, called: bool) -> Result<bool> {
     let checked = check_use(&slinker()?, &target.target, &target.flags, None)?;
     found_blockers(&checked)?;
-    let graph = load::LoadGraph::read(&checked.graph).ok_or("slinker wrote no load graph")?;
-    load::report(&graph, cuts);
-    if nodes {
-        println!("\nreached after all cuts:");
-        for label in graph.reached_labels(cuts) {
-            println!("  {label}");
-        }
+    let listed = |kind: &str| {
+        checked.load_trace[kind]
+            .as_array()
+            .map(|entries| entries.iter().filter_map(Value::as_str).collect::<Vec<_>>())
+            .ok_or("slinker wrote no load trace")
+    };
+    for finding in listed("findings")? {
+        println!("{finding}");
     }
-    for label in why {
-        match graph.path_to(cuts, label) {
-            Some(path) => println!("\n{}", path.join(" > ")),
-            None => println!("\n{label} is not reached"),
+    if called {
+        println!("\ncalled:");
+        for function in listed("called")? {
+            println!("  {function}");
         }
     }
     Ok(true)
