@@ -34,10 +34,12 @@ The private operators are found only by code that runs under a Linked namespace,
 
 - every call in the Root, whose errors and function bodies therefore show the rewritten text;
 - a call written in an argument to an External function or to a function slinker cannot identify;
-- a call written in an argument to a function or operator of base, stats, utils or methods that passes the argument's code on, except inside a formula. Functions that dispatch to methods, such as `format()`, `c()`, `length()`, `[` and `+`, do so, and so do `local()`, `with()`, `lapply()` and others. Slinker works this out from the installed R;
+- a call written in an argument to a function or operator of base, stats, utils or methods that passes the argument's code on. Functions that dispatch to methods, such as `format()`, `c()`, `length()`, `[` and `+`, do so, and so do `local()`, `with()`, `lapply()` and others. Slinker works this out from the installed R;
 - a call written in an argument to a Linked function that may read the argument's code: it takes `...`, uses `substitute()`, `match.call()`, `sys.call()`, `environment()` or `parent.frame()`, dispatches to methods, calls a function it is given, or calls a function that may read its caller's frame or call. An argument to a function defined inside the calling function counts too;
 - a call to a Linked function that may read its own call: it uses `match.call()` or `sys.call()`, dispatches to methods, or calls such a function;
 - a call in a function whose environment does not lead to a Linked namespace.
+
+A call inside a formula in Linked code keeps its text, because model terms and coefficients take their names from it. A formula carries the environment it was written in, so modeling functions find the private copy there. The rare exception is a function that takes the formula's code and runs it outside the Linked package: it may not find the private copy, and then uses an installed one or fails.
 
 Other code that names a Linked namespace, including its own (`asNamespace("pkg")`, `requireNamespace("pkg")`), is rewritten to the private namespace. A payload closure containing such a site is rebuilt from its rewritten source and replaces the original in its binding before the payload is serialized; the build blocks if the closure sits inside a list or attribute, or if the original is still referenced from anywhere else in a payload. A computed name that resolves to the Linked package itself is a dynamic namespace target.
 

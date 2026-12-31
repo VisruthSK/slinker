@@ -22,15 +22,18 @@ impl<P: PackageProvider> AnalyzerState<P> {
     ) -> Result<AccessText> {
         if self.is_root(site.package)
             || !self.reaches_a_linked_namespace(site.image, site.lexical_environment)?
-            || self.may_name_itself_in_a_captured_call(site.package, reference)?
         {
+            return Ok(AccessText::Rewritten);
+        }
+        if reference.is_in_formula {
+            return Ok(AccessText::Kept);
+        }
+        if self.may_name_itself_in_a_captured_call(site.package, reference)? {
             return Ok(AccessText::Rewritten);
         }
         for receiver in &reference.argument_of {
             let evaluates_in_caller = match expression.calls.spanning(*receiver) {
-                Some(call) => {
-                    self.evaluates_arguments_in_caller(site, call, reference.is_in_formula)?
-                }
+                Some(call) => self.evaluates_arguments_in_caller(site, call)?,
                 None => false,
             };
             if !evaluates_in_caller {
@@ -88,12 +91,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
         !self.is_root(package) && !self.packages.is_external(package)
     }
 
-    fn evaluates_arguments_in_caller(
-        &self,
-        site: ParsedSite<'_>,
-        call: &CallSite,
-        is_in_formula: bool,
-    ) -> Result<bool> {
+    fn evaluates_arguments_in_caller(&self, site: ParsedSite<'_>, call: &CallSite) -> Result<bool> {
         let resolved = self.resolved_call(
             site.source,
             site.package,
@@ -104,9 +102,6 @@ impl<P: PackageProvider> AnalyzerState<P> {
         Ok(match resolved.callee() {
             ResolvedCallee::Local | ResolvedCallee::Conditional(_) => false,
             ResolvedCallee::Established { target, name } => match target {
-                Resolution::Static(BindingTarget::Base) if is_in_formula => {
-                    !takes_an_environment(name.as_str())
-                }
                 Resolution::Static(BindingTarget::Base) => {
                     let binding = name.as_str();
                     !self
@@ -120,14 +115,13 @@ impl<P: PackageProvider> AnalyzerState<P> {
                         "stats" | "utils" | "methods"
                     ) =>
                 {
-                    is_in_formula
-                        || !self
-                            .packages
-                            .observe_callable(DispatchCallee::Package {
-                                package: *package,
-                                binding,
-                            })?
-                            .exposes_arguments
+                    !self
+                        .packages
+                        .observe_callable(DispatchCallee::Package {
+                            package: *package,
+                            binding,
+                        })?
+                        .exposes_arguments
                 }
                 Resolution::Static(
                     BindingTarget::Namespace { package, binding }
@@ -141,11 +135,4 @@ impl<P: PackageProvider> AnalyzerState<P> {
             },
         })
     }
-}
-
-fn takes_an_environment(function: &str) -> bool {
-    matches!(
-        function,
-        "eval" | "evalq" | "local" | "with" | "within" | "delayedAssign"
-    )
 }
