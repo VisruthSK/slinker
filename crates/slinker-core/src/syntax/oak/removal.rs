@@ -3,7 +3,9 @@ use super::context::OakParseContext;
 use super::declarations::{Declarations, callable_name, declaration_call};
 use super::enclosures::modified_name;
 use super::environments::literal_names;
-use super::{ast_span, callee_kind, fetches_functions_by_name, syntax_callee, text_offset};
+use super::{
+    LiveUse, ast_span, callee_kind, fetches_functions_by_name, syntax_callee, text_offset,
+};
 use crate::syntax::facts::{CalleeKind, SemanticIssue, SemanticIssueKind, StaticArg};
 use crate::syntax::source::TextRange;
 use air_r_syntax::{AnyRExpression, AnyRValue, RCall};
@@ -11,9 +13,17 @@ use biome_rowan::{AstNode, AstSeparatedList};
 use oak_semantic::semantic_index::{ScopeId, SemanticIndex};
 
 pub(super) struct Removals {
-    names: Vec<String>,
-    removes_unknown_names: bool,
+    literal: Vec<Removal>,
+    indirect: Vec<ScopeId>,
     pub(super) issues: Vec<SemanticIssue>,
+}
+
+struct Removal {
+    scope: ScopeId,
+    names: Vec<String>,
+    frame: RemovalFrame,
+    span: TextRange,
+    outer_loop: Option<TextRange>,
 }
 
 impl Removals {
@@ -25,16 +35,15 @@ impl Removals {
         declarations: &Declarations,
     ) -> Self {
         let mut removals = Self {
-            names: Vec::new(),
-            removes_unknown_names: !scopes_naming_a_function(
+            literal: Vec::new(),
+            indirect: scopes_naming_a_function(
                 is_removal,
                 calls,
                 context,
                 index,
                 expressions,
                 declarations,
-            )
-            .is_empty(),
+            ),
             issues: Vec::new(),
         };
         let captures_a_frame = calls.iter().any(|call| {
@@ -57,7 +66,13 @@ impl Removals {
                 continue;
             }
             match removed_names(&call.node) {
-                RemovedNames::Literal(names) => removals.names.extend(names),
+                RemovedNames::Literal(names) => removals.literal.push(Removal {
+                    scope: call.scope,
+                    names,
+                    frame,
+                    span,
+                    outer_loop: outer_loop(&call.node),
+                }),
                 RemovedNames::Computed => removals.issues.push(SemanticIssue {
                     kind: SemanticIssueKind::UnsupportedControl,
                     message: "rm() removes local names computed at run time, so later names have no established binding".into(),
@@ -68,8 +83,52 @@ impl Removals {
         removals
     }
 
-    pub(super) fn may_unbind(&self, name: &str) -> bool {
-        self.removes_unknown_names || self.names.iter().any(|removed| removed == name)
+    pub(super) fn may_unbind(&self, index: &SemanticIndex, live_use: &LiveUse<'_>) -> bool {
+        let Some((owner, ..)) = index.resolve(live_use.name, live_use.scope) else {
+            return false;
+        };
+        self.indirect
+            .iter()
+            .any(|scope| index.ancestor_scope_ids(*scope).any(|scope| scope == owner))
+            || self.literal.iter().any(|removal| {
+                removal.names.iter().any(|name| name == live_use.name)
+                    && removal.reaches(index, live_use.name, owner)
+                    && (owner != removal.scope || removal.precedes(index, live_use))
+            })
+    }
+}
+
+impl Removal {
+    fn reaches(&self, index: &SemanticIndex, name: &str, owner: ScopeId) -> bool {
+        match self.frame {
+            RemovalFrame::Current => index
+                .resolve(name, self.scope)
+                .is_some_and(|(found, ..)| found == owner),
+            RemovalFrame::Enclosing | RemovalFrame::Unknown => index
+                .ancestor_scope_ids(self.scope)
+                .any(|scope| scope == owner),
+            RemovalFrame::Elsewhere => false,
+        }
+    }
+
+    fn precedes(&self, index: &SemanticIndex, live_use: &LiveUse<'_>) -> bool {
+        if live_use.start >= self.span.start && live_use.end <= self.span.end {
+            return false;
+        }
+        if live_use.scope != self.scope
+            || self
+                .outer_loop
+                .is_some_and(|range| range.start <= live_use.start && live_use.end <= range.end)
+        {
+            return true;
+        }
+        live_use.start >= self.span.end
+            && index
+                .reaching_definitions(live_use.scope, live_use.use_id)
+                .any(|(scope, definition)| {
+                    let range = index.definitions(scope)[definition].range();
+                    text_offset(range.start()) < self.span.end
+                })
     }
 }
 
@@ -267,6 +326,24 @@ fn is_base_removal(call: &FunctionCall, context: &OakParseContext, index: &Seman
             )
         }),
     }
+}
+
+fn outer_loop(call: &RCall) -> Option<TextRange> {
+    call.syntax()
+        .ancestors()
+        .skip(1)
+        .filter_map(AnyRExpression::cast)
+        .take_while(|ancestor| !matches!(ancestor, AnyRExpression::RFunctionDefinition(_)))
+        .filter(|ancestor| {
+            matches!(
+                ancestor,
+                AnyRExpression::RForStatement(_)
+                    | AnyRExpression::RWhileStatement(_)
+                    | AnyRExpression::RRepeatStatement(_)
+            )
+        })
+        .last()
+        .map(|ancestor| ast_span(&ancestor))
 }
 
 pub(super) fn rebound_dispatch_state(

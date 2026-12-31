@@ -74,7 +74,13 @@ fn saved_parses_replay_only_names_used_by_the_parser() {
         9,
         true,
     );
-    check("a", text, wildcard(None, vec!["return".into()]), 10, false);
+    check(
+        "a",
+        text,
+        wildcard(None, vec!["return".into(), "x".into()]),
+        10,
+        false,
+    );
 }
 
 #[test]

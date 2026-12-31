@@ -634,10 +634,12 @@ fn collect_live_uses<'a>(
                 end,
                 scope,
                 use_id,
-                callee_kind: callee_kind(index, scope, use_id),
+                callee_kind: callee_kind_with_shared_names(index, context, name, scope, use_id),
                 phase,
             };
-            if live_use.callee_kind == CalleeKind::DefinitelyLexical && removals.may_unbind(name) {
+            if live_use.callee_kind == CalleeKind::DefinitelyLexical
+                && removals.may_unbind(index, &live_use)
+            {
                 live_use.callee_kind = CalleeKind::ConditionalFallthrough;
             }
             live_uses.push(live_use);
@@ -653,17 +655,29 @@ fn is_function_local(index: &SemanticIndex, name: &str, scope: ScopeId) -> bool 
 }
 
 fn callee_kind(index: &SemanticIndex, scope: ScopeId, use_id: UseId) -> CalleeKind {
-    let name = index
-        .symbols(scope)
-        .symbol(index.uses(scope)[use_id].symbol())
-        .name();
-    let is_bound = index.use_is_bound(scope, use_id);
-    if is_bound && !is_function_local(index, name, scope) {
+    if index.use_is_bound(scope, use_id) {
         CalleeKind::DefinitelyLexical
-    } else if is_bound || index.reaching_definitions(scope, use_id).next().is_some() {
+    } else if index.reaching_definitions(scope, use_id).next().is_some() {
         CalleeKind::ConditionalFallthrough
     } else {
         CalleeKind::DefinitelyExternal
+    }
+}
+
+fn callee_kind_with_shared_names(
+    index: &SemanticIndex,
+    context: &OakParseContext,
+    name: &str,
+    scope: ScopeId,
+    use_id: UseId,
+) -> CalleeKind {
+    match callee_kind(index, scope, use_id) {
+        CalleeKind::DefinitelyLexical
+            if is_function_local(index, name, scope) && !context.resolves_to_base(name) =>
+        {
+            CalleeKind::ConditionalFallthrough
+        }
+        kind => kind,
     }
 }
 
@@ -820,7 +834,7 @@ fn syntax_call_facts(
             continue;
         }
         let (callee, callee_range) = syntax_callee(index, call.scope, use_id);
-        let callee_kind = callee_kind(index, call.scope, use_id);
+        let callee_kind = callee_kind_with_shared_names(index, context, callee, call.scope, use_id);
         let phase = phase_for_scope(index, call.scope);
         let reference = match callee_kind {
             CalleeKind::DefinitelyLexical => None,
