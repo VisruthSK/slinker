@@ -1,6 +1,6 @@
 use super::*;
 
-fn r_home() -> PathBuf {
+pub(in crate::source) fn r_home() -> PathBuf {
     let output = if cfg!(windows) {
         Command::new("cmd").args(["/c", "R RHOME"]).output()
     } else {

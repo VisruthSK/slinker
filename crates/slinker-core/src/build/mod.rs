@@ -81,9 +81,11 @@ impl BuildContext {
                 root: location(package).clone(),
             }
         };
-        let mut worker = self.workers.preparation()?;
-        let code = RelocatedCode::verify(program, &mut worker)?;
+        let mut syntax = self.workers.syntax();
+        let code = RelocatedCode::verify(program, &mut syntax)?;
         let mut bundles = Vec::new();
+        let mut datasets = BTreeMap::new();
+        let mut preparation = self.workers.preparation();
         if !program.payload_bundles().is_empty() {
             let namespaces = program
                 .packages()
@@ -106,11 +108,10 @@ impl BuildContext {
                     patches: closure_patches(program, bundle, &code),
                 })
                 .collect();
-            let serialized = worker.serialize_payloads(namespaces, specs)?;
+            let serialized = preparation.serialize_payloads(namespaces, specs)?;
             bundles = check_payload_bundles(program, serialized)?;
         }
 
-        let mut datasets = BTreeMap::new();
         for (package, library) in program.dataset_libraries() {
             let sets = library
                 .sets()
@@ -118,7 +119,10 @@ impl BuildContext {
                 .map(|(set, objects)| (set.clone(), objects.clone()))
                 .collect();
             let objects = library.objects().iter().cloned().collect();
-            datasets.insert(package, worker.data_library(spec(package), objects, sets)?);
+            datasets.insert(
+                package,
+                preparation.data_library(spec(package), objects, sets)?,
+            );
         }
 
         let directory = tempfile::Builder::new()
@@ -159,7 +163,7 @@ impl BuildContext {
         let generated_r = generate_r_source(program, &code)?;
         let namespace = render_namespace(program);
         for source in generated_r.values().chain([&namespace]) {
-            if let SyntaxValidation::Rejected(message) = worker.validate_syntax(source)? {
+            if let SyntaxValidation::Rejected(message) = syntax.validate_syntax(source)? {
                 return Err(BuildContextError::InvalidCode(message).into());
             }
         }
