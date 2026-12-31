@@ -155,9 +155,7 @@ impl CompiledLibrary {
         let mut dependencies = BTreeSet::new();
         let mut search_paths = Vec::new();
         for entry in entries {
-            let tag = entry
-                .tag32(endian)
-                .ok_or("the library has an invalid dynamic entry")?;
+            let tag = entry.tag(endian);
             if tag == elf::DT_NULL {
                 break;
             }
@@ -188,7 +186,7 @@ impl CompiledLibrary {
             if name.is_empty() || symbol.st_bind() == elf::STB_LOCAL {
                 continue;
             }
-            if symbol.is_definition(endian) {
+            if symbol.is_definition(endian, symbols.strings()) {
                 exports.insert(name);
             } else {
                 imports.push(Import {
@@ -209,7 +207,7 @@ impl CompiledLibrary {
 
     fn mach_o<Mach: MachHeader>(file: &MachOFile<'_, Mach>) -> Read<Self> {
         let endian = file.endian();
-        if file.macho_header().flags(endian) & macho::MH_TWOLEVEL == 0 {
+        if file.macho_header().flags(endian) & macho::MH_TWOLEVEL == macho::FileFlags(0) {
             return Err("the library uses a flat symbol namespace".into());
         }
         let mut dependencies = BTreeSet::new();
@@ -232,12 +230,12 @@ impl CompiledLibrary {
         let mut imports = Vec::new();
         let mut exports = BTreeSet::new();
         for symbol in symbols.iter() {
-            if symbol.is_stab() || symbol.n_type() & macho::N_EXT == 0 {
+            if symbol.is_stab() || !symbol.n_type().is_ext() {
                 continue;
             }
             let name = text(symbol.name(endian, symbols.strings()).map_err(invalid)?)?;
             let name = name.strip_prefix('_').unwrap_or(&name).to_owned();
-            if symbol.is_undefined() {
+            if symbol.n_type().typ() == macho::N_UNDF {
                 imports.push(Import {
                     library: None,
                     symbol: ImportedSymbol::Name(name),
