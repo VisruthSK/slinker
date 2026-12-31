@@ -346,7 +346,7 @@ fn a_local_helper_that_replaces_a_held_function_blocks() {
 fn a_helper_that_writes_another_name_leaves_a_held_function_alone() {
     let fixture = fixture(
         r#"
-mark <- function(frame = parent.frame()) { frame$marked <- TRUE; assign("noted", 1, envir = frame) }
+mark <- function(frame = parent.frame()) { frame$marked <- TRUE; frame[["noted"]] <- 1 }
 run <- function() { worker <- function(x) "local"; mark(); list(lapply(1, worker)[[1]], marked, noted) }
 "#,
     );
@@ -385,7 +385,7 @@ run <- function(change) { worker <- function(x) "local"; change(environment()); 
     let replaced = "linkroot::use(function(frame) frame$worker <- 'hidden')";
     fixture.assert_original_behavior(&format!("stopifnot(identical({replaced}, 'package'))"));
     fixture.assert_generated_behavior(&format!(
-        "message <- tryCatch({replaced}, error = conditionMessage); stopifnot(grepl(\"object 'hidden' of mode 'function' was not found\", message, fixed = TRUE))"
+        "message <- tryCatch({replaced}, error = conditionMessage); stopifnot(identical(message, '`linkdep::hidden` was removed by slinker because the build never reached it'))"
     ));
 }
 
@@ -478,6 +478,9 @@ fn a_computed_name_written_into_a_namespace_blocks() {
         assert!(!result.status.success(), "{environment} was accepted");
         assert!(!fixture.output().exists());
         let stderr = String::from_utf8_lossy(&result.stderr);
-        assert!(stderr.contains("assign"), "{environment}: {stderr}");
+        assert!(
+            stderr.contains("mutation has no established"),
+            "{environment}: {stderr}"
+        );
     }
 }

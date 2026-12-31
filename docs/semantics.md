@@ -195,7 +195,7 @@ run <- function(change) {
 run(function(frame) frame$worker <- "hidden")
 ```
 
-The original returns `"package"`. In the generated package, `hidden` was removed as unused, so the call stops with "object 'hidden' of mode 'function' was not found". If the user has a function with that name, `lapply()` calls it instead. Replacing `worker` with a function, or removing it, works as in the original. An unknown write to a namespace or to the global environment is not assumed away.
+The original returns `"package"`. In the generated package, `hidden` was removed as unused, so the call stops with "`pkg::hidden` was removed by slinker because the build never reached it". Replacing `worker` with a function, or removing it, works as in the original. An unknown write to a namespace or to the global environment is not assumed away.
 
 Code the package quotes with `quote()`, `bquote()` or `substitute()`, or names with a constant in `call("name")`, `as.name("name")` or `as.symbol("name")`, keeps the package's functions it names. Names computed at runtime do not, and reaching a dropped function raises an error saying slinker removed it. Quoted `pkg::name` blocks when `pkg` is Linked, because evaluating it would need the original package.
 
