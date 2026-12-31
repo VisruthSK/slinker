@@ -33,6 +33,7 @@ pub(super) enum Part {
     Installed(Owner, BindingName),
     Environment(EnvironmentId),
     RoutineAddress(PackageId),
+    Unfollowed,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -84,6 +85,29 @@ impl Value {
 
     pub(super) fn plain() -> Self {
         Part::Plain.into()
+    }
+
+    pub(super) fn unfollowed() -> Self {
+        Part::Unfollowed.into()
+    }
+
+    pub(super) fn is_unfollowed(&self) -> bool {
+        !self.unknown && self.parts.contains(&Part::Unfollowed)
+    }
+
+    pub(super) fn holds_unfollowed(&self) -> bool {
+        self.parts.iter().any(|part| match part {
+            Part::Unfollowed => true,
+            Part::Object(object) => {
+                object.attributes.holds_unfollowed()
+                    || object
+                        .contents
+                        .values()
+                        .into_iter()
+                        .any(Self::holds_unfollowed)
+            }
+            _ => false,
+        })
     }
 
     pub(super) fn null() -> Self {
@@ -181,7 +205,7 @@ impl Value {
             parts: self
                 .parts
                 .iter()
-                .filter(|part| part.is_function())
+                .filter(|part| part.is_function() || **part == Part::Unfollowed)
                 .cloned()
                 .collect(),
             unknown: self.unknown,
@@ -222,7 +246,11 @@ impl Value {
                     Condition::Error => continue,
                     Condition::Unknown => None,
                 },
-                Part::Plain | Part::AnyCode | Part::Inert(_) | Part::Object(_) => None,
+                Part::Plain
+                | Part::AnyCode
+                | Part::Inert(_)
+                | Part::Object(_)
+                | Part::Unfollowed => None,
                 Part::RoutineAddress(_)
                 | Part::Code(_)
                 | Part::Function(_)
@@ -309,7 +337,7 @@ impl Part {
                 Contents::Ordered(_) | Contents::Mixed { .. } => Some(true),
                 Contents::Unlisted(_) => None,
             },
-            Self::Plain | Self::AnyCode | Self::Inert(_) => None,
+            Self::Plain | Self::AnyCode | Self::Inert(_) | Self::Unfollowed => None,
             Self::RoutineAddress(_)
             | Self::Code(_)
             | Self::Function(_)
@@ -554,7 +582,7 @@ impl DispatchClasses {
 
     fn inert_classes_of_part(&self, part: &Part) -> Option<BTreeSet<ClassName>> {
         match part {
-            Part::Plain | Part::RoutineAddress(_) => Some(BTreeSet::new()),
+            Part::Plain | Part::RoutineAddress(_) | Part::Unfollowed => Some(BTreeSet::new()),
             Part::Constant(value) => self.classes_inside(value),
             Part::Inert(classes) => Some(BTreeSet::clone(classes)),
             Part::Object(object) => {
@@ -603,7 +631,10 @@ impl DispatchClasses {
                 Part::Object(object) => object.classes.is_empty(),
                 Part::Function(closure) => closure.classes.is_empty(),
                 Part::Plain | Part::Code(_) | Part::AnyCode | Part::Installed(..) => true,
-                Part::Inert(_) | Part::RoutineAddress(_) | Part::Environment(_) => false,
+                Part::Inert(_)
+                | Part::RoutineAddress(_)
+                | Part::Environment(_)
+                | Part::Unfollowed => false,
             })
     }
 }

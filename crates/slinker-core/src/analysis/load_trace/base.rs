@@ -3,9 +3,8 @@ use super::dispatch::{Fallback, Generic, dispatches_internally};
 use super::environment::{Argument, Content, EnvironmentId, Openness, Place, Promise};
 use super::evaluate::quoted;
 use super::value::{Contents, Object, Owner, Part, Truth, Value};
-use super::{Cover, Finding, Logged, PLATFORM_CALLS, Stop, Traced, Tracer, span_key};
+use super::{CallsLeft, Cover, Finding, Limited, PLATFORM_CALLS, Stop, Traced, Tracer, span_key};
 use crate::analysis::arguments::affects_or_reads_the_session;
-use crate::base_classes::CLASSLESS;
 use crate::package::{
     Atom, BaseFunctionKind, BindingName, ClassName, ConstantArgument, ConstantCall, Evaluation,
     KnownValue, NativeSafety, PackageId, PackageProvider, StoredValue, ValueData,
@@ -15,7 +14,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 const CONSTANT_WAYS: usize = 30;
-const FORMS: [&str; 26] = [
+const FORMS: [&str; 27] = [
     "{",
     "(",
     "if",
@@ -42,6 +41,7 @@ const FORMS: [&str; 26] = [
     "UseMethod",
     "NextMethod",
     ".Internal",
+    "declare",
 ];
 const COMPILED: [&str; 7] = [
     ".C",
@@ -97,6 +97,12 @@ const ALWAYS_SHOWS_OUTPUT: [&str; 6] = [
     "warning",
     "writeLines",
 ];
+
+enum Routine {
+    Proven(Compiled),
+    InUnprovenLibrary(PackageId),
+    Unknown,
+}
 
 struct Compiled {
     session_effects: Vec<crate::package::SymbolName>,
@@ -175,7 +181,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
         if owner == Owner::Base
             && let Some(primitive) = self.primitive_name(name)?
         {
-            return self.call_primitive(&primitive, arguments.to_vec(), caller, site);
+            return self.call_primitive(&primitive, arguments, caller, site);
         }
         if let Some(value) = self.modelled(&platform, name, arguments, caller, site)? {
             return Ok(value);
@@ -186,22 +192,19 @@ impl<P: PackageProvider> Tracer<'_, P> {
         let summary = if self.looks_up_names(owner, name)? {
             None
         } else {
-            self.untouched_by_packages(name, arguments)?
+            self.untouched_by_packages(arguments)?
         };
         if let Some(summary) = summary {
-            if self.summarized.contains(name) || !self.are_unclassed(arguments)? {
-                return Ok(summary);
-            }
             let mark = self.log.len();
+            let named = self.outside_classes_named;
             let followed = self.follow_briefly(owner, name, arguments, caller, site, dispatched)?;
-            let has_findings = self.log[mark..]
-                .iter()
-                .any(|entry| matches!(entry, Logged::Finding(..)));
-            if let Some(value) = followed.filter(|_| !has_findings) {
+            let Some(value) = followed else {
+                return self.unknown_call(arguments, site);
+            };
+            if !self.found_since(mark) || self.outside_classes_named != named {
                 return Ok(value);
             }
-            self.forget_failed_branch(mark);
-            self.summarized.insert(name.clone());
+            self.withdraw_doubts(mark);
             return Ok(summary);
         }
         let called_at = (name.clone(), self.linked_site().as_ref().map(span_key));
@@ -225,12 +228,39 @@ impl<P: PackageProvider> Tracer<'_, P> {
         site: &Site,
         dispatched: Option<Dispatched>,
     ) -> Traced<Option<Value>> {
-        if self.platform_calls_left.is_some() {
-            return self
-                .follow(owner, name, arguments, caller, site, dispatched)
-                .map(Some);
+        self.briefly(Limited::PlatformCalls, |tracer| {
+            tracer.follow(owner, name, arguments, caller, site, dispatched)
+        })
+    }
+
+    pub(super) fn followed_cleanly(
+        &mut self,
+        follow: impl FnOnce(&mut Self) -> Traced<Value>,
+    ) -> Traced<Option<Value>> {
+        if self.cover != Cover::None || self.calls_left.is_some() {
+            return follow(self).map(Some);
         }
-        self.platform_calls_left = Some(PLATFORM_CALLS);
+        let mark = self.log.len();
+        let followed = self.briefly(Limited::AllCalls, follow)?;
+        if followed.is_some() && !self.found_since(mark) {
+            return Ok(followed);
+        }
+        self.withdraw_findings(mark);
+        Ok(None)
+    }
+
+    fn briefly(
+        &mut self,
+        limited: Limited,
+        follow: impl FnOnce(&mut Self) -> Traced<Value>,
+    ) -> Traced<Option<Value>> {
+        if self.calls_left.is_some() {
+            return follow(self).map(Some);
+        }
+        self.calls_left = Some(CallsLeft {
+            count: PLATFORM_CALLS,
+            of: limited,
+        });
         let frames = self.frames.len();
         let mark = self.log.len();
         let counts = (
@@ -240,8 +270,8 @@ impl<P: PackageProvider> Tracer<'_, P> {
             self.exits,
             self.exits_elsewhere,
         );
-        let followed = self.follow(owner, name, arguments, caller, site, dispatched);
-        self.platform_calls_left = None;
+        let followed = follow(self);
+        self.calls_left = None;
         match followed {
             Err(Stop::PlatformTooLong) => {
                 (
@@ -283,11 +313,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
         )
     }
 
-    fn untouched_by_packages(
-        &mut self,
-        name: &str,
-        arguments: &[Argument],
-    ) -> Traced<Option<Value>> {
+    fn untouched_by_packages(&mut self, arguments: &[Argument]) -> Traced<Option<Value>> {
         if self.methods.replace_base {
             return Ok(None);
         }
@@ -300,20 +326,10 @@ impl<P: PackageProvider> Tracer<'_, P> {
             may_hold_code |= value.holds_code();
             *value = value.without_code();
         }
-        let is_inert = values.iter().all(|value| {
-            self.domain
-                .inert_classes(value)
-                .is_some_and(|classes| classes.is_empty())
-        });
-        if !is_inert {
+        if !self.cannot_reach_packages(&values) {
             return Ok(None);
         }
-        let is_unclassed = values.iter().all(|value| self.domain.is_unclassed(value));
-        let made = if is_unclassed && CLASSLESS.contains(&name) {
-            Value::plain()
-        } else {
-            self.made_by_base(&values)
-        };
+        let made = self.made_by_base(&values);
         Ok(Some(if may_hold_code {
             self.domain.join(&made, &Part::AnyCode.into())
         } else {
@@ -432,16 +448,6 @@ impl<P: PackageProvider> Tracer<'_, P> {
         Some(list)
     }
 
-    fn are_unclassed(&mut self, arguments: &[Argument]) -> Traced<bool> {
-        for argument in arguments {
-            let value = self.argument_value(argument)?;
-            if value.may_be_anything() || !self.domain.is_unclassed(&value) {
-                return Ok(false);
-            }
-        }
-        Ok(true)
-    }
-
     pub(super) fn constant_call(
         &mut self,
         kind: BaseFunctionKind,
@@ -500,10 +506,16 @@ impl<P: PackageProvider> Tracer<'_, P> {
         let mut result = Value::impossible();
         for call in calls {
             let value = match self.state.packages.evaluate(&call)? {
-                Evaluation::Value(value) => evaluated(&value),
+                Evaluation::Value(value) => {
+                    let value = evaluated(&value);
+                    if value.may_be_anything() {
+                        return Ok(None);
+                    }
+                    value
+                }
                 Evaluation::Warns => {
                     self.report(Finding::Effect(format!("warning() in {name}").into()));
-                    Value::unknown()
+                    self.unfollowed()
                 }
                 Evaluation::Fails => continue,
             };
@@ -515,39 +527,39 @@ impl<P: PackageProvider> Tracer<'_, P> {
     pub(super) fn call_primitive(
         &mut self,
         name: &str,
-        arguments: Vec<Argument>,
+        arguments: &[Argument],
         caller: EnvironmentId,
         site: &Site,
     ) -> Traced<Value> {
         if FORMS.contains(&name) {
-            return self.form_called_as_a_function(name, &arguments, caller, site);
+            return self.form_called_as_a_function(name, arguments, caller, site);
         }
         if COMPILED.contains(&name) {
-            return self.compiled_call(name, &arguments, caller, site);
+            return self.compiled_call(name, arguments, caller, site);
         }
         match name {
-            "list" => return self.list_of(&arguments),
+            "list" => return self.list_of(arguments),
             "forceAndCall" => {
                 let Some(function) = arguments.get(1).cloned() else {
                     return Ok(Value::impossible());
                 };
                 let function = self.argument_value(&function)?;
-                return self.call_value(&function, arguments[2..].to_vec(), caller, site);
+                return self.call_value(&function, &arguments[2..], caller, site);
             }
             _ => {}
         }
-        let values = self.argument_values(&arguments)?;
+        let values = self.argument_values(arguments)?;
         if values.iter().any(Value::is_impossible) {
             return Ok(Value::impossible());
         }
         if affects_or_reads_the_session("base", name) {
-            return self.session_effect(name, &arguments);
+            return self.session_effect(name, arguments);
         }
-        if let Some(value) = self.constant_call(BaseFunctionKind::Primitive, name, &arguments)? {
+        if let Some(value) = self.constant_call(BaseFunctionKind::Primitive, name, arguments)? {
             return Ok(value);
         }
         if !dispatches_internally(name) || arguments.is_empty() {
-            return self.primitive_default(name, &arguments, caller, site);
+            return self.primitive_default(name, arguments, caller, site);
         }
         let is_operator = super::dispatch::group_of(name) == Some("Ops");
         let positions = if is_operator && values.len() > 1 {
@@ -556,8 +568,8 @@ impl<P: PackageProvider> Tracer<'_, P> {
             1
         };
         let mut result = Value::impossible();
-        for position in 0..positions {
-            if position > 0 && self.domain.is_unclassed(&values[position]) {
+        for (position, object) in values.iter().enumerate().take(positions) {
+            if position > 0 && self.domain.is_unclassed(object) {
                 continue;
             }
             let value = self.dispatch(
@@ -567,8 +579,8 @@ impl<P: PackageProvider> Tracer<'_, P> {
                     fallback: Fallback::Primitive(name.into()),
                     position,
                 },
-                &values[position],
-                &arguments,
+                object,
+                arguments,
                 caller,
                 site,
             )?;
@@ -667,14 +679,17 @@ impl<P: PackageProvider> Tracer<'_, P> {
         let has_package = arguments
             .iter()
             .any(|argument| argument.name.as_deref() == Some("PACKAGE"));
-        let facts = match values.first() {
-            Some(routine) if !has_package => self.compiled_facts(package, routine)?,
-            _ => None,
+        let routine = match values.first() {
+            Some(routine) if !has_package => self.routine_called(package, routine)?,
+            _ => Routine::Unknown,
         };
-        let Some(facts) = facts else {
-            self.report(Finding::UnknownFunction(
-                format!("{name}({selector})").into(),
-            ));
+        let Routine::Proven(facts) = routine else {
+            self.report(match routine {
+                Routine::InUnprovenLibrary(package) => {
+                    Finding::UnprovenLibrary(self.package_name(Owner::Package(package)))
+                }
+                _ => Finding::UnknownFunction(format!("{name}({selector})").into()),
+            });
             if self.follows_unknown_calls() {
                 for value in &values {
                     self.expose(value)?;
@@ -713,7 +728,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
             let global = self.global();
             self.call_value(
                 &function,
-                vec![Argument::any_number_of(Value::unknown())],
+                &[Argument::any_number_of(Value::unknown())],
                 global,
                 &site.within(callback),
             )?;
@@ -735,9 +750,9 @@ impl<P: PackageProvider> Tracer<'_, P> {
         Ok(self.domain.join_all(values))
     }
 
-    fn compiled_facts(&mut self, caller: PackageId, routine: &Value) -> Traced<Option<Compiled>> {
+    fn routine_called(&mut self, caller: PackageId, routine: &Value) -> Traced<Routine> {
         let Some((package, symbol)) = routine_named(caller, routine) else {
-            return Ok(None);
+            return Ok(Routine::Unknown);
         };
         let index = self.state.packages.index(package)?;
         let mut holders = index.dynlibs.iter().filter(|component| {
@@ -749,7 +764,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
         });
         Ok(match (holders.next(), holders.next()) {
             (Some(component), None) => match &component.safety {
-                NativeSafety::Safe(facts) => Some(Compiled {
+                NativeSafety::Safe(facts) => Routine::Proven(Compiled {
                     session_effects: facts.session_effects.clone(),
                     callbacks: facts.callbacks.clone(),
                     runs: if facts.may_run_r() {
@@ -762,15 +777,19 @@ impl<P: PackageProvider> Tracer<'_, P> {
                 NativeSafety::Summarized(summaries) => summaries
                     .iter()
                     .find(|summary| summary.selector == *symbol)
-                    .map(|summary| Compiled {
-                        session_effects: Vec::new(),
-                        callbacks: Vec::new(),
-                        runs: Runs::Arguments(summary.callback_arguments.clone()),
-                        returned_classes: summary.returned_classes.clone(),
+                    .map_or(Routine::Unknown, |summary| {
+                        Routine::Proven(Compiled {
+                            session_effects: Vec::new(),
+                            callbacks: Vec::new(),
+                            runs: Runs::Arguments(summary.callback_arguments.clone()),
+                            returned_classes: summary.returned_classes.clone(),
+                        })
                     }),
-                NativeSafety::Unproven(_) | NativeSafety::Unsupported(_) => None,
+                NativeSafety::Unproven(_) | NativeSafety::Unsupported(_) => {
+                    Routine::InUnprovenLibrary(package)
+                }
             },
-            _ => None,
+            _ => Routine::Unknown,
         })
     }
 
@@ -780,6 +799,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
             .iter()
             .all(|value| self.domain.inert_classes(value).is_some());
         if is_inert {
+            self.report_unlisted("compiled code");
             return Ok(self.made_by_base(given));
         }
         let arguments = given
@@ -808,6 +828,9 @@ impl<P: PackageProvider> Tracer<'_, P> {
         for promise in promises {
             self.force(&promise)?;
         }
+        for name in self.environments.computed_names(environment) {
+            self.run_active_binding(environment, &name, &[])?;
+        }
         Ok(())
     }
 
@@ -822,6 +845,9 @@ impl<P: PackageProvider> Tracer<'_, P> {
         if package == "utils" && name == "getFromNamespace" {
             let matched = self.matched(&["x", "ns"], arguments);
             return self.exported(&matched, "ns", "x").map(Some);
+        }
+        if package == "base" && name == "loadedNamespaces" {
+            return Ok(Some(Value::plain()));
         }
         if package == "utils" && name == "packageVersion" {
             let is_impossible = self
@@ -870,7 +896,18 @@ impl<P: PackageProvider> Tracer<'_, P> {
                 self.argument_values(arguments)?;
                 self.domain.join(&Part::AnyCode.into(), &Value::null())
             }
-            "sys.frame" | "sys.frames" | "dynGet" | "getHook" => {
+            "sys.frames" => {
+                let frame = self.any_frame();
+                self.domain.join(
+                    &Object::list(Contents::Unlisted(frame)).into(),
+                    &Value::null(),
+                )
+            }
+            "sys.frame" => {
+                self.argument_values(arguments)?;
+                self.any_frame()
+            }
+            "dynGet" | "getHook" => {
                 self.argument_values(arguments)?;
                 Value::unknown()
             }
@@ -979,9 +1016,9 @@ impl<P: PackageProvider> Tracer<'_, P> {
                 let mut passed = vec![Argument::known(element)];
                 passed.extend(matched.dots.clone());
                 let returned =
-                    self.many_times(|tracer| tracer.call_value(&function, passed, caller, site))?;
+                    self.many_times(|tracer| tracer.call_value(&function, &passed, caller, site))?;
                 if name == "lapply" {
-                    self.listing(returned, &over)
+                    self.listing(&returned, &over)
                 } else if self.domain.is_unclassed(&returned)
                     && self.domain.inert_classes(&returned).is_some()
                 {
@@ -1045,10 +1082,13 @@ impl<P: PackageProvider> Tracer<'_, P> {
                 let value = given!(matched, "value", Value::unknown());
                 let position = given!(matched, "pos", caller.into());
                 let environment = given!(matched, "envir", position);
-                if matched.given.contains_key("inherits") {
-                    self.report(Finding::UnknownCode("assign(inherits = )".into()));
+                let inherits = given!(matched, "inherits", Value::logical(false)).truth();
+                if inherits.may_hold {
+                    self.assign_where_already_bound(&names, &value, &environment)?;
                 }
-                self.assign_by_name("assign", &names, &value, &environment);
+                if inherits.may_fail {
+                    self.assign_by_name("assign", &names, &value, &environment)?;
+                }
                 value
             }
             "delayedAssign" => {
@@ -1067,8 +1107,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
                 if let [Part::Code(Code::Name(symbol))] = names.parts() {
                     names = Value::string(symbol.clone());
                 }
-                let value = self.call_value(&function, Vec::new(), caller, site)?;
-                self.assign_by_name(name, &names, &value, &environment);
+                self.make_active_binding(&names, &function, &environment);
                 Value::null()
             }
             "list2env" => {
@@ -1079,7 +1118,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
                     Some(environment) if environment.sole_constant().is_none() => environment,
                     _ => self.new_environment(&parent, site),
                 };
-                self.fill(name, &environment, &list);
+                self.fill(name, &environment, &list)?;
                 environment
             }
             "as.environment" if arguments.len() == 1 => {
@@ -1094,7 +1133,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
                 {
                     let empty = self.environments.at(Place::Empty, None);
                     let environment = self.new_environment(&empty.into(), site);
-                    self.fill(name, &environment, &value);
+                    self.fill(name, &environment, &value)?;
                     environment
                 } else {
                     Value::unknown()
@@ -1164,7 +1203,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
             "Recall" => match self.frame_of(caller) {
                 Some(frame) => {
                     let function = self.function_of(frame);
-                    self.call_value(&function, arguments.to_vec(), caller, site)?
+                    self.call_value(&function, arguments, caller, site)?
                 }
                 None => Value::unknown(),
             },
@@ -1202,7 +1241,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
         result
     }
 
-    fn listing(&self, element: Value, like: &Value) -> Value {
+    fn listing(&self, element: &Value, like: &Value) -> Value {
         let same_shape = match like.parts() {
             [Part::Object(object)] => match &object.contents {
                 Contents::Ordered(elements) => Some(
@@ -1247,6 +1286,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
         let mut functions = value.functions();
         for part in value.parts() {
             let name = match part {
+                Part::Unfollowed => continue,
                 Part::Constant(value) => match value.single_string() {
                     Some(name) => name.clone(),
                     None => continue,
@@ -1307,6 +1347,16 @@ impl<P: PackageProvider> Tracer<'_, P> {
         found
     }
 
+    fn any_frame(&mut self) -> Value {
+        let running = std::iter::successors(self.frame, |frame| self.frames[frame.0].above)
+            .map(|frame| self.frames[frame.0].environment.into())
+            .collect::<Vec<_>>();
+        let outside = self.outside().into();
+        let global = self.global().into();
+        self.domain
+            .join_all(running.into_iter().chain([outside, global]))
+    }
+
     fn calling_frame(&mut self, count: &Value, caller: EnvironmentId) -> Value {
         let count = count.sole_constant().and_then(|value| match &value.data {
             ValueData::Integer(values) => values.first().copied().flatten(),
@@ -1320,14 +1370,21 @@ impl<P: PackageProvider> Tracer<'_, P> {
         let Some(count) = count.filter(|count| *count > 0) else {
             return Value::unknown();
         };
-        let mut environment = caller;
+        let mut environments = BTreeSet::from([caller]);
         for _ in 0..count {
-            match self.frame_of(environment) {
-                Some(frame) => environment = self.frames[frame.0].caller,
-                None => return self.global().into(),
+            let mut callers = BTreeSet::new();
+            for environment in environments {
+                match self.frame_of(environment) {
+                    Some(frame) => callers.extend(self.frames[frame.0].callers.iter().copied()),
+                    None => {
+                        callers.insert(self.global());
+                    }
+                }
             }
+            environments = callers;
         }
-        environment.into()
+        self.domain
+            .join_all(environments.into_iter().map(Value::from))
     }
 
     pub(super) fn top_environment(&mut self, value: &Value) -> Value {
@@ -1528,7 +1585,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
             };
             let value = self.call_value(
                 &handler,
-                vec![passed],
+                &[passed],
                 caller,
                 &site.within(&format!("handler {position}")),
             )?;
@@ -1573,16 +1630,25 @@ impl<P: PackageProvider> Tracer<'_, P> {
                 Some(vectors) => {
                     let mut result = Value::impossible();
                     for classes in vectors {
+                        self.outside_classes_named += usize::from(classes.iter().any(|class| {
+                            self.domain.0.contains(class) && !self.methods.may_come_from_base(class)
+                        }));
                         let changed = self.with_classes(value, &classes);
                         result = self.domain.join(&result, &changed);
                     }
                     result
                 }
-                None if self.domain.inert_classes(value).is_some() => Part::Inert(Arc::new(
-                    self.domain.0.iter().cloned().collect::<BTreeSet<_>>(),
-                ))
-                .into(),
-                None => Value::unknown(),
+                None => {
+                    self.outside_classes_named += 1;
+                    if self.domain.inert_classes(value).is_some() {
+                        Part::Inert(Arc::new(
+                            self.domain.0.iter().cloned().collect::<BTreeSet<_>>(),
+                        ))
+                        .into()
+                    } else {
+                        Value::unknown()
+                    }
+                }
             },
             "names" => self.with_names(value, given),
             _ => {
@@ -1610,6 +1676,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
                             }
                         }
                         Part::Code(_) | Part::AnyCode => part.clone().into(),
+                        Part::Unfollowed => Value::unfollowed(),
                         Part::RoutineAddress(_) => Value::unknown(),
                         Part::Inert(_) if self.domain.inert_classes(given).is_none() => {
                             Value::unknown()
@@ -1732,6 +1799,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
                     object.classes = classes.to_vec();
                     object.into()
                 }
+                Part::Unfollowed => Value::unfollowed(),
                 Part::RoutineAddress(_) => Value::unknown(),
                 Part::Inert(_) if classes.is_empty() => part.clone().into(),
                 Part::Inert(_) => Object::holding(classes.to_vec(), part.clone().into()).into(),
@@ -2041,33 +2109,40 @@ impl<P: PackageProvider> Tracer<'_, P> {
         names: &Value,
         value: &Value,
         environment: &Value,
-    ) {
+    ) -> Traced<()> {
         let environments = environment.environments();
         if environment.only_environments().is_none() {
-            self.report(Finding::UnknownCode(
-                format!("{operation}() into an unknown environment").into(),
-            ));
+            self.report_about(
+                environment,
+                Finding::UnknownCode(format!("{operation}() into an unknown environment").into()),
+            );
         }
         for environment in environments {
             match names.only_strings() {
                 Some(names) => {
                     for name in names {
-                        self.assign_with(operation, environment, &name, value);
+                        self.assign_with(operation, environment, &name, value)?;
                     }
                 }
+                None if names.is_unfollowed() => {
+                    self.leave_unreported(Finding::UnknownCode(operation.into()));
+                }
                 None => {
-                    let held = self
-                        .environments
-                        .get(environment)
-                        .bindings
-                        .keys()
-                        .cloned()
-                        .collect::<Vec<_>>();
-                    for name in held {
-                        self.assign_with(operation, environment, &name, value);
+                    if self.environments.get(environment).place == Place::Outside {
+                        self.report(Finding::UnknownCode(
+                            format!("{operation} into an unknown environment").into(),
+                        ));
+                        continue;
+                    }
+                    for name in self.environments.computed_names(environment) {
+                        self.run_active_binding(
+                            environment,
+                            &name,
+                            &[Argument::known(value.clone())],
+                        )?;
                     }
                     self.environments
-                        .open(environment, Openness::MayHoldAnything);
+                        .assign_under_unknown_name(&self.domain, environment, value);
                     if matches!(
                         self.environments.get(environment).place,
                         Place::Global | Place::Base
@@ -2075,6 +2150,51 @@ impl<P: PackageProvider> Tracer<'_, P> {
                         self.report(Finding::Effect(operation.into()));
                     }
                 }
+            }
+        }
+        Ok(())
+    }
+
+    fn assign_where_already_bound(
+        &mut self,
+        names: &Value,
+        value: &Value,
+        environment: &Value,
+    ) -> Traced<()> {
+        let (Some(names), Some(starts)) = (names.only_strings(), environment.only_environments())
+        else {
+            self.report(Finding::UnknownCode("assign(inherits = TRUE)".into()));
+            return Ok(());
+        };
+        for start in starts {
+            for name in &names {
+                self.assign_where_bound(Some(start), name, value)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn make_active_binding(&mut self, names: &Value, function: &Value, environment: &Value) {
+        let (Some(names), Some(environments)) =
+            (names.only_strings(), environment.only_environments())
+        else {
+            self.report(Finding::UnknownCode("makeActiveBinding()".into()));
+            return;
+        };
+        for environment in environments {
+            match self.environments.get(environment).place {
+                Place::Outside => {
+                    self.report(Finding::UnknownCode("makeActiveBinding()".into()));
+                    continue;
+                }
+                Place::Global | Place::Base => {
+                    self.report(Finding::Effect("makeActiveBinding".into()));
+                }
+                _ => {}
+            }
+            for name in &names {
+                self.environments
+                    .compute(&self.domain, environment, name, function);
             }
         }
     }
@@ -2122,7 +2242,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
                     }
                     _ => {
                         let value = self.argument_value(argument)?;
-                        self.assign_with("delayedAssign", *assigned, name, &value);
+                        self.assign_with("delayedAssign", *assigned, name, &value)?;
                     }
                 }
             }
@@ -2134,12 +2254,13 @@ impl<P: PackageProvider> Tracer<'_, P> {
         let mut environment: Value = caller.into();
         let mut names = Vec::new();
         let mut is_known = true;
+        let mut removes_any_name = false;
         for argument in arguments {
             match argument.name.as_ref().map(Atom::as_str) {
                 Some("envir") => environment = self.argument_value(argument)?,
                 Some("list") => match self.argument_value(argument)?.only_strings() {
                     Some(list) => names.extend(list),
-                    None => is_known = false,
+                    None => removes_any_name = true,
                 },
                 Some("inherits") => is_known = false,
                 _ => match self.code_of(argument) {
@@ -2150,9 +2271,19 @@ impl<P: PackageProvider> Tracer<'_, P> {
         }
         let environments = environment.only_environments();
         if !is_known || environments.is_none() {
-            self.report(Finding::UnknownCode("rm()".into()));
+            self.report_about(&environment, Finding::UnknownCode("rm()".into()));
         }
         for environment in environments.unwrap_or_default() {
+            if removes_any_name {
+                match self.names_bound_in(environment) {
+                    Some(names) => {
+                        for name in names {
+                            self.environments.remove(environment, &name);
+                        }
+                    }
+                    None => self.report(Finding::UnknownCode("rm()".into())),
+                }
+            }
             for name in &names {
                 self.environments.remove(environment, name);
             }
@@ -2176,7 +2307,12 @@ impl<P: PackageProvider> Tracer<'_, P> {
             .into()
     }
 
-    pub(super) fn fill(&mut self, operation: &str, environment: &Value, list: &Value) {
+    pub(super) fn fill(
+        &mut self,
+        operation: &str,
+        environment: &Value,
+        list: &Value,
+    ) -> Traced<()> {
         for environment in environment.environments() {
             if list.may_be_anything() {
                 self.environments
@@ -2197,7 +2333,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
                 };
                 let (fields, rest) = self.domain.fields(&contents);
                 for (name, value) in fields {
-                    self.assign_with(operation, environment, &name, &value);
+                    self.assign_with(operation, environment, &name, &value)?;
                 }
                 if !rest.is_impossible() {
                     self.environments
@@ -2205,6 +2341,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
                 }
             }
         }
+        Ok(())
     }
 
     pub(super) fn do_call(
@@ -2222,13 +2359,37 @@ impl<P: PackageProvider> Tracer<'_, P> {
         let function = self.as_function(function, environment)?;
         let mut result = Value::impossible();
         for arguments in self.list_arguments(list, environment) {
-            let value = self.call_value(&function, arguments, environment, site)?;
+            let value = self.call_value(&function, &arguments, environment, site)?;
             result = self.domain.join(&result, &value);
         }
         Ok(result)
     }
 
     pub(super) fn evaluate_value(
+        &mut self,
+        code: &Value,
+        environment: &Value,
+        enclosure: &Value,
+        site: &Site,
+    ) -> Traced<Value> {
+        if !environment.may_be_anything() {
+            return self.evaluate_value_in(code, environment, enclosure, site);
+        }
+        let followed = self.followed_cleanly(|tracer| {
+            tracer.evaluate_value_in(code, environment, enclosure, site)
+        })?;
+        Ok(match followed {
+            Some(value) => value,
+            None => {
+                self.report(Finding::UnknownCode(
+                    "eval() in an unknown environment".into(),
+                ));
+                self.unfollowed()
+            }
+        })
+    }
+
+    fn evaluate_value_in(
         &mut self,
         code: &Value,
         environment: &Value,
@@ -2250,7 +2411,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
             };
             let made = self.new_environment(&parent.into(), &site.within("data"));
             let data = environment.without_environments();
-            self.fill("eval", &made, &data);
+            self.fill("eval", &made, &data)?;
             environments.extend(made.environments());
         }
         for environment in &environments {
@@ -2260,6 +2421,10 @@ impl<P: PackageProvider> Tracer<'_, P> {
         }
         let mut result = Value::impossible();
         let mut failure = None;
+        if environment.is_unfollowed() || code.is_unfollowed() {
+            self.leave_unreported(Finding::UnknownCode("eval()".into()));
+            result = Value::unfollowed();
+        }
         if code.may_be_anything() {
             self.report(Finding::UnknownCode("eval()".into()));
             result = self.unfollowed();

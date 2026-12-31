@@ -403,7 +403,6 @@ pub struct ParsedExpression {
     pub namespace_info_reads: Vec<NamespaceInfoRead>,
     pub namespace_uses: Vec<NamespaceUse>,
     pub returned_frame: Option<ReturnedFrame>,
-    pub member_calls: Vec<MemberCall>,
 }
 
 impl ParsedExpression {
@@ -429,7 +428,6 @@ impl ParsedExpression {
             effects: split(&mut self.effects, |fact| within(fact.span)),
             namespace_info_reads: split(&mut self.namespace_info_reads, |fact| within(fact.span)),
             namespace_uses: split(&mut self.namespace_uses, |fact| within(fact.span)),
-            member_calls: split(&mut self.member_calls, |fact| within(fact.receiver)),
             pinned_defaults: self.pinned_defaults.clone(),
             unchanged_parameters: self.unchanged_parameters.clone(),
             parameters: self.parameters.clone(),
@@ -464,14 +462,6 @@ pub struct NamespaceInfoRead {
     pub receiver: NamespaceInfoReceiver,
     pub field: Option<String>,
     pub span: TextRange,
-}
-
-#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
-pub struct MemberCall {
-    pub receiver: TextRange,
-    pub member: Atom,
-    pub accessor: CallId,
-    pub defines_accessor_method: bool,
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
@@ -525,6 +515,7 @@ pub struct ParsedFacts {
     pub issues: Vec<SemanticIssue>,
     pub scope_parents: Vec<Option<LexicalScopeId>>,
     pub declarations: Vec<BindingDeclaration>,
+    pub idempotent: Vec<IdempotentFunction>,
 }
 
 #[derive(
@@ -553,6 +544,12 @@ pub struct BindingDeclaration {
     pub declaring_scope: LexicalScopeId,
     pub binding: LexicalBindingId,
     pub domain: DeclaredDomain,
+    pub span: TextRange,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct IdempotentFunction {
+    pub name: BindingName,
     pub span: TextRange,
 }
 

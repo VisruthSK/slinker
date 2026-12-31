@@ -8,7 +8,6 @@ use std::collections::HashSet;
 #[derive(Default)]
 pub(super) struct ReflectionFacts {
     pub(super) computed_namespace_info_reads: Vec<ComputedNamespaceInfoRead>,
-    pub(super) process_observations: Vec<ProcessObservation>,
     pub(super) loaded_queries: Vec<LoadedQuery>,
     pub(super) linked_reads: Vec<LinkedRead>,
     pub(super) unestablished_lookups: Vec<ProcessObservation>,

@@ -7,8 +7,34 @@ use super::value::{Closure, Contents, Object, Owner, Part, Truth, Value};
 use super::{Cover, Finding, Traced, Tracer};
 use crate::package::{Atom, BaseFunctionKind, KnownValue, PackageProvider, ValueData};
 use crate::syntax::code::{Code, CodeArgument, CodeCall};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
+const ANSWERS_WITH_BASE_DATA: [&str; 13] = [
+    "...elt",
+    "Date2POSIXlt",
+    "POSIXlt2Date",
+    "balancePOSIXlt",
+    "unCfillPOSIXlt",
+    "as.POSIXct",
+    "as.POSIXlt",
+    "format.POSIXlt",
+    "stderr",
+    "stdin",
+    "stdout",
+    "strptime",
+    "unique",
+];
+const KEEPS_ATTRIBUTES: [&str; 8] = [
+    "storage.mode<-",
+    ":",
+    "names",
+    "rep.int",
+    "rep_len",
+    "is.atomic",
+    "cbind",
+    "rbind",
+];
 const ANSWERS_WITH_PLAIN_DATA: [&str; 153] = [
     "R.home",
     "Encoding",
@@ -28,7 +54,6 @@ const ANSWERS_WITH_PLAIN_DATA: [&str; 153] = [
     "basename",
     "bindingIsActive",
     "bindingIsLocked",
-    "bindtextdomain",
     "bitwiseAnd",
     "bitwiseOr",
     "charToRaw",
@@ -66,7 +91,6 @@ const ANSWERS_WITH_PLAIN_DATA: [&str; 153] = [
     "grepl",
     "gsub",
     "iconv",
-    "icuSetCollate",
     "identical",
     "inherits",
     "intToUtf8",
@@ -137,7 +161,9 @@ const ANSWERS_WITH_PLAIN_DATA: [&str; 153] = [
     "seq_len",
     "setEncoding",
     "shortRowNames",
+    "sink.number",
     "sort",
+    "sorted_fpass",
     "split",
     "sprintf",
     "startsWith",
@@ -166,18 +192,39 @@ const ANSWERS_WITH_PLAIN_DATA: [&str; 153] = [
 ];
 
 impl<P: PackageProvider> Tracer<'_, P> {
+    fn unless_already_reported(&mut self, value: Value, given: &[Value], name: &str) -> Value {
+        if value.may_be_anything() && given.iter().any(Value::holds_unfollowed) {
+            self.leave_unreported(Finding::UnknownFunction(name.into()));
+            Value::unfollowed()
+        } else {
+            value
+        }
+    }
+
     pub(super) fn internal(
         &mut self,
         name: &str,
-        arguments: Vec<Argument>,
+        arguments: &[Argument],
         environment: EnvironmentId,
         site: &Site,
     ) -> Traced<Value> {
-        let values = self.argument_values(&arguments)?;
+        let values = self.argument_values(arguments)?;
+        let value = self.internal_given(name, arguments, &values, environment, site)?;
+        Ok(self.unless_already_reported(value, &values, name))
+    }
+
+    fn internal_given(
+        &mut self,
+        name: &str,
+        arguments: &[Argument],
+        values: &[Value],
+        environment: EnvironmentId,
+        site: &Site,
+    ) -> Traced<Value> {
         if values.iter().any(Value::is_impossible) && name != "delayedAssign" {
             return Ok(Value::impossible());
         }
-        if let Some(answer) = self.constant_call(BaseFunctionKind::Internal, name, &arguments)? {
+        if let Some(answer) = self.constant_call(BaseFunctionKind::Internal, name, arguments)? {
             return Ok(answer);
         }
         let value = |position: usize| values.get(position).cloned().unwrap_or_default();
@@ -185,8 +232,9 @@ impl<P: PackageProvider> Tracer<'_, P> {
             "lapply" | "vapply" => {
                 let mut passed = vec![Argument::known(self.element(&value(0), None)?)];
                 passed.extend(self.dots(environment));
-                let returned = self
-                    .many_times(|tracer| tracer.call_value(&value(1), passed, environment, site))?;
+                let returned = self.many_times(|tracer| {
+                    tracer.call_value(&value(1), &passed, environment, site)
+                })?;
                 if name == "vapply" && self.domain.inert_classes(&returned).is_some() {
                     Value::plain()
                 } else {
@@ -227,24 +275,27 @@ impl<P: PackageProvider> Tracer<'_, P> {
                 for more in self.list_arguments(&value(2), environment) {
                     passed.extend(more);
                 }
-                let returned = self
-                    .many_times(|tracer| tracer.call_value(&value(0), passed, environment, site))?;
+                let returned = self.many_times(|tracer| {
+                    tracer.call_value(&value(0), &passed, environment, site)
+                })?;
                 unordered(returned)
             }
             "eapply" => {
                 let held = self.element(&value(0), None)?;
                 let mut passed = vec![Argument::known(held)];
                 passed.extend(self.dots(environment));
-                let returned = self
-                    .many_times(|tracer| tracer.call_value(&value(1), passed, environment, site))?;
+                let returned = self.many_times(|tracer| {
+                    tracer.call_value(&value(1), &passed, environment, site)
+                })?;
                 unordered(returned)
             }
             "rapply" => {
                 let held = self.everything_in(&value(0))?;
                 let mut passed = vec![Argument::known(held.clone())];
                 passed.extend(self.dots(environment));
-                let returned = self
-                    .many_times(|tracer| tracer.call_value(&value(1), passed, environment, site))?;
+                let returned = self.many_times(|tracer| {
+                    tracer.call_value(&value(1), &passed, environment, site)
+                })?;
                 unordered(self.domain.join(&held, &returned))
             }
             "eval" => self.evaluate_value(&value(0), &value(1), &value(2), site)?,
@@ -305,13 +356,13 @@ impl<P: PackageProvider> Tracer<'_, P> {
                 }
                 let named = formals
                     .iter()
-                    .zip(&values)
+                    .zip(values)
                     .map(|(formal, value)| Argument::named(formal, value.clone()))
                     .collect::<Vec<_>>();
                 self.model(name, &named, environment, site)?
             }
             "assign" => {
-                self.assign_by_name("assign", &value(0), &value(1), &value(2));
+                self.assign_by_name("assign", &value(0), &value(1), &value(2))?;
                 value(1)
             }
             "new.env" => self.new_environment(&value(1), site),
@@ -368,7 +419,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
                             position,
                         },
                         &values[position],
-                        &arguments,
+                        arguments,
                         environment,
                         site,
                     )?;
@@ -387,7 +438,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
                 Value::unknown()
             }
             _ if ANSWERS_WITH_PLAIN_DATA.contains(&name) => Value::plain(),
-            _ => self.unlisted_result(name, &arguments, &values, site)?,
+            _ => self.unlisted_result(name, arguments, values)?,
         })
     }
 
@@ -396,7 +447,6 @@ impl<P: PackageProvider> Tracer<'_, P> {
         name: &str,
         arguments: &[Argument],
         values: &[Value],
-        site: &Site,
     ) -> Traced<Value> {
         let holds_functions = values
             .iter()
@@ -413,13 +463,8 @@ impl<P: PackageProvider> Tracer<'_, P> {
             }
             return Ok(self.unfollowed());
         }
-        let _ = site;
-        if values.iter().all(|value| self.domain.is_unclassed(value))
-            && values
-                .iter()
-                .all(|value| self.domain.inert_classes(value).is_some())
-        {
-            return Ok(Value::plain());
+        if !ANSWERS_WITH_BASE_DATA.contains(&name) && !KEEPS_ATTRIBUTES.contains(&name) {
+            self.report_unlisted(name);
         }
         Ok(self.made_by_base(values))
     }
@@ -506,6 +551,10 @@ impl<P: PackageProvider> Tracer<'_, P> {
         key: Option<&Value>,
         partial: bool,
     ) -> Traced<Value> {
+        if key.is_some_and(Value::is_unfollowed) {
+            self.leave_unreported(Finding::UnknownFunction("[[".into()));
+            return Ok(Value::unfollowed());
+        }
         let keys = key.and_then(Value::only_constants).map(|keys| {
             keys.into_iter()
                 .map(|key| KnownValue::clone(key))
@@ -602,6 +651,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
                     }
                 }
                 Part::Plain => Value::plain(),
+                Part::Unfollowed => Value::unfollowed(),
                 Part::RoutineAddress(_) => continue,
                 Part::Inert(_) => part.clone().into(),
                 Part::Code(Code::Call(call)) => match keys.as_deref().and_then(sole_index) {
@@ -633,17 +683,29 @@ impl<P: PackageProvider> Tracer<'_, P> {
         Ok(found)
     }
 
-    fn all_bindings(&mut self, environment: EnvironmentId) -> Traced<Value> {
+    pub(super) fn names_bound_in(&self, environment: EnvironmentId) -> Option<BTreeSet<Atom>> {
         let held = self.environments.get(environment);
-        if matches!(
-            held.place,
-            Place::Namespace(_) | Place::Base | Place::Outside | Place::Private(..)
-        ) || held.openness != Openness::Closed
-        {
-            return Ok(Value::unknown());
+        let mut names = held.bindings.keys().cloned().collect::<BTreeSet<_>>();
+        match &held.place {
+            Place::Namespace(_) | Place::Base | Place::Outside => return None,
+            Place::Private(package, label) => {
+                let stored = self.private_environments.get(&(*package, label.clone()))?;
+                names.extend(stored.bindings.keys().map(|name| Atom::from(name.as_str())));
+            }
+            Place::Global | Place::Empty | Place::Frame(_) | Place::Created(..) => {}
         }
-        let names = held.bindings.keys().cloned().collect::<Vec<_>>();
-        let mut found = Value::impossible();
+        (held.openness == Openness::Closed).then_some(names)
+    }
+
+    fn all_bindings(&mut self, environment: EnvironmentId) -> Traced<Value> {
+        let Some(names) = self.names_bound_in(environment) else {
+            return Ok(Value::unknown());
+        };
+        let mut found = self
+            .environments
+            .get(environment)
+            .under_unknown_names
+            .clone();
         for name in names {
             if let Some(value) = self.own_value(environment, &name)? {
                 found = self.domain.join(&found, &value);
@@ -709,6 +771,18 @@ impl<P: PackageProvider> Tracer<'_, P> {
         site: &Site,
     ) -> Traced<Value> {
         let values = self.argument_values(arguments)?;
+        let value = self.primitive_given(name, arguments, &values, caller, site)?;
+        Ok(self.unless_already_reported(value, &values, name))
+    }
+
+    fn primitive_given(
+        &mut self,
+        name: &str,
+        arguments: &[Argument],
+        values: &[Value],
+        caller: EnvironmentId,
+        site: &Site,
+    ) -> Traced<Value> {
         if values.iter().any(Value::is_impossible) {
             return Ok(Value::impossible());
         }
@@ -763,7 +837,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
             }
             "$" => self.element_matching(&first, second.as_ref(), true)?,
             "@" => match self.domain.inert_classes(&first) {
-                Some(_) => self.made_by_base(&values),
+                Some(_) => self.made_by_base(values),
                 None => Value::unknown(),
             },
             "@<-" => Value::unknown(),
@@ -773,11 +847,11 @@ impl<P: PackageProvider> Tracer<'_, P> {
                 } else {
                     None
                 };
-                self.subset(&first, key.as_ref())?
+                self.subset(&first, key.as_ref())
             }
             "[[<-" | "$<-" => {
                 let key = if values.len() == 3 { second } else { None };
-                self.replace_element(name, &first, key.as_ref(), &last)
+                self.replace_element(name, &first, key.as_ref(), &last)?
             }
             "[<-" => self.replace_subset(&first, &last)?,
             "class<-" | "oldClass<-" | ".class<-" => self.with_attribute(&first, "class", &last),
@@ -867,7 +941,15 @@ impl<P: PackageProvider> Tracer<'_, P> {
             "xtfrm" | "seq.int" | "enc2utf8" | "enc2native" | "as.character" | "as.integer"
             | "as.double" | "as.numeric" | "as.logical" | "as.complex" | "as.raw" => Value::plain(),
             _ if ANSWERS_WITH_PLAIN_DATA.contains(&name) => Value::plain(),
-            _ => self.keeping_attributes(&values),
+            _ => {
+                if super::dispatch::group_of(name).is_none()
+                    && !KEEPS_ATTRIBUTES.contains(&name)
+                    && !ANSWERS_WITH_BASE_DATA.contains(&name)
+                {
+                    self.report_unlisted(name);
+                }
+                self.keeping_attributes(values)
+            }
         })
     }
 
@@ -987,7 +1069,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
             _ => None,
         };
         let is_loose = match part {
-            Part::Plain | Part::Inert(_) => true,
+            Part::Plain | Part::Inert(_) | Part::Unfollowed => true,
             Part::Object(object) => matches!(object.contents, Contents::Unlisted(_)),
             _ => false,
         };
@@ -1029,7 +1111,10 @@ impl<P: PackageProvider> Tracer<'_, P> {
             },
             "is.object" => match part {
                 Part::Plain | Part::Code(_) | Part::AnyCode => Some(false),
-                Part::Inert(_) | Part::RoutineAddress(_) | Part::Environment(_) => None,
+                Part::Inert(_)
+                | Part::RoutineAddress(_)
+                | Part::Environment(_)
+                | Part::Unfollowed => None,
                 Part::Constant(value) => Some(value.attribute("class").is_some()),
                 Part::Object(object) => Some(!object.classes.is_empty()),
                 Part::Function(closure) => Some(!closure.classes.is_empty()),
@@ -1113,6 +1198,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
                 Part::Environment(environment) => {
                     self.environments.get(*environment).attributes.clone()
                 }
+                Part::Unfollowed => Value::unfollowed(),
                 Part::RoutineAddress(_) => Value::unknown(),
                 Part::Inert(_) => part.clone().into(),
                 Part::Plain | Part::Code(_) | Part::AnyCode | Part::Installed(..) => Value::null(),
@@ -1246,7 +1332,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
         result
     }
 
-    fn subset(&mut self, value: &Value, key: Option<&Value>) -> Traced<Value> {
+    fn subset(&mut self, value: &Value, key: Option<&Value>) -> Value {
         let mut result = if value.may_be_anything() {
             Value::unknown()
         } else {
@@ -1287,13 +1373,13 @@ impl<P: PackageProvider> Tracer<'_, P> {
                     }
                 }
                 Part::RoutineAddress(_) => continue,
-                Part::Plain | Part::Inert(_) => part.clone().into(),
+                Part::Plain | Part::Inert(_) | Part::Unfollowed => part.clone().into(),
                 Part::Code(_) | Part::AnyCode => Part::AnyCode.into(),
                 Part::Function(_) | Part::Installed(..) | Part::Environment(_) => continue,
             };
             result = self.domain.join(&result, &kept);
         }
-        Ok(result)
+        result
     }
 
     pub(super) fn assign_with(
@@ -1302,7 +1388,8 @@ impl<P: PackageProvider> Tracer<'_, P> {
         environment: EnvironmentId,
         name: &Atom,
         value: &Value,
-    ) {
+    ) -> Traced<()> {
+        self.run_active_binding(environment, name, &[Argument::known(value.clone())])?;
         if matches!(
             self.environments.get(environment).place,
             Place::Global | Place::Base
@@ -1313,10 +1400,11 @@ impl<P: PackageProvider> Tracer<'_, P> {
             self.report(Finding::UnknownCode(
                 format!("{operation} into an unknown environment").into(),
             ));
-            return;
+            return Ok(());
         }
         self.environments
             .assign_sometime(&self.domain, environment, name, value);
+        Ok(())
     }
 
     fn replace_element(
@@ -1325,7 +1413,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
         object: &Value,
         key: Option<&Value>,
         value: &Value,
-    ) -> Value {
+    ) -> Traced<Value> {
         let mut result = if object.may_be_anything() {
             self.report(Finding::UnknownCode(
                 "an assignment into an unknown object".into(),
@@ -1350,22 +1438,23 @@ impl<P: PackageProvider> Tracer<'_, P> {
                     match &names {
                         Some(names) => {
                             for name in names {
-                                self.assign_with(operation, *environment, name, value);
+                                self.assign_with(operation, *environment, name, value)?;
                             }
                         }
                         None => {
                             self.assign_by_name(
                                 operation,
-                                &Value::unknown(),
+                                &key.cloned().unwrap_or_else(Value::unknown),
                                 value,
                                 &part.clone().into(),
-                            );
+                            )?;
                         }
                     }
                     part.clone().into()
                 }
                 Part::Function(_) | Part::Installed(..) => continue,
                 Part::Code(_) | Part::AnyCode => Part::AnyCode.into(),
+                Part::Unfollowed => Value::unfollowed(),
                 Part::RoutineAddress(_) => continue,
                 Part::Inert(_) => match self.domain.inert_classes(value) {
                     Some(classes) => self
@@ -1400,7 +1489,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
             };
             result = self.domain.join(&result, &changed);
         }
-        result
+        Ok(result)
     }
 
     fn stored_in(
@@ -1499,6 +1588,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
                     };
                     object.into()
                 }
+                Part::Unfollowed => Value::unfollowed(),
                 Part::RoutineAddress(_) => continue,
                 Part::Inert(_) => match self.domain.inert_classes(value) {
                     Some(classes) => self
@@ -1554,7 +1644,9 @@ impl<P: PackageProvider> Tracer<'_, P> {
                         holds_a_list = true;
                         Some(vec![(None, part.clone().into())])
                     }
-                    Part::Plain | Part::Inert(_) | Part::RoutineAddress(_) => None,
+                    Part::Plain | Part::Inert(_) | Part::RoutineAddress(_) | Part::Unfollowed => {
+                        None
+                    }
                 };
                 match inner {
                     Some(inner) if is_single && prefix.is_none() => elements.extend(inner),

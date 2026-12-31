@@ -1,4 +1,3 @@
-use super::load_classes::ClassSource;
 use super::namespace::OptionalRegistration;
 use super::resolution::{BindingTarget, Resolution};
 use super::s4::FunctionUse;
@@ -10,7 +9,7 @@ use crate::analysis::{
 use crate::ir::ExternalBindingAccess;
 use crate::package::{
     BindingName, ComponentName, DatasetName, ImportSpec, NativeLibrary, NativeRoutineSummary,
-    NativeSafety, PackageId, PackageProvider, ResourcePath, S3Registration,
+    NativeSafety, PackageId, PackageProvider, ResourcePath,
 };
 use std::sync::Arc;
 
@@ -66,7 +65,6 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     package: id,
                     binding: registration.method.clone(),
                 };
-                self.register_method(node, &method, registration);
                 self.require(
                     node,
                     method,
@@ -115,7 +113,6 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 package: id,
                 registration: registration_id,
             };
-            self.register_method(node, &method, registration);
             self.require(
                 node,
                 method,
@@ -154,19 +151,6 @@ impl<P: PackageProvider> AnalyzerState<P> {
         Ok(())
     }
 
-    fn register_method(&self, activation: NodeId, method: &Need, registration: &S3Registration) {
-        if self.is_root(method.package()) {
-            return;
-        }
-        let node = self.need_node(method);
-        self.dependencies.lock().register_method(
-            activation,
-            node,
-            &registration.generic.name,
-            &registration.class,
-        );
-    }
-
     pub(super) fn process_resource(&self, id: PackageId, resource: &ResourcePath) -> Result<()> {
         if self.packages.is_external(id) {
             self.external.lock().insert(id);
@@ -187,11 +171,6 @@ impl<P: PackageProvider> AnalyzerState<P> {
             package: id,
             dataset: dataset.clone(),
         });
-        self.dependencies.lock().create_class(
-            node,
-            ClassSource::Unknown(dataset.as_str().into()),
-            None,
-        );
         if !image.index.data.defines(dataset) {
             self.diagnostic(
                 node,

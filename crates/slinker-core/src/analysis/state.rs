@@ -569,7 +569,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
         reason: impl Into<String>,
         span: Option<Span>,
     ) {
-        self.dependencies.lock().record(from, to, span.as_ref());
+        self.dependencies.lock().record(from, to);
         if self.provenance {
             self.graph.lock().add_edge(from, to, kind, reason, span);
         }

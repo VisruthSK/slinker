@@ -3,9 +3,8 @@ use crate::package::{
     StoredValue,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::HashMap;
 use std::fmt;
-use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -135,26 +134,6 @@ pub struct Definition<'a> {
     pub source: &'a ClosureSource,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub enum HeldClasses {
-    Unknown,
-    Known(BTreeSet<ClassName>),
-}
-
-impl HeldClasses {
-    pub fn none() -> Self {
-        Self::Known(BTreeSet::new())
-    }
-
-    pub fn absorb(&mut self, other: Self) {
-        match (&mut *self, other) {
-            (Self::Known(known), Self::Known(other)) => known.extend(other),
-            (Self::Unknown, _) => {}
-            (_, Self::Unknown) => *self = Self::Unknown,
-        }
-    }
-}
-
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ObjectImage {
     pub has_attributes: bool,
@@ -163,13 +142,11 @@ pub struct ObjectImage {
     #[serde(default)]
     pub classes: Vec<ClassName>,
     pub value: StoredValue,
-    pub held_classes: HeldClasses,
     pub holds_s4: bool,
     pub object_kind: ObjectKind,
     pub closure: Option<ClosureSource>,
     pub environment: Option<EnvironmentLabel>,
     pub embedded_closures: Vec<EmbeddedClosureSource>,
-    pub uniquely_named_closures: BTreeMap<BindingName, NonZeroUsize>,
     pub embedded_environments: Vec<EmbeddedEnvironmentRef>,
     pub primitive_dispatch: Vec<DispatchObservation>,
     pub issues: Vec<ObjectIssue>,
@@ -240,21 +217,6 @@ impl ObjectImage {
             )
     }
 
-    pub fn closures_run_by_calling(&self, member: &str) -> Option<Vec<&EmbeddedClosureSource>> {
-        let position = *self.uniquely_named_closures.get(member)?;
-        let holds_other_code = !self.primitive_dispatch.is_empty()
-            || self
-                .embedded_environments
-                .iter()
-                .any(|reference| reference.path.is_within_element(position));
-        (self.object_kind == ObjectKind::List && !holds_other_code).then(|| {
-            self.embedded_closures
-                .iter()
-                .filter(|closure| closure.path.is_within_element(position))
-                .collect()
-        })
-    }
-
     pub fn definition(&self) -> Option<Definition<'_>> {
         match (&self.closure, &self.representation) {
             (Some(closure), _) => Some(Definition {
@@ -287,7 +249,6 @@ impl ObjectImage {
             .extend(member.embedded_environments);
         self.issues.extend(member.issues);
         self.primitive_dispatch.extend(member.primitive_dispatch);
-        self.held_classes.absorb(member.held_classes);
         self.holds_s4 |= member.holds_s4;
     }
 
@@ -314,20 +275,12 @@ impl ObjectImage {
             source_alters_closure: false,
             representation,
             classes: Vec::new(),
-            held_classes: match object_kind {
-                ObjectKind::ActiveBinding
-                | ObjectKind::Promise
-                | ObjectKind::Unavailable
-                | ObjectKind::Unsupported(_) => HeldClasses::Unknown,
-                _ => HeldClasses::none(),
-            },
             value: StoredValue::unknown(),
             holds_s4: false,
             object_kind,
             closure: None,
             environment: None,
             embedded_closures: Vec::new(),
-            uniquely_named_closures: BTreeMap::new(),
             embedded_environments: Vec::new(),
             primitive_dispatch: Vec::new(),
             issues: Vec::new(),

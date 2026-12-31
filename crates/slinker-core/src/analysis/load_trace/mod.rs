@@ -27,6 +27,18 @@ const TRACED_STEPS: usize = 4_000_000;
 const PASSES: usize = 40;
 const STACK_BYTES: usize = 1 << 30;
 
+#[derive(Clone, Copy, Debug)]
+struct CallsLeft {
+    count: usize,
+    of: Limited,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Limited {
+    PlatformCalls,
+    AllCalls,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Cover {
     None,
@@ -50,7 +62,14 @@ pub(super) enum Finding {
     UnknownCode(Atom),
     Contradiction(Atom),
     AlwaysFails,
+    UnprovenLibrary(Atom),
     TooLong,
+}
+
+struct Forced {
+    value: Value,
+    leaves_elsewhere: bool,
+    names_outside_classes: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -100,6 +119,10 @@ impl std::fmt::Display for TracedFinding {
             Finding::AlwaysFails => {
                 write!(f, "Linked load hook always ends in an error")
             }
+            Finding::UnprovenLibrary(package) => write!(
+                f,
+                "Linked load hook runs compiled code of `{package}`, which slinker cannot prove"
+            ),
             Finding::TooLong => write!(
                 f,
                 "Linked load hook runs more code than slinker follows, which is {TRACED_CALLS} calls"
@@ -170,9 +193,9 @@ struct Tracer<'a, P: PackageProvider> {
     code: HashMap<(Owner, SourceKey, Atom), Option<Code>>,
     private_environments: HashMap<(PackageId, EnvironmentLabel), Arc<PrivateEnvironmentImage>>,
     looks_up_names: HashMap<(Owner, BindingName), bool>,
-    summarized: HashSet<BindingName>,
     too_long: HashSet<(BindingName, Option<SpanKey>)>,
-    platform_calls_left: Option<usize>,
+    calls_left: Option<CallsLeft>,
+    unfollowable_generics: HashSet<(Owner, Atom)>,
     given_up: usize,
     options: BTreeMap<Atom, Value>,
     any_option_may_be_set: bool,
@@ -181,9 +204,10 @@ struct Tracer<'a, P: PackageProvider> {
     frame: Option<FrameId>,
     site_running: Option<Span>,
     running: HashSet<PromiseKey>,
-    forced: HashMap<PromiseKey, (Value, bool)>,
+    forced: HashMap<PromiseKey, Forced>,
     forced_before: HashMap<PromiseKey, Value>,
     found: BTreeMap<(Finding, Option<SpanKey>), Reported>,
+    unreported: Option<(Finding, Vec<Atom>)>,
     log: Vec<Logged>,
     pass: usize,
     steps: usize,
@@ -194,6 +218,7 @@ struct Tracer<'a, P: PackageProvider> {
     cover: Cover,
     alternatives: usize,
     exits_elsewhere: usize,
+    outside_classes_named: usize,
 }
 
 type PromiseKey = (Arc<Promise>, u64, bool);
@@ -207,7 +232,7 @@ impl<P: PackageProvider + Sync> AnalyzerState<P> {
     pub(super) fn trace_load_hooks(
         &self,
         hooks: &[PackageId],
-        idempotent: HashSet<(PackageId, BindingName)>,
+        idempotent: &HashSet<(PackageId, BindingName)>,
     ) -> crate::Result<LoadTrace> {
         let Some(first) = hooks.first() else {
             return Ok(LoadTrace::default());
@@ -216,7 +241,7 @@ impl<P: PackageProvider + Sync> AnalyzerState<P> {
             std::thread::Builder::new()
                 .stack_size(STACK_BYTES)
                 .spawn_scoped(scope, || {
-                    self.trace_on_this_thread(*first, hooks, &idempotent)
+                    self.trace_on_this_thread(*first, hooks, idempotent)
                 })
                 .map_err(|error| {
                     crate::Error::Analysis(format!("failed to start the load trace: {error}"))
@@ -285,9 +310,9 @@ impl<'a, P: PackageProvider> Tracer<'a, P> {
             code: HashMap::new(),
             private_environments: HashMap::new(),
             looks_up_names: HashMap::new(),
-            summarized: HashSet::new(),
             too_long: HashSet::new(),
-            platform_calls_left: None,
+            calls_left: None,
+            unfollowable_generics: HashSet::new(),
             given_up: 0,
             options: BTreeMap::new(),
             any_option_may_be_set: false,
@@ -299,6 +324,7 @@ impl<'a, P: PackageProvider> Tracer<'a, P> {
             forced: HashMap::new(),
             forced_before: HashMap::new(),
             found: BTreeMap::new(),
+            unreported: None,
             log: Vec::new(),
             pass: 0,
             steps: 0,
@@ -309,6 +335,7 @@ impl<'a, P: PackageProvider> Tracer<'a, P> {
             cover: Cover::None,
             alternatives: 0,
             exits_elsewhere: 0,
+            outside_classes_named: 0,
         })
     }
 
@@ -319,6 +346,7 @@ impl<'a, P: PackageProvider> Tracer<'a, P> {
             self.environments.changed = false;
             self.forced.clear();
             self.found.clear();
+            self.unreported = None;
             self.log.clear();
             self.steps = 0;
             for package in hooks {
@@ -339,7 +367,7 @@ impl<'a, P: PackageProvider> Tracer<'a, P> {
         let name = self.package_name(owner);
         let result = self.call_value(
             &Part::Installed(owner, ".onLoad".into()).into(),
-            vec![
+            &[
                 Argument::known(Value::plain()),
                 Argument::known(Value::string(name)),
             ],
@@ -376,6 +404,16 @@ impl<'a, P: PackageProvider> Tracer<'a, P> {
                 route: reported.route.clone(),
             });
         }
+        if findings.is_empty()
+            && let Some((finding, route)) = self.unreported.clone()
+        {
+            findings.push(TracedFinding {
+                finding,
+                hook,
+                written: None,
+                route,
+            });
+        }
         if let Some(route) = too_long {
             findings.push(TracedFinding {
                 finding: Finding::TooLong,
@@ -399,8 +437,25 @@ impl<'a, P: PackageProvider> Tracer<'a, P> {
         }
     }
 
+    fn report_about(&mut self, value: &Value, finding: Finding) {
+        if value.is_unfollowed() {
+            self.leave_unreported(finding);
+        } else {
+            self.report(finding);
+        }
+    }
+
+    fn leave_unreported(&mut self, finding: Finding) {
+        if self.cover == Cover::None {
+            self.unreported.get_or_insert((finding, self.route()));
+        }
+    }
+
     fn record(&mut self, finding: Finding) {
-        let span = self.linked_site();
+        let span = match finding {
+            Finding::UnprovenLibrary(_) => None,
+            _ => self.linked_site(),
+        };
         let mut route = self.route();
         let mut finding = finding;
         if matches!(
@@ -428,6 +483,15 @@ impl<'a, P: PackageProvider> Tracer<'a, P> {
             },
         );
         self.log.push(Logged::Finding(finding, span));
+    }
+
+    fn report_unlisted(&mut self, name: &str) {
+        let route = self.route();
+        let called = self
+            .platform_depth()
+            .and_then(|depth| route.get(route.len() - depth - 1).cloned())
+            .unwrap_or_else(|| name.into());
+        self.report(Finding::Effect(called));
     }
 
     fn platform_depth(&self) -> Option<usize> {
@@ -469,7 +533,7 @@ impl<'a, P: PackageProvider> Tracer<'a, P> {
         if self.follows_unknown_calls() {
             Value::unknown()
         } else {
-            Value::plain()
+            Value::unfollowed()
         }
     }
 
@@ -497,9 +561,10 @@ impl<'a, P: PackageProvider> Tracer<'a, P> {
             .as_ref()
             .map_or(0, |flow| flow.version);
         let key = (Arc::clone(promise), version, self.handlers > 0);
-        if let Some((value, leaves_elsewhere)) = self.forced.get(&key) {
-            self.exits_elsewhere += usize::from(*leaves_elsewhere);
-            return Ok(value.clone());
+        if let Some(forced) = self.forced.get(&key) {
+            self.exits_elsewhere += usize::from(forced.leaves_elsewhere);
+            self.outside_classes_named += usize::from(forced.names_outside_classes);
+            return Ok(forced.value.clone());
         }
         if !self.running.insert(key.clone()) {
             return Ok(self.forced_before.get(&key).cloned().unwrap_or_default());
@@ -514,6 +579,7 @@ impl<'a, P: PackageProvider> Tracer<'a, P> {
             .map_or(self.cover, |frame| self.frames[frame.0].cover);
         let cover = std::mem::replace(&mut self.cover, written_in);
         let exits = (self.exits, self.exits_elsewhere);
+        let named = self.outside_classes_named;
         let value = self.evaluate(&promise.code, promise.environment);
         let leaves_elsewhere = (self.exits, self.exits_elsewhere) != exits;
         self.cover = cover;
@@ -536,8 +602,45 @@ impl<'a, P: PackageProvider> Tracer<'a, P> {
             self.changed = true;
         }
         self.log.push(Logged::Promise(key.clone()));
-        self.forced.insert(key, (value.clone(), leaves_elsewhere));
+        self.forced.insert(
+            key,
+            Forced {
+                value: value.clone(),
+                leaves_elsewhere,
+                names_outside_classes: self.outside_classes_named != named,
+            },
+        );
         Ok(value)
+    }
+
+    fn found_since(&self, mark: usize) -> bool {
+        self.log
+            .iter()
+            .skip(mark)
+            .any(|entry| matches!(entry, Logged::Finding(..)))
+    }
+
+    fn withdraw_doubts(&mut self, mark: usize) {
+        self.withdraw(
+            mark,
+            |finding| !matches!(finding, Finding::Effect(effect) if effect != "warning"),
+        );
+    }
+
+    fn withdraw_findings(&mut self, mark: usize) {
+        self.withdraw(mark, |_| true);
+    }
+
+    fn withdraw(&mut self, mark: usize, is_withdrawn: impl Fn(&Finding) -> bool) {
+        let kept = self.log.len().min(mark);
+        for entry in self.log.split_off(kept) {
+            match entry {
+                Logged::Finding(finding, span) if is_withdrawn(&finding) => {
+                    self.found.remove(&(finding, span.as_ref().map(span_key)));
+                }
+                entry => self.log.push(entry),
+            }
+        }
     }
 
     fn forget_failed_branch(&mut self, mark: usize) {

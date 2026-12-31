@@ -104,7 +104,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
             return Ok(value);
         }
         let arguments = self.arguments_of(&call.arguments, environment);
-        self.call_value(&function, arguments, environment, &Site::of(call))
+        self.call_value(&function, &arguments, environment, &Site::of(call))
     }
 
     pub(super) fn special_form(
@@ -163,7 +163,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
                 let element = self.element(&over, None)?;
                 self.in_loop(call, environment, |tracer| {
                     if !element.is_impossible() {
-                        tracer.assign(environment, variable, &element);
+                        tracer.assign(environment, variable, &element)?;
                         tracer.evaluate(body, environment)?;
                     }
                     Ok(())
@@ -231,6 +231,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
                 Some(code) => quoted(code),
                 None => Value::unknown(),
             },
+            "declare" => Value::null(),
             "~" => Object {
                 classes: vec!["formula".into()],
                 contents: Contents::Unlisted(Value::unknown()),
@@ -256,7 +257,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
             },
             "substitute" => self.substitute(call, environment)?,
             "on.exit" => {
-                self.record_on_exit(call, environment)?;
+                self.record_on_exit(call, environment);
                 Value::null()
             }
             "switch" => self.switch(call, environment)?,
@@ -281,7 +282,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
                 let object = self.evaluate(object, environment)?;
                 self.call_primitive(
                     name,
-                    vec![Argument::known(object), Argument::known(member)],
+                    &[Argument::known(object), Argument::known(member)],
                     environment,
                     &Site::of(call),
                 )?
@@ -310,7 +311,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
                     return Ok(None);
                 };
                 let arguments = self.arguments_of(&inner.arguments, environment);
-                self.internal(function, arguments, environment, &Site::of(call))?
+                self.internal(function, &arguments, environment, &Site::of(call))?
             }
             _ => return Ok(None),
         };
@@ -456,9 +457,9 @@ impl<P: PackageProvider> Tracer<'_, P> {
         }
     }
 
-    fn record_on_exit(&mut self, call: &CodeCall, environment: EnvironmentId) -> Traced<()> {
+    fn record_on_exit(&mut self, call: &CodeCall, environment: EnvironmentId) {
         let Some(id) = self.frame_of(environment) else {
-            return Ok(());
+            return;
         };
         let code = call
             .arguments
@@ -475,7 +476,6 @@ impl<P: PackageProvider> Tracer<'_, P> {
         {
             self.frames[id.0].on_exit.push(code);
         }
-        Ok(())
     }
 
     fn switch(&mut self, call: &CodeCall, environment: EnvironmentId) -> Traced<Value> {
@@ -577,24 +577,26 @@ impl<P: PackageProvider> Tracer<'_, P> {
             Some(object) => self.argument_value(&object.clone())?,
             None => self.dispatched_object(id)?,
         };
-        let caller = self.frames[id.0].caller;
+        let callers = self.frames[id.0].callers.clone();
         let owner = self.owner_of(environment);
         self.exits += 1;
-        for generic in &generics {
-            let value = self.dispatch(
-                &Generic {
-                    name: generic,
-                    owner,
-                    fallback: Fallback::DefaultMethod,
-                    position: 0,
-                },
-                &object,
-                &passed,
-                caller,
-                &Site::of(call),
-            )?;
-            if !value.is_impossible() {
-                self.leave_frame(id, &value);
+        for caller in callers {
+            for generic in &generics {
+                let value = self.dispatch(
+                    &Generic {
+                        name: generic,
+                        owner,
+                        fallback: Fallback::DefaultMethod,
+                        position: 0,
+                    },
+                    &object,
+                    &passed,
+                    caller,
+                    &Site::of(call),
+                )?;
+                if !value.is_impossible() {
+                    self.leave_frame(id, &value);
+                }
             }
         }
         Ok(Value::impossible())
@@ -617,7 +619,13 @@ impl<P: PackageProvider> Tracer<'_, P> {
         }
     }
 
-    pub(super) fn assign(&mut self, environment: EnvironmentId, name: &Atom, value: &Value) {
+    pub(super) fn assign(
+        &mut self,
+        environment: EnvironmentId,
+        name: &Atom,
+        value: &Value,
+    ) -> Traced<()> {
+        self.run_active_binding(environment, name, &[Argument::known(value.clone())])?;
         let held = self.environments.get(environment);
         let is_local = held
             .flow
@@ -634,7 +642,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
                 self.report(Finding::UnknownCode(
                     format!("an assignment to `{name}` in an unknown environment").into(),
                 ));
-                return;
+                return Ok(());
             }
             _ => {}
         }
@@ -645,6 +653,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
             self.environments
                 .assign_sometime(&self.domain, environment, name, value);
         }
+        Ok(())
     }
 
     fn assign_above(
@@ -653,14 +662,24 @@ impl<P: PackageProvider> Tracer<'_, P> {
         name: &Atom,
         value: &Value,
     ) -> Traced<()> {
-        let mut next = self.environments.get(environment).parent;
+        let parent = self.environments.get(environment).parent;
+        self.assign_where_bound(parent, name, value)
+    }
+
+    pub(super) fn assign_where_bound(
+        &mut self,
+        start: Option<EnvironmentId>,
+        name: &Atom,
+        value: &Value,
+    ) -> Traced<()> {
+        let mut next = start;
         while let Some(environment) = next {
             let is_top = matches!(
                 self.environments.get(environment).place,
                 Place::Base | Place::Global | Place::Outside | Place::Empty
             );
             if is_top || self.own_value(environment, name)?.is_some() {
-                self.assign(environment, name, value);
+                self.assign(environment, name, value)?;
                 if is_top || self.is_certain(environment, name) {
                     return Ok(());
                 }
@@ -668,8 +687,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
             next = self.environments.get(environment).parent;
         }
         let global = self.global();
-        self.assign(global, name, value);
-        Ok(())
+        self.assign(global, name, value)
     }
 
     fn assign_to(
@@ -684,7 +702,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
                 if above {
                     self.assign_above(environment, name, value)?;
                 } else {
-                    self.assign(environment, name, value);
+                    self.assign(environment, name, value)?;
                 }
                 return Ok(());
             }
@@ -751,7 +769,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
             arguments.extend(self.arguments_of(&call.arguments[1..], environment));
         }
         arguments.push(Argument::named("value", value.clone()));
-        let replaced = self.call_value(&function, arguments, environment, &Site::of(call))?;
+        let replaced = self.call_value(&function, &arguments, environment, &Site::of(call))?;
         if replaced.is_impossible() {
             return Ok(());
         }

@@ -26,7 +26,6 @@ pub(super) enum Place {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Openness {
     Closed,
-    MayHoldMoreNames,
     MayHoldAnything,
 }
 
@@ -56,6 +55,7 @@ pub(super) struct Binding {
     pub(super) promises: Vec<Arc<Promise>>,
     pub(super) argument: Value,
     pub(super) value: Value,
+    pub(super) computed_by: Value,
     pub(super) is_argument: bool,
     pub(super) may_be_missing: bool,
 }
@@ -78,6 +78,7 @@ pub(super) struct Environment {
     pub(super) place: Place,
     pub(super) parent: Option<EnvironmentId>,
     pub(super) bindings: BTreeMap<Atom, Binding>,
+    pub(super) under_unknown_names: Value,
     pub(super) openness: Openness,
     pub(super) classes: Vec<Vec<ClassName>>,
     pub(super) attributes: Value,
@@ -86,7 +87,17 @@ pub(super) struct Environment {
     pub(super) assigned: BTreeSet<Atom>,
     pub(super) removed: BTreeSet<Atom>,
     pub(super) dots: Option<Vec<Argument>>,
+    pub(super) may_change_dispatch: bool,
 }
+
+const DISPATCH_VARIABLES: [&str; 6] = [
+    ".Class",
+    ".Generic",
+    ".GenericCallEnv",
+    ".GenericDefEnv",
+    ".Group",
+    ".Method",
+];
 
 #[derive(Default)]
 pub(super) struct Environments {
@@ -133,6 +144,7 @@ impl Environments {
             place: place.clone(),
             parent,
             bindings: BTreeMap::new(),
+            under_unknown_names: Value::impossible(),
             openness,
             classes: Vec::new(),
             attributes: Value::impossible(),
@@ -141,6 +153,7 @@ impl Environments {
             assigned: BTreeSet::new(),
             removed: BTreeSet::new(),
             dots: None,
+            may_change_dispatch: false,
         });
         self.places.insert(place, id);
         id
@@ -196,8 +209,58 @@ impl Environments {
         name: &Atom,
         value: &Value,
     ) {
+        if DISPATCH_VARIABLES.contains(&name.as_str()) {
+            self.change_dispatch(id);
+        }
         self.share(id, name);
         self.widen_binding(domain, id, name, value);
+    }
+
+    pub(super) fn describe_dispatch(
+        &mut self,
+        domain: &DispatchClasses,
+        id: EnvironmentId,
+        generic: &Atom,
+    ) {
+        for (name, value) in [
+            (".Generic", Value::string(generic.clone())),
+            (".Class", Value::plain()),
+        ] {
+            let name = name.into();
+            self.share(id, &name);
+            self.widen_binding(domain, id, &name, &value);
+        }
+    }
+
+    pub(super) fn computed_names(&self, id: EnvironmentId) -> Vec<Atom> {
+        self.get(id)
+            .bindings
+            .iter()
+            .filter(|(_, binding)| !binding.computed_by.is_impossible())
+            .map(|(name, _)| name.clone())
+            .collect()
+    }
+
+    fn change_dispatch(&mut self, id: EnvironmentId) {
+        let environment = &mut self.all[id.0];
+        self.changed |= !environment.may_change_dispatch;
+        environment.may_change_dispatch = true;
+    }
+
+    pub(super) fn assign_under_unknown_name(
+        &mut self,
+        domain: &DispatchClasses,
+        id: EnvironmentId,
+        value: &Value,
+    ) {
+        self.share_all(id);
+        self.change_dispatch(id);
+        let environment = &mut self.all[id.0];
+        let joined = domain.join(&environment.under_unknown_names, value);
+        if !joined.is_same_as(&environment.under_unknown_names) {
+            environment.under_unknown_names = joined;
+            self.changed = true;
+        }
     }
 
     pub(super) fn assign_now(
@@ -207,6 +270,9 @@ impl Environments {
         name: &Atom,
         value: &Value,
     ) {
+        if DISPATCH_VARIABLES.contains(&name.as_str()) {
+            self.change_dispatch(id);
+        }
         self.widen_binding(domain, id, name, value);
         let environment = &mut self.all[id.0];
         environment.assigned.insert(name.clone());
@@ -283,6 +349,22 @@ impl Environments {
         let binding = self.all[id.0].bindings.entry(name.clone()).or_default();
         if !binding.promises.contains(&promise) {
             binding.promises.push(promise);
+            self.changed = true;
+        }
+    }
+
+    pub(super) fn compute(
+        &mut self,
+        domain: &DispatchClasses,
+        id: EnvironmentId,
+        name: &Atom,
+        function: &Value,
+    ) {
+        self.share(id, name);
+        let binding = self.all[id.0].bindings.entry(name.clone()).or_default();
+        let joined = domain.join(&binding.computed_by, function);
+        if !joined.is_same_as(&binding.computed_by) {
+            binding.computed_by = joined;
             self.changed = true;
         }
     }

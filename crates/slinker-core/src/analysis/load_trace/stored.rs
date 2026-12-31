@@ -1,3 +1,4 @@
+use super::call::Site;
 use super::environment::{Argument, Binding, Content, EnvironmentId, Openness, Place, Promise};
 use super::value::{Closure, Contents, DispatchClasses, Object, Owner, Part, Value};
 use super::{Finding, Stop, Traced, Tracer};
@@ -231,10 +232,10 @@ impl<P: PackageProvider> Tracer<'_, P> {
             return Ok(routine);
         };
         let is_plain_function = object.is_function()
-            && object
-                .value
-                .known()
-                .is_some_and(|value| value.attributes.is_empty());
+            && object.value.known().is_some_and(|value| {
+                value.attributes.is_empty()
+                    && (owner == Owner::Base || !matches!(value.data, ValueData::Primitive(_)))
+            });
         let value = if is_plain_function {
             Part::Installed(owner, key.1.clone()).into()
         } else {
@@ -258,8 +259,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
                 Ok(Value::unknown())
             }
             BindingRepresentation::Delayed { expression } => {
-                let code =
-                    self.source_code(holder.owner, &holder.key, &holder.label, expression)?;
+                let code = self.source_code(holder.owner, &holder.key, &holder.label, expression);
                 let Some(Code::Function(function)) = code else {
                     return Ok(self.unreadable(&holder.label));
                 };
@@ -370,7 +370,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
                     }
                 };
                 let environment = self.environment_labelled(holder.owner, &source.environment)?;
-                match self.source_code(holder.owner, &key, &holder.label, &source)? {
+                match self.source_code(holder.owner, &key, &holder.label, &source) {
                     Some(Code::Function(code)) => Part::Function(Arc::new(Closure {
                         code,
                         environment,
@@ -414,15 +414,15 @@ impl<P: PackageProvider> Tracer<'_, P> {
         key: &SourceKey,
         label: &Atom,
         source: &ClosureSource,
-    ) -> Traced<Option<Code>> {
+    ) -> Option<Code> {
         let read = self.text_code(owner, key, label, &source.source);
-        Ok(match read {
+        match read {
             Some(Code::Call(assignment)) => assignment
                 .arguments
                 .get(1)
                 .and_then(|argument| argument.value.clone()),
             _ => None,
-        })
+        }
     }
 
     fn text_code(
@@ -579,11 +579,12 @@ impl<P: PackageProvider> Tracer<'_, P> {
             Place::Private(package, label) => self.private_value(package, &label, name)?,
             Place::Global | Place::Empty | Place::Frame(_) | Place::Created(..) => None,
         };
+        let computed = self.run_active_binding(environment, name, &[])?;
         let held = self.environments.get(environment);
         if held.openness == Openness::MayHoldAnything {
             return Ok(Some(Value::unknown()));
         }
-        let may_hold_more = held.openness == Openness::MayHoldMoreNames;
+        let unnamed = held.under_unknown_names.clone();
         let current = held
             .flow
             .as_ref()
@@ -594,14 +595,35 @@ impl<P: PackageProvider> Tracer<'_, P> {
             (Some(super::environment::Current::Argument), Some(binding)) => {
                 Some(self.settle(&binding, false)?)
             }
-            (_, Some(binding)) => Some(self.settle(&binding, true)?),
-            (_, None) => None,
+            (_, Some(binding)) => {
+                let settled = self.settle(&binding, true)?;
+                Some(self.domain.join(&settled, &unnamed))
+            }
+            (_, None) => (!unnamed.is_impossible()).then_some(unnamed),
         };
-        Ok(match (stored, value) {
-            (Some(stored), Some(value)) => Some(self.domain.join(&stored, &value)),
-            (None, None) if may_hold_more => Some(Value::unknown()),
-            (stored, value) => stored.or(value),
-        })
+        Ok([stored, value, computed]
+            .into_iter()
+            .flatten()
+            .reduce(|known, value| self.domain.join(&known, &value)))
+    }
+
+    pub(super) fn run_active_binding(
+        &mut self,
+        environment: EnvironmentId,
+        name: &str,
+        arguments: &[Argument],
+    ) -> Traced<Option<Value>> {
+        let function = match self.environments.get(environment).bindings.get(name) {
+            Some(binding) if !binding.computed_by.is_impossible() => binding.computed_by.clone(),
+            _ => return Ok(None),
+        };
+        let site = Site {
+            span: self.site_running.clone(),
+            detail: format!("active binding {name}").into(),
+        };
+        let global = self.global();
+        self.call_value(&function, arguments, global, &site)
+            .map(Some)
     }
 
     fn settle(&mut self, binding: &Binding, with_assignments: bool) -> Traced<Value> {

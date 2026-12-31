@@ -16,9 +16,8 @@ pub use identity::{
 };
 pub use image::{
     BindingImage, BindingOrigin, BindingRepresentation, ClosureSource, CodeForm, Definition,
-    EmbeddedClosureSource, EmbeddedEnvironmentRef, HeldClasses, ObjectImage, ObjectIssue,
-    ObjectIssueKind, ObjectKind, PackageImage, PrivateBindingImage, PrivateEnvironmentImage,
-    UnsupportedObject,
+    EmbeddedClosureSource, EmbeddedEnvironmentRef, ObjectImage, ObjectIssue, ObjectIssueKind,
+    ObjectKind, PackageImage, PrivateBindingImage, PrivateEnvironmentImage, UnsupportedObject,
 };
 pub use index::{
     BindingNames, DataStorage, ExportMap, GenericSpec, ImportBinding, ImportSpec,

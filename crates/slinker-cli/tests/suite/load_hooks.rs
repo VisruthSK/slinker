@@ -15,16 +15,29 @@ fn fixture(hook: &str) -> LinkedFixture {
     )
 }
 
-fn assert_blocks(hook: &str, operation: &str) {
+fn problem(hook: &str, operation: &str) -> Option<String> {
     let fixture = fixture(hook);
     let result = fixture.build();
     let stderr = String::from_utf8_lossy(&result.stderr);
-    assert!(!result.status.success(), "{hook} was accepted");
-    assert!(!fixture.output().exists());
-    assert!(
-        stderr.contains(&format!("Linked load hook runs `{operation}`")),
-        "{stderr}"
-    );
+    if result.status.success() || fixture.output().exists() {
+        Some(format!("{hook} was accepted"))
+    } else if stderr.contains(&format!("Linked load hook runs `{operation}`")) {
+        None
+    } else {
+        Some(format!("{hook}: {stderr}"))
+    }
+}
+
+fn assert_blocks(hook: &str, operation: &str) {
+    assert_eq!(problem(hook, operation), None);
+}
+
+fn assert_each_blocks(hooks: &[(&str, &str)]) {
+    let problems = hooks
+        .iter()
+        .filter_map(|(hook, operation)| problem(hook, operation))
+        .collect::<Vec<_>>();
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
 }
 
 #[test]
@@ -44,8 +57,25 @@ fn a_load_hook_may_read_settings_and_store_functions() {
 }
 
 #[test]
+fn a_load_hook_may_read_the_session() {
+    for read in [
+        "date()",
+        "proc.time()",
+        "l10n_info()",
+        "Sys.localeconv()",
+        ".libPaths()",
+        "file.mtime('hook')",
+    ] {
+        let fixture = fixture(&format!(
+            "state$read <- {read}; assign('status', 'ready', envir = environment(anchor))"
+        ));
+        assert_success(&fixture.build(), read);
+    }
+}
+
+#[test]
 fn a_load_hook_may_not_change_the_session() {
-    for (effect, operation) in [
+    assert_each_blocks(&[
         ("announce()", "cat"),
         ("writeLines('hook output')", "writeLines"),
         ("write('hook output', '')", "write"),
@@ -58,10 +88,6 @@ fn a_load_hook_may_not_change_the_session() {
         ),
         (".Deprecated('other')", ".Deprecated"),
         ("Sys.setLanguage('de')", "Sys.setLanguage"),
-        ("state$option <- date()", "date"),
-        ("state$option <- proc.time()", "proc.time"),
-        ("state$option <- l10n_info()", "l10n_info"),
-        ("state$option <- Sys.localeconv()", "Sys.localeconv"),
         ("close(pipe('echo hook'))", "pipe"),
         ("print.function(anchor)", "print.function"),
         ("traceback(1)", "traceback"),
@@ -77,30 +103,24 @@ fn a_load_hook_may_not_change_the_session() {
         ("state$option <- sample(2)", "sample"),
         ("state$option <- stats::runif(1)", "runif"),
         ("attach(list(hook = 1))", "attach"),
-        ("state$option <- .libPaths()", ".libPaths"),
-        ("state$option <- file.mtime('hook')", "file.mtime"),
         ("Sys.umask('077')", "Sys.umask"),
         ("file.create(tempfile())", "file.create"),
         ("Sys.setFileTime('hook', 0)", "Sys.setFileTime"),
         ("addTaskCallback(function(...) TRUE)", "addTaskCallback"),
         ("assign('hook', 1, envir = globalenv())", "assign"),
         ("assign('hook', 1, envir = .GlobalEnv)", "assign"),
-    ] {
-        assert_blocks(effect, operation);
-    }
+    ]);
 }
 
 #[test]
 fn a_load_hook_may_not_change_the_session_through_a_function_value() {
-    for (effect, operation) in [
+    assert_each_blocks(&[
         ("lapply('hook output', cat)", "cat"),
         ("lapply('hook output', utils::str)", "str"),
         ("lapply(1, stats::runif)", "runif"),
         ("do.call('cat', list('hook output'))", "cat"),
         ("do.call(writeLines, list('hook output'))", "writeLines"),
-    ] {
-        assert_blocks(effect, operation);
-    }
+    ]);
 }
 
 #[test]

@@ -96,7 +96,6 @@ impl<P: PackageProvider> AnalyzerState<P> {
         }
         self.finalize_s4()?;
         self.finalize_external_callers()?;
-        self.settle_member_calls()?;
         self.finalize_load_hooks(&accepted_options)?;
         let root = self.root;
         let retained = self
@@ -1217,38 +1216,38 @@ impl<P: PackageProvider> AnalyzerState<P> {
         Ok(())
     }
 
-    fn settle_member_calls(&self) -> Result<()> {
-        if !self.dependencies.lock().has_member_calls() {
-            return Ok(());
+    fn idempotent_functions(&self) -> Result<HashSet<(PackageId, BindingName)>> {
+        let declared = {
+            let parses = self.parses.lock();
+            parses
+                .idempotent_functions()
+                .map(|(key, function)| {
+                    let span = parses
+                        .registered(key)
+                        .map(|(source, _)| function.span.in_source(source));
+                    (key.0, function.name.clone(), span)
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut idempotent = HashSet::new();
+        for (package, name, span) in declared {
+            let image = self.image(package)?;
+            let is_hook = image.index.lifecycle.on_load && name.as_str() == ".onLoad";
+            if is_hook || image.index.binding_names.contains(&name) {
+                idempotent.insert((package, name));
+                continue;
+            }
+            let node = self.need_node(&Need::Activation { package });
+            self.diagnostic(
+                node,
+                package,
+                None,
+                RejectCode::InvalidDeclaration,
+                format!("`{name}` is declared `idempotent()`, but the package has no binding of that name"),
+                span,
+            );
         }
-        let mut methods = HashSet::new();
-        let mut packages = self
-            .encountered
-            .lock()
-            .union(&self.external.lock())
-            .copied()
-            .collect::<BTreeSet<_>>();
-        for name in ["graphics", "grDevices", "methods", "stats", "utils"] {
-            packages.extend(self.packages.resolve(name)?);
-        }
-        packages.retain(|package| self.packages.name(*package) != "base");
-        for package in packages {
-            let index = self.packages.index(package)?;
-            methods.extend(index.binding_names.iter().cloned());
-            methods.extend(index.s3.iter().map(|registration| {
-                BindingName::from(format!(
-                    "{}.{}",
-                    registration.generic.name, registration.class
-                ))
-            }));
-        }
-        let dynamic_names = self.dynamic_names.lock();
-        self.dependencies.lock().settle_member_calls(|method| {
-            methods.contains(method)
-                || self.packages.is_base_binding(method)
-                || dynamic_names.can_create(method)
-        });
-        Ok(())
+        Ok(idempotent)
     }
 
     fn finalize_load_hooks(&self, accepted_options: &[Span]) -> Result<()> {
@@ -1260,7 +1259,8 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 hooks.push(package);
             }
         }
-        let trace = self.trace_load_hooks(&hooks, HashSet::new())?;
+        let idempotent = self.idempotent_functions()?;
+        let trace = self.trace_load_hooks(&hooks, &idempotent)?;
         #[cfg(feature = "profile")]
         if let Some(path) = std::env::var_os("SLINKER_LOAD_TRACE") {
             std::fs::write(path, trace.document().to_string()).expect("write the load trace");

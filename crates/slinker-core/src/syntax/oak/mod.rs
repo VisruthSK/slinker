@@ -58,8 +58,8 @@ use enclosures::{FunctionSources, modified_name, replacement_target};
 use function_checks::mark_checked_functions;
 use guards::{apply_guard_regions, hook_guard_regions, if_guard_regions};
 use namespace::{
-    collect_active_bindings, collect_member_calls, collect_namespace_info_reads,
-    collect_namespace_uses, namespace_access_facts, shadowed_namespace_operators,
+    collect_active_bindings, collect_namespace_info_reads, collect_namespace_uses,
+    namespace_access_facts, shadowed_namespace_operators,
 };
 use options::{collect_option_reads, collect_option_settings};
 use proofs::is_base_call;
@@ -439,7 +439,6 @@ fn translate_index(
     let namespace_uses =
         collect_namespace_uses(&expressions, &function_sources, &calls, &declarations);
     let returned_frame = function_sources.returned_frame(root, &calls, &declarations);
-    let member_calls = collect_member_calls(&expressions, &calls, index);
     drop(guards_span);
 
     let effects_span = profile::span(Probe::ParseEffects);
@@ -545,7 +544,6 @@ fn translate_index(
                 namespace_info_reads,
                 namespace_uses,
                 returned_frame,
-                member_calls,
             }],
             issues,
             scope_parents: index
@@ -553,6 +551,7 @@ fn translate_index(
                 .map(|scope| index.scope(scope).parent().map(lexical_scope))
                 .collect(),
             declarations: exact(declarations.declarations),
+            idempotent: exact(declarations.idempotent),
         },
     })
 }
