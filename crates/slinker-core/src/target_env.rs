@@ -124,11 +124,7 @@ fn find_libraries(r_home: &Path, named: &[PathBuf]) -> crate::Result<Vec<PathBuf
     let found = work.path().join("found.txt");
     std::fs::write(&script, FIND_LIBRARIES).map_err(io)?;
     let mut command = Command::new(executable);
-    if named.is_empty() {
-        for variable in LIBRARY_VARIABLES {
-            command.env_remove(variable);
-        }
-    } else {
+    if !named.is_empty() {
         use_clean_settings(&mut command, r_home);
     }
     command.env_remove("R_HOME");

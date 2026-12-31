@@ -16,12 +16,12 @@ slinker build path/to/rootpkg --lib C:/project/renv/library --external dplyr --o
 
 `slinker build` assumes a clean setup, as on CI. It does not use the options, functions, variables or attached packages that your startup files set. Only the library paths count:
 
-- Without `--lib`, slinker starts R once in the current directory, reads the libraries it reports, and drops everything else. A project's `.Rprofile` (such as renv's) or `.Renviron` can therefore choose them. If a startup file stops or quits R, the build fails and asks for `--lib`. `R_LIBS`, `R_LIBS_USER` and `R_LIBS_SITE` from the shell are ignored.
-- With `--lib`, your `.Rprofile` and `.Renviron` are not read at all.
+- Without `--lib`, slinker starts R once in the current directory, reads the libraries it reports, and drops everything else. A project's `.Rprofile` (such as renv's) or `.Renviron` can therefore choose them. If a startup file stops or quits R, the build fails and asks for `--lib`. `R_LIBS`, `R_LIBS_USER` and `R_LIBS_SITE` from the shell count here, as they do in R, so `slinker build .` finds the library that `r-lib/actions/setup-r` sets up.
+- With `--lib`, your `.Rprofile`, your `.Renviron` and those three variables are not read at all.
 
 `R CMD build`, `R CMD INSTALL` and the analysis read no `.Rprofile`, `.Renviron`, `Rprofile.site`, `Renviron.site` or `build.Renviron`. They still read R's own `etc/Renviron`, which R needs, and your `Makevars`, which choose the compiler for native code.
 
-Shell variables that change how R builds or runs a package are cleared for them:
+`R_LIBS`, `R_LIBS_USER` and `R_LIBS_SITE` from the shell do not reach them either. Shell variables that change how R builds or runs a package are cleared too:
 
 | Variables | What they would change |
 | --- | --- |
