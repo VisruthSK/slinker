@@ -21,6 +21,7 @@ pub(super) fn run_within(
 ) -> io::Result<Finished> {
     let stdout = directory.join("stdout");
     let stderr = directory.join("stderr");
+    let mut system = System::new().map_err(io::Error::other)?;
     let started = Instant::now();
     let mut child = command
         .stdin(Stdio::null())
@@ -32,7 +33,7 @@ pub(super) fn run_within(
             break Some(status);
         }
         if started.elapsed() >= limit {
-            stop_family(Pid::from_u32(child.id()));
+            stop_family(&mut system, Pid::from_u32(child.id()));
             child.wait()?;
             break None;
         }
@@ -45,8 +46,7 @@ pub(super) fn run_within(
     })
 }
 
-fn stop_family(root: Pid) {
-    let mut system = System::new();
+fn stop_family(system: &mut System, root: Pid) {
     system.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
     let mut family = vec![root];
     let mut next = 0;
