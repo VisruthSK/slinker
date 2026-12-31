@@ -4,3 +4,11 @@ slow-timeout = { period = "60s", terminate-after = 5 }
 [[profile.default.overrides]]
 filter = "test(generated_programs::)"
 slow-timeout = { period = "60s", terminate-after = 30 }
+
+[[profile.default.overrides]]
+filter = "test(=generated_programs::a_planted_defect_is_caught_and_shrunk_to_a_case_that_replays)"
+priority = 100
+
+[[profile.default.overrides]]
+filter = "test(=load_hooks::a_load_hook_may_not_change_the_session) or test(=resolved_calls::indirect_dispatch_preserves_methods_or_blocks_before_publication)"
+priority = 50

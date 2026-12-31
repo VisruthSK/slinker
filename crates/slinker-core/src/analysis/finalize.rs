@@ -95,6 +95,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
             }
         }
         self.finalize_s4()?;
+        self.finalize_external_callers()?;
         self.settle_member_calls()?;
         self.finalize_process_observations()?;
         let root = self.root;
