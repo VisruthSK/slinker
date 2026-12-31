@@ -1,6 +1,7 @@
 #![allow(dead_code)]
 
 pub mod installed_packages;
+pub mod same_install;
 
 use installed_packages::InstallSettings;
 use slinker_core::WorkerExecutable;

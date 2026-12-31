@@ -8,7 +8,7 @@
 
 `SessionOptions` freezes library order, package selections, thread count, cache location, worker executable, and native-summary input when a session opens. Native summaries are read and validated once. `SourceSession::check` runs analysis and preflight; `PreparedSource::build` always restages and publishes the result under an exclusive output lease. Construction capabilities and materialization contexts are internal. Preflight owns generated R/NAMESPACE validation and frozen output resources; the materializer receives no source configuration or worker. A pending generated package owns its temporary directory and output lease until publication succeeds.
 
-One session worker service owns the frozen package-image registry and inspection lanes. The capture worker selects the staged Root library before any inspection and then freezes configuration. Serialized foreign namespace references request registered images rather than running package hooks. Payload preparation uses a separate worker type that cannot return its mutated images to inspection. Embedded R startup is a one-time server transition; initialization failures retire the process.
+One session worker service owns the frozen package-image registry and inspection lanes. The capture worker selects the staged Root library before any inspection and then freezes configuration. Serialized foreign namespace references request registered images rather than running package hooks. Payload preparation uses a separate worker type that cannot return its mutated images to inspection. It starts only when the program has saved values or datasets; checks that only parse code use an inspection worker. Embedded R startup is a one-time server transition; initialization failures retire the process.
 
 Unit tests live under each crate's `tests/unit/` directory and are included as private test modules. Integration tests exercise the public library and CLI without exposing implementation details for testing.
 
@@ -37,6 +37,8 @@ When a comparison finds a difference, the original runs again. If its own result
 Slinker runs `R RHOME` once as a location-only preflight and falls back to `R_HOME` when `R` is unavailable. It then loads that installation's shared runtime through Harp/libr. No R executable participates in target probing or package analysis. On Linux the worker process runs with the `LD_LIBRARY_PATH` that the installation's `etc/ldpaths` establishes, as R's own launcher does, so package shared objects resolve their `libR.so` dependency.
 
 Target capture and installed-image work run in isolated Rust worker processes. Each worker owns one single-threaded embedded R runtime loaded from `R_HOME` through Harp/libr; no live R object enters the linker process. Workers reuse synthetic lazy-load environments across requests and never call `loadNamespace()` or package lifecycle hooks.
+
+A build freezes the source with R's own `tools:::.build_packages()` and stages the result with `tools:::.install_packages()`, the functions behind `R CMD build` and `R CMD INSTALL`. Both run in one R process when neither would evaluate the package's own code or scripts there; `source/own_code.rs` decides that from the source files, and anything it does not recognize gets the two commands in separate processes. R always loads the package's code in a further process of its own. The script checks the arguments of the internal functions it calls and fails if an R version changed them.
 
 ## Installed-image model
 

@@ -296,7 +296,7 @@ fn loop_bindings_follow_r_evaluation_order() {
 }
 
 #[test]
-fn for_variable_initialization_does_not_retain_a_namespace_fallback() {
+fn a_for_variable_named_like_a_namespace_function_keeps_its_value() {
     let work = tempfile::tempdir().unwrap();
     let dependency = work.path().join("loopdep");
     let source = work.path().join("looproot");
@@ -309,7 +309,7 @@ fn for_variable_initialization_does_not_retain_a_namespace_fallback() {
         "loopdep",
         "",
         "export(entry,wrapped)\n",
-        "x <- function() eval(quote(1L))\nentry <- function(xs) { for (x in xs) {}; x }\nwrapped <- function() { (for (x in 1:3) {}); first <- x; out <- for (x in 4:6) {}; c(first, x) }\n",
+        "x <- function() 1L\nentry <- function(xs) { for (x in xs) {}; x }\nwrapped <- function() { (for (x in 1:3) {}); first <- x; out <- for (x in 4:6) {}; c(first, x) }\n",
     );
     package(
         &source,
