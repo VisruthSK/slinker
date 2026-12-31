@@ -399,6 +399,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
                 | Part::Code(_)
                 | Part::AnyCode
                 | Part::Plain
+                | Part::RoutineAddress(_)
                 | Part::Inert(_) => {}
             }
         }
@@ -429,7 +430,11 @@ impl<P: PackageProvider> Tracer<'_, P> {
                 Part::Object(object) if !object.classes.is_empty() => {
                     Some(Shape::Classes(object.classes.clone()))
                 }
-                Part::Object(_) | Part::Inert(_) | Part::Code(_) | Part::AnyCode => None,
+                Part::Object(_)
+                | Part::Inert(_)
+                | Part::RoutineAddress(_)
+                | Part::Code(_)
+                | Part::AnyCode => None,
             })
             .collect::<Option<Vec<_>>>();
         shapes.unwrap_or_else(|| vec![Shape::Any])

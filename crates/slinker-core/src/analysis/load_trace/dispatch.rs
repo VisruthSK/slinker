@@ -318,6 +318,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
                 _ => "call".into(),
             }]),
             Part::Code(_) | Part::AnyCode | Part::Plain => any_unclassed(),
+            Part::RoutineAddress(_) => Classes::Among(BTreeSet::new()),
             Part::Inert(classes) => {
                 let mut among = BTreeSet::clone(classes);
                 if with_implicit {
@@ -526,12 +527,13 @@ impl<P: PackageProvider> Tracer<'_, P> {
                 Some(part) => self.dispatch_classes(part, with_implicit),
                 None => vec![Classes::Any],
             };
-            if generic.owner == Owner::Base
-                && with_implicit
-                && matches!(classes.as_slice(), [Classes::Among(_)])
-            {
+            if generic.owner == Owner::Base && matches!(classes.as_slice(), [Classes::Among(_)]) {
                 let mut values = vec![value.clone()];
-                values.extend(self.argument_values(arguments)?.into_iter().skip(1));
+                for (position, argument) in arguments.iter().enumerate() {
+                    if position != generic.position {
+                        values.push(self.argument_value(argument)?);
+                    }
+                }
                 if self.cannot_reach_packages(&values) {
                     let made = self.made_by_base(&values);
                     result = self.domain.join(&result, &made);

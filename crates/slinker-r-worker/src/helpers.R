@@ -296,7 +296,7 @@ invisible(loadNamespace("tools", lib.loc = R.home("library")))
 
 .slinker_is_ascii <- function(strings) {
   strings <- strings[!is.na(strings)]
-  !anyNA(iconv(strings, "ASCII", "ASCII"))
+  all(as.integer(unlist(lapply(strings, charToRaw))) < 128L)
 }
 
 .slinker_primitive_name <- function(value) str2lang(deparse(value))[[2L]]
@@ -307,7 +307,7 @@ invisible(loadNamespace("tools", lib.loc = R.home("library")))
     names(arguments) <- names
   }
   call <- if (internal) {
-    call(".Internal", as.call(c(list(as.name(name)), arguments)))
+    as.call(list(as.name(".Internal"), as.call(c(list(as.name(name)), arguments))))
   } else {
     as.call(c(list(get(name, envir = baseenv())), arguments))
   }

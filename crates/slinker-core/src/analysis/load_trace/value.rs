@@ -31,6 +31,7 @@ pub(super) enum Part {
     Function(Arc<Closure>),
     Installed(Owner, BindingName),
     Environment(EnvironmentId),
+    RoutineAddress(PackageId),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -221,7 +222,11 @@ impl Value {
                     Condition::Unknown => None,
                 },
                 Part::Plain | Part::AnyCode | Part::Inert(_) | Part::Object(_) => None,
-                Part::Code(_) | Part::Function(_) | Part::Installed(..) | Part::Environment(_) => {
+                Part::RoutineAddress(_)
+                | Part::Code(_)
+                | Part::Function(_)
+                | Part::Installed(..)
+                | Part::Environment(_) => {
                     continue;
                 }
             };
@@ -304,9 +309,11 @@ impl Part {
                 Contents::Unlisted(_) => None,
             },
             Self::Plain | Self::AnyCode | Self::Inert(_) => None,
-            Self::Code(_) | Self::Function(_) | Self::Installed(..) | Self::Environment(_) => {
-                Some(false)
-            }
+            Self::RoutineAddress(_)
+            | Self::Code(_)
+            | Self::Function(_)
+            | Self::Installed(..)
+            | Self::Environment(_) => Some(false),
         }
     }
 }
@@ -543,7 +550,7 @@ impl DispatchClasses {
 
     fn inert_classes_of_part(&self, part: &Part) -> Option<BTreeSet<ClassName>> {
         match part {
-            Part::Plain => Some(BTreeSet::new()),
+            Part::Plain | Part::RoutineAddress(_) => Some(BTreeSet::new()),
             Part::Constant(value) => self.classes_inside(value),
             Part::Inert(classes) => Some(BTreeSet::clone(classes)),
             Part::Object(object) => {
@@ -592,7 +599,7 @@ impl DispatchClasses {
                 Part::Object(object) => object.classes.is_empty(),
                 Part::Function(closure) => closure.classes.is_empty(),
                 Part::Plain | Part::Code(_) | Part::AnyCode | Part::Installed(..) => true,
-                Part::Inert(_) | Part::Environment(_) => false,
+                Part::Inert(_) | Part::RoutineAddress(_) | Part::Environment(_) => false,
             })
     }
 }

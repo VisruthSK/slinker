@@ -2,9 +2,9 @@ use super::environment::{Argument, Binding, Content, EnvironmentId, Openness, Pl
 use super::value::{Closure, Contents, DispatchClasses, Object, Owner, Part, Value};
 use super::{Finding, Stop, Traced, Tracer};
 use crate::package::{
-    Atom, BindingName, BindingRepresentation, ClosureSource, EnvironmentLabel, KnownValue,
-    MemberPath, MemberStep, ObjectImage, PackageId, PackageImage, PackageProvider, StoredValue,
-    ValueData,
+    Atom, BindingName, BindingRepresentation, ClassName, ClosureSource, EnvironmentLabel,
+    KnownValue, MemberPath, MemberStep, NativeInterface, ObjectImage, PackageId, PackageImage,
+    PackageProvider, StoredValue, ValueData,
 };
 use crate::syntax::SourceKey;
 use crate::syntax::code::Code;
@@ -154,6 +154,69 @@ impl<P: PackageProvider> Tracer<'_, P> {
         Ok(object)
     }
 
+    fn routine(&mut self, owner: Owner, name: &str) -> Traced<Option<Value>> {
+        const KINDS: [(NativeInterface, &str); 4] = [
+            (NativeInterface::C, "CRoutine"),
+            (NativeInterface::Call, "CallRoutine"),
+            (NativeInterface::Fortran, "FortranRoutine"),
+            (NativeInterface::External, "ExternalRoutine"),
+        ];
+        let Owner::Package(package) = owner else {
+            return Ok(None);
+        };
+        let index = self.state.packages.index(package)?;
+        let mut found = Vec::new();
+        for component in &index.dynlibs {
+            for bound in component.bindings().filter(|bound| bound.binding == *name) {
+                let registered_as = |interface| {
+                    component.library.routines().is_some_and(|routines| {
+                        routines
+                            .of(interface)
+                            .iter()
+                            .any(|routine| routine.name == bound.symbol)
+                    })
+                };
+                let kinds = KINDS
+                    .iter()
+                    .filter(|(interface, _)| registered_as(*interface))
+                    .map(|(_, kind)| Some(*kind))
+                    .collect::<Vec<_>>();
+                let kinds = if kinds.is_empty() { vec![None] } else { kinds };
+                for kind in kinds {
+                    let mut fields = vec![
+                        (Some("name".into()), Value::string(bound.symbol.as_str())),
+                        (Some("address".into()), Part::RoutineAddress(package).into()),
+                        (
+                            Some("dll".into()),
+                            Part::Object(Arc::new(Object {
+                                classes: vec!["DLLInfo".into()],
+                                contents: Contents::Unlisted(Value::base_data()),
+                                attributes: Value::impossible(),
+                            }))
+                            .into(),
+                        ),
+                    ];
+                    if kind.is_some() {
+                        fields.push((Some("numParameters".into()), Value::plain()));
+                    }
+                    found.push(
+                        Part::Object(Arc::new(Object {
+                            classes: kind
+                                .into_iter()
+                                .chain(["NativeSymbolInfo"])
+                                .map(ClassName::from)
+                                .collect(),
+                            contents: Contents::Ordered(fields),
+                            attributes: Value::impossible(),
+                        }))
+                        .into(),
+                    );
+                }
+            }
+        }
+        Ok((!found.is_empty()).then(|| self.domain.join_all(found)))
+    }
+
     pub(super) fn installed_value(&mut self, owner: Owner, name: &str) -> Traced<Option<Value>> {
         if owner == Owner::Base && SESSION_FACTS.contains(&name) {
             return Ok(Some(Value::base_data()));
@@ -163,8 +226,9 @@ impl<P: PackageProvider> Tracer<'_, P> {
             return Ok(known.clone());
         }
         let Some(object) = self.installed_object(owner, name)? else {
-            self.stored.insert(key, None);
-            return Ok(None);
+            let routine = self.routine(owner, name)?;
+            self.stored.insert(key, routine.clone());
+            return Ok(routine);
         };
         let is_plain_function = object.is_function()
             && object

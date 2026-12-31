@@ -8,7 +8,7 @@ use crate::analysis::arguments::affects_or_reads_the_session;
 use crate::base_classes::CLASSLESS;
 use crate::package::{
     Atom, BaseFunctionKind, BindingName, ClassName, ConstantArgument, ConstantCall, Evaluation,
-    KnownValue, PackageId, PackageProvider, StoredValue, ValueData,
+    KnownValue, NativeSafety, PackageId, PackageProvider, StoredValue, ValueData,
 };
 use crate::syntax::code::{Code, CodeArgument, CodeCall};
 use std::collections::BTreeSet;
@@ -97,6 +97,32 @@ const ALWAYS_SHOWS_OUTPUT: [&str; 6] = [
     "warning",
     "writeLines",
 ];
+
+fn routine_named(caller: PackageId, routine: &Value) -> Option<(PackageId, Atom)> {
+    if let Some(symbol) = routine
+        .sole_constant()
+        .and_then(|name| name.single_string())
+    {
+        return Some((caller, symbol.clone()));
+    }
+    let [Part::Object(object)] = routine.parts() else {
+        return None;
+    };
+    let Contents::Ordered(fields) = &object.contents else {
+        return None;
+    };
+    let field = |wanted: &str| {
+        fields
+            .iter()
+            .find(|(name, _)| name.as_deref() == Some(wanted))
+            .map(|(_, value)| value)
+    };
+    let [Part::RoutineAddress(package)] = field("address")?.parts() else {
+        return None;
+    };
+    let symbol = field("name")?.sole_constant()?.single_string()?.clone();
+    (!routine.may_be_anything()).then_some((*package, symbol))
+}
 
 impl<P: PackageProvider> Tracer<'_, P> {
     pub(super) fn call_installed(
@@ -602,7 +628,14 @@ impl<P: PackageProvider> Tracer<'_, P> {
         if self.state.packages.is_platform(package) {
             return self.compiled_by_base(&values, site);
         }
-        let Some(facts) = self.compiled_facts(package, &selector)? else {
+        let has_package = arguments
+            .iter()
+            .any(|argument| argument.name.as_deref() == Some("PACKAGE"));
+        let facts = match values.first() {
+            Some(routine) if !has_package => self.compiled_facts(package, routine)?,
+            _ => None,
+        };
+        let Some(facts) = facts else {
             self.report(Finding::UnknownFunction(
                 format!("{name}({selector})").into(),
             ));
@@ -667,21 +700,25 @@ impl<P: PackageProvider> Tracer<'_, P> {
 
     fn compiled_facts(
         &mut self,
-        package: PackageId,
-        selector: &str,
+        caller: PackageId,
+        routine: &Value,
     ) -> Traced<Option<crate::package::NativeFacts>> {
-        use crate::package::NativeSafety;
-        let index = self.state.packages.index(package)?;
-        let component = match index.dynlibs.as_slice() {
-            [only] => Some(only),
-            several => several.iter().find(|component| {
-                component
-                    .bindings()
-                    .any(|symbol| symbol.binding == *selector)
-            }),
+        let Some((package, symbol)) = routine_named(caller, routine) else {
+            return Ok(None);
         };
-        Ok(match component.map(|component| &component.safety) {
-            Some(NativeSafety::Safe(facts)) => Some(facts.clone()),
+        let index = self.state.packages.index(package)?;
+        let mut holders = index.dynlibs.iter().filter(|component| {
+            component.bindings().any(|bound| bound.symbol == *symbol)
+                || component
+                    .library
+                    .routines()
+                    .is_some_and(|routines| routines.names().contains(symbol.as_str()))
+        });
+        Ok(match (holders.next(), holders.next()) {
+            (Some(component), None) => match &component.safety {
+                NativeSafety::Safe(facts) => Some(facts.clone()),
+                _ => None,
+            },
             _ => None,
         })
     }
@@ -1501,6 +1538,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
                             }
                         }
                         Part::Code(_) | Part::AnyCode => part.clone().into(),
+                        Part::RoutineAddress(_) => Value::unknown(),
                         Part::Inert(_) if self.domain.inert_classes(given).is_none() => {
                             Value::unknown()
                         }
@@ -1622,6 +1660,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
                     object.classes = classes.to_vec();
                     object.into()
                 }
+                Part::RoutineAddress(_) => Value::unknown(),
                 Part::Inert(_) if classes.is_empty() => part.clone().into(),
                 Part::Inert(_) => Object::holding(classes.to_vec(), part.clone().into()).into(),
                 Part::Environment(environment) => {

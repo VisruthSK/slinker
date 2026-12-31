@@ -602,6 +602,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
                     }
                 }
                 Part::Plain => Value::plain(),
+                Part::RoutineAddress(_) => continue,
                 Part::Inert(_) => part.clone().into(),
                 Part::Code(Code::Call(call)) => match keys.as_deref().and_then(sole_index) {
                     Some(1) => quoted(&call.function),
@@ -1028,7 +1029,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
             },
             "is.object" => match part {
                 Part::Plain | Part::Code(_) | Part::AnyCode => Some(false),
-                Part::Inert(_) | Part::Environment(_) => None,
+                Part::Inert(_) | Part::RoutineAddress(_) | Part::Environment(_) => None,
                 Part::Constant(value) => Some(value.attribute("class").is_some()),
                 Part::Object(object) => Some(!object.classes.is_empty()),
                 Part::Function(closure) => Some(!closure.classes.is_empty()),
@@ -1112,6 +1113,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
                 Part::Environment(environment) => {
                     self.environments.get(*environment).attributes.clone()
                 }
+                Part::RoutineAddress(_) => Value::unknown(),
                 Part::Inert(_) => part.clone().into(),
                 Part::Plain | Part::Code(_) | Part::AnyCode | Part::Installed(..) => Value::null(),
             };
@@ -1284,6 +1286,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
                         subset
                     }
                 }
+                Part::RoutineAddress(_) => continue,
                 Part::Plain | Part::Inert(_) => part.clone().into(),
                 Part::Code(_) | Part::AnyCode => Part::AnyCode.into(),
                 Part::Function(_) | Part::Installed(..) | Part::Environment(_) => continue,
@@ -1363,6 +1366,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
                 }
                 Part::Function(_) | Part::Installed(..) => continue,
                 Part::Code(_) | Part::AnyCode => Part::AnyCode.into(),
+                Part::RoutineAddress(_) => continue,
                 Part::Inert(_) => match self.domain.inert_classes(value) {
                     Some(classes) => self
                         .domain
@@ -1495,6 +1499,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
                     };
                     object.into()
                 }
+                Part::RoutineAddress(_) => continue,
                 Part::Inert(_) => match self.domain.inert_classes(value) {
                     Some(classes) => self
                         .domain
@@ -1549,7 +1554,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
                         holds_a_list = true;
                         Some(vec![(None, part.clone().into())])
                     }
-                    Part::Plain | Part::Inert(_) => None,
+                    Part::Plain | Part::Inert(_) | Part::RoutineAddress(_) => None,
                 };
                 match inner {
                     Some(inner) if is_single && prefix.is_none() => elements.extend(inner),

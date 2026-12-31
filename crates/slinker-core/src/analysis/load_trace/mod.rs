@@ -46,6 +46,7 @@ pub(super) enum Finding {
     UnknownFunction(Atom),
     UnknownCode(Atom),
     Contradiction(Atom),
+    AlwaysFails,
     TooLong,
 }
 
@@ -93,6 +94,9 @@ impl std::fmt::Display for TracedFinding {
                 f,
                 "a function declared `idempotent()` always runs `{name}`, which shows its output again"
             ),
+            Finding::AlwaysFails => {
+                write!(f, "Linked load hook always ends in an error")
+            }
             Finding::TooLong => write!(
                 f,
                 "Linked load hook runs more code than slinker follows, which is {TRACED_CALLS} calls"
@@ -323,7 +327,7 @@ impl<'a, P: PackageProvider> Tracer<'a, P> {
         self.hook = package;
         let global = self.global();
         let name = self.package_name(owner);
-        self.call_value(
+        let result = self.call_value(
             &Part::Installed(owner, ".onLoad".into()).into(),
             vec![
                 Argument::known(Value::plain()),
@@ -332,6 +336,9 @@ impl<'a, P: PackageProvider> Tracer<'a, P> {
             global,
             &call::Site::hook(package),
         )?;
+        if result.is_impossible() {
+            self.record(Finding::AlwaysFails);
+        }
         Ok(())
     }
 
