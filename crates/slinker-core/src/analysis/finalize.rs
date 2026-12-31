@@ -739,6 +739,12 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     }
                 }
                 PendingRelocation::LoadedQuery { .. } => RelocationTarget::LoadedQuery,
+                PendingRelocation::AskedWhileRunning {
+                    question, linked, ..
+                } => RelocationTarget::AskedWhileRunning {
+                    question: *question,
+                    linked: linked.clone(),
+                },
                 PendingRelocation::InstalledQuery { check, .. } => {
                     RelocationTarget::InstalledQuery { check: *check }
                 }

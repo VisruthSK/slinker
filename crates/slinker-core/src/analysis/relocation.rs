@@ -1,6 +1,6 @@
 use super::NodeId;
 use crate::Version;
-use crate::ir::{BindingLookup, NamespaceOperation};
+use crate::ir::{BindingLookup, NamespaceOperation, PackageQuestion};
 use crate::package::{
     BindingName, ComponentName, DataSetId, DatasetName, NativeInterface, PackageId, PackageName,
     ResourcePath, SymbolName,
@@ -113,6 +113,11 @@ pub(super) enum PendingRelocation {
         package: PackageId,
         check: bool,
     },
+    AskedWhileRunning {
+        source: Span,
+        question: PackageQuestion,
+        linked: BTreeSet<PackageId>,
+    },
 }
 
 impl PendingRelocation {
@@ -148,7 +153,8 @@ impl PendingRelocation {
             | Self::DescriptionArgument { source, .. }
             | Self::NativeSymbol { source, .. }
             | Self::NativeLibrary { source, .. }
-            | Self::InstalledQuery { source, .. } => source,
+            | Self::InstalledQuery { source, .. }
+            | Self::AskedWhileRunning { source, .. } => source,
         }
     }
 
@@ -184,7 +190,8 @@ impl PendingRelocation {
             | Self::RenamedOption { .. }
             | Self::OptionLookup { .. }
             | Self::PackageVersion { .. }
-            | Self::DescriptionArgument { .. } => None,
+            | Self::DescriptionArgument { .. }
+            | Self::AskedWhileRunning { .. } => None,
         }
     }
 }

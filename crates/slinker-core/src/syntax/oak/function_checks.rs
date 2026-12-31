@@ -15,12 +15,13 @@ pub(super) fn mark_checked_functions(
     if_regions: &[IfRegion],
     fixed_names: &FixedNames,
     calls: &mut Calls,
-) {
+) -> Vec<TextRange> {
     let mut checks = Checks {
         context,
         index,
         calls,
         found: Vec::new(),
+        unloaded: Vec::new(),
     };
     for region in if_regions {
         checks.in_branches(region);
@@ -34,6 +35,7 @@ pub(super) fn mark_checked_functions(
             _ => {}
         }
     }
+    let searches = checks.library_searches_after_unloaded(fixed_names);
     let found = checks.found;
     for argument in calls.arguments_mut() {
         let (Some(span), Some(binding)) = (argument.span, &argument.binding) else {
@@ -45,6 +47,7 @@ pub(super) fn mark_checked_functions(
                 .iter()
                 .any(|check| check.holds_in.contains_range(span) && check.binding == *binding);
     }
+    searches
 }
 
 struct Check {
@@ -57,6 +60,7 @@ struct Checks<'a> {
     index: &'a SemanticIndex,
     calls: &'a Calls,
     found: Vec<Check>,
+    unloaded: Vec<Check>,
 }
 
 impl<'a> Checks<'a> {
@@ -182,20 +186,24 @@ impl<'a> Checks<'a> {
                     }
                 }
             }
-            _ if truth => {
-                if let Some(call) = self.base_call(condition, &["is.function", "is.primitive"])
+            _ => {
+                let (tests, checks): (&[&str], _) = if truth {
+                    (&["is.function", "is.primitive"], &mut self.found)
+                } else {
+                    (&["isNamespaceLoaded"], &mut self.unloaded)
+                };
+                if let Some(call) = base_call(self.context, self.calls, condition, tests)
                     && let [argument] = &*call.arguments
                     && matches!(argument.value, Some(StaticArg::Symbol(_)))
                     && !is_masked(self.index, call.span)
                     && let Some(binding) = &argument.binding
                 {
-                    self.found.push(Check {
+                    checks.push(Check {
                         binding: binding.clone(),
                         holds_in,
                     });
                 }
             }
-            _ => {}
         }
     }
 
@@ -218,10 +226,38 @@ impl<'a> Checks<'a> {
         }
     }
 
+    fn library_searches_after_unloaded(&self, fixed_names: &FixedNames) -> Vec<TextRange> {
+        self.calls
+            .iter()
+            .filter(|path| {
+                path.callee == "file.path"
+                    && is_base_call(self.context, path)
+                    && !is_masked(self.index, path.span)
+            })
+            .filter_map(|path| {
+                let [libraries, package] = &*path.arguments else {
+                    return None;
+                };
+                let search = self.calls.spanning(libraries.span?)?;
+                let binding = package.binding.as_ref()?;
+                let is_unloaded = self.unloaded.iter().any(|check| {
+                    check.holds_in.contains_range(path.span) && check.binding == *binding
+                });
+                (libraries.name.is_none()
+                    && package.name.is_none()
+                    && matches!(package.value, Some(StaticArg::Symbol(_)))
+                    && search.callee == ".libPaths"
+                    && search.arguments.is_empty()
+                    && is_base_call(self.context, search)
+                    && fixed_names.contains(&binding.name)
+                    && is_unloaded)
+                    .then_some(search.span)
+            })
+            .collect()
+    }
+
     fn base_call(&self, expression: &AnyRExpression, names: &[&str]) -> Option<&'a CallSite> {
-        self.calls.spanning(node_range(expression)).filter(|call| {
-            names.contains(&call.callee.as_str()) && is_base_call(self.context, call)
-        })
+        base_call(self.context, self.calls, expression, names)
     }
 
     fn is_base_syntax(&self, name: &str, near: &AnyRExpression) -> bool {
@@ -230,6 +266,17 @@ impl<'a> Checks<'a> {
             .scope_at(near.syntax().text_trimmed_range().start());
         self.context.resolves_to_base(name) && self.index.resolve(name, scope).is_none()
     }
+}
+
+fn base_call<'a>(
+    context: &OakParseContext,
+    calls: &'a Calls,
+    expression: &AnyRExpression,
+    names: &[&str],
+) -> Option<&'a CallSite> {
+    calls
+        .spanning(node_range(expression))
+        .filter(|call| names.contains(&call.callee.as_str()) && is_base_call(context, call))
 }
 
 fn statement_at(parent: &AnyRExpression, span: TextRange) -> Option<AnyRExpression> {

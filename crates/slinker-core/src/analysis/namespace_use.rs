@@ -631,6 +631,14 @@ impl<P: PackageProvider> AnalyzerState<P> {
         let mut added = false;
         for observation in &observations {
             let usage = &observation.usage;
+            let is_answered = self
+                .questions
+                .lock()
+                .answered_namespaces
+                .contains(&(observation.source, usage.producer.clone()));
+            if is_answered {
+                continue;
+            }
             let Some(producer) = self
                 .calls
                 .lock()

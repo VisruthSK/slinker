@@ -1,4 +1,5 @@
 use super::arguments::{MatchScope, declared_callables, match_arguments, matched_arg_index};
+use super::package_questions::is_compared_with_empty_text;
 use super::resolution::{ReferenceUse, Resolution};
 use super::s3::{CallableId, callable_target};
 use super::state::{AnalyzerState, ParsedSite};
@@ -57,6 +58,7 @@ pub(super) struct FunctionObligation {
 #[derive(Clone, Debug)]
 pub(super) struct Invocation {
     pub(super) arguments: Vec<InvocationArgument>,
+    compares_with_empty_text: bool,
 }
 
 impl Invocation {
@@ -106,7 +108,10 @@ impl Invocation {
                     ),
             })
             .collect();
-        Self { arguments }
+        Self {
+            arguments,
+            compares_with_empty_text: false,
+        }
     }
 
     fn through_apply(forwarded: Self, positional_elements: usize) -> Self {
@@ -118,6 +123,7 @@ impl Invocation {
         });
         Self {
             arguments: elements.chain(forwarded.arguments).collect(),
+            compares_with_empty_text: false,
         }
     }
 
@@ -387,7 +393,10 @@ impl<P: PackageProvider> AnalyzerState<P> {
             .iter()
             .map(|argument| self.passed_value(site, expression, argument))
             .collect::<Result<Vec<_>>>()?;
-        Ok(Invocation::new(parsed, call, values, keep))
+        Ok(Invocation {
+            compares_with_empty_text: is_compared_with_empty_text(expression, call.span),
+            ..Invocation::new(parsed, call, values, keep)
+        })
     }
 
     fn passed_value(
@@ -620,6 +629,15 @@ impl InvocationModel {
             }
         }
         Some(values)
+    }
+
+    pub(super) fn every_caller_compares_with_empty_text(&self, callable: &CallableId) -> bool {
+        let coverage = self.coverage(callable);
+        !coverage.open()
+            && !coverage.pending()
+            && coverage
+                .invocations()
+                .all(|invocation| invocation.compares_with_empty_text)
     }
 
     pub(super) fn violated_pins(&mut self) -> Vec<PinnedUse> {
