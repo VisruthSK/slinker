@@ -196,6 +196,20 @@ pub fn tree(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
     files
 }
 
+pub fn library_with(package: &str) -> PathBuf {
+    let located = Command::new(r_executable(&discover_r_home()))
+        .args([
+            "--vanilla",
+            "--slave",
+            "-e",
+            &format!("cat(dirname(find.package('{package}')))"),
+        ])
+        .output()
+        .expect("locate the package");
+    assert_success(&located, "locate the package");
+    PathBuf::from(String::from_utf8_lossy(&located.stdout).trim())
+}
+
 pub struct LinkedFixture {
     directory: tempfile::TempDir,
     r_home: PathBuf,

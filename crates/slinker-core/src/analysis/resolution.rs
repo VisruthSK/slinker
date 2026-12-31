@@ -1,5 +1,5 @@
 use super::dynamic_names::UnresolvedName;
-use super::s4::ClassUse;
+use super::s4::FunctionUse;
 use super::state::AnalyzerState;
 use crate::Result;
 use crate::analysis::{EdgeKind, Need, NodeId, NodeKind, RejectCode};
@@ -562,9 +562,9 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 package,
                 binding: provided,
             }) => {
-                self.observe_external_class_use(
+                self.observe_external_use(
                     package,
-                    ClassUse {
+                    FunctionUse {
                         node: from,
                         package: requester,
                         binding: binding.map(BindingName::from),
@@ -633,7 +633,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
             }
             Resolution::Static(BindingTarget::Base) => {}
             Resolution::OpenDynamic(OpenReason::Unresolved(name)) => {
-                self.observe_class_use(ClassUse {
+                self.observe_class_use(FunctionUse {
                     node: from,
                     package: requester,
                     binding: binding.map(BindingName::from),
