@@ -48,6 +48,118 @@ fn result_is_reusable(package: &Path) -> bool {
         && ["src", "configure", "configure.win", "configure.ucrt"]
             .iter()
             .all(|compiled| !package.join(compiled).exists())
+        && functions_named_in(package)
+            .iter()
+            .all(|name| !READS_OR_CHANGES_ITS_SURROUNDINGS.contains(&name.as_str()))
+}
+
+const READS_OR_CHANGES_ITS_SURROUNDINGS: &[&str] = &[
+    ".Random.seed",
+    ".libPaths",
+    "R.home",
+    "Sys.Date",
+    "Sys.getenv",
+    "Sys.getlocale",
+    "Sys.getpid",
+    "Sys.info",
+    "Sys.setenv",
+    "Sys.setlocale",
+    "Sys.time",
+    "Sys.timezone",
+    "Sys.unsetenv",
+    "attach",
+    "commandArgs",
+    "date",
+    "detach",
+    "dir",
+    "dir.create",
+    "dir.exists",
+    "dput",
+    "dump",
+    "file",
+    "file.append",
+    "file.copy",
+    "file.create",
+    "file.exists",
+    "file.info",
+    "file.remove",
+    "file.rename",
+    "file.size",
+    "find.package",
+    "getOption",
+    "getwd",
+    "installed.packages",
+    "interactive",
+    "library",
+    "list.files",
+    "load",
+    "loadNamespace",
+    "loadedNamespaces",
+    "normalizePath",
+    "options",
+    "packageDescription",
+    "packageVersion",
+    "path.package",
+    "proc.time",
+    "read.csv",
+    "read.table",
+    "readBin",
+    "readChar",
+    "readLines",
+    "readRDS",
+    "readline",
+    "require",
+    "requireNamespace",
+    "rnorm",
+    "runif",
+    "sample",
+    "save",
+    "saveRDS",
+    "scan",
+    "search",
+    "searchpaths",
+    "sessionInfo",
+    "set.seed",
+    "setwd",
+    "shell",
+    "sink",
+    "source",
+    "sys.source",
+    "system",
+    "system.file",
+    "system2",
+    "tempdir",
+    "tempfile",
+    "unlink",
+    "url",
+    "write",
+    "write.csv",
+    "write.table",
+    "writeBin",
+    "writeChar",
+    "writeLines",
+];
+
+fn functions_named_in(package: &Path) -> Vec<String> {
+    let scripts = ["R", "data"]
+        .iter()
+        .flat_map(|directory| fs::read_dir(package.join(directory)).into_iter().flatten())
+        .map(|entry| entry.expect("package file").path())
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("R"))
+        });
+    std::iter::once(package.join("NAMESPACE"))
+        .filter(|namespace| namespace.is_file())
+        .chain(scripts)
+        .flat_map(|path| {
+            let code = fs::read(path).expect("package code");
+            String::from_utf8_lossy(&code)
+                .split(|character: char| !character.is_alphanumeric() && !"._".contains(character))
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        })
+        .collect()
 }
 
 struct StoredPackage {

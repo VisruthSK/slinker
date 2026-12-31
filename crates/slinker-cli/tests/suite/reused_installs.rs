@@ -1,12 +1,12 @@
 use crate::common::installed_packages::{InstallSettings, run_install};
-use crate::common::{discover_r_home, install_package, run_r, tree};
+use crate::common::{assert_success, discover_r_home, install_package, run_r, run_r_output, tree};
 use std::fs;
 use std::path::{Path, PathBuf};
 
 const DESCRIPTION: &str = "Package: reused\nVersion: 1.0.0\nTitle: Fixture\nDescription: Every part of an installed package.\nAuthors@R: person('A', 'B', email='a@example.com', role=c('aut','cre'))\nLicense: MIT\nEncoding: UTF-8\nLazyData: true\nImports: tools\n";
 const NAMESPACE: &str =
     "export(shown, answer)\nS3method(format, reused)\nimportFrom(tools, toTitleCase)\n";
-const CODE: &str = "answer <- 42\nshown <- function(x) {\n  # kept source\n  toTitleCase(hidden(x))\n}\nhidden <- function(x) paste(x, stored)\nformat.reused <- function(x, ...) 'formatted'\n";
+const CODE: &str = "answer <- 42\nshown <- function(x) {\n  # kept comment\n  toTitleCase(hidden(x))\n}\nhidden <- function(x) paste(x, stored)\nformat.reused <- function(x, ...) 'formatted'\n";
 const PARTS: &str = r"
 library(reused)
 namespace <- asNamespace('reused')
@@ -23,7 +23,7 @@ stopifnot(
 )
 ";
 const KEPT_SOURCE: &str =
-    "stopifnot(any(grepl('# kept source', as.character(attr(reused::shown, 'srcref')))))";
+    "stopifnot(any(grepl('# kept comment', as.character(attr(reused::shown, 'srcref')))))";
 const SAME_STORED_OBJECTS: &str = r"
 environments <- new.env()
 hook <- function(name) {
@@ -153,4 +153,26 @@ fn a_reused_install_matches_a_new_one_until_the_source_changes() {
         &changed,
         "stopifnot(identical(reused::answer, 43))",
     );
+}
+
+#[test]
+fn a_package_whose_code_reads_the_clock_is_always_installed_again() {
+    let r_home = discover_r_home();
+    let work = tempfile::tempdir().expect("work directory");
+    let source = work.path().join("reused");
+    write_source(&r_home, &source);
+    fs::write(
+        source.join("R/code.R"),
+        format!("{CODE}made <- as.numeric(Sys.time())\n"),
+    )
+    .expect("R code");
+    let time_made = |name: &str| {
+        let library = work.path().join(name);
+        fs::create_dir(&library).expect("library");
+        install_package(&r_home, &source, &library);
+        let output = run_r_output(&r_home, &library, "cat(format(reused:::made, digits = 17))");
+        assert_success(&output, "read the time");
+        output.stdout
+    };
+    assert_ne!(time_made("first"), time_made("second"));
 }
