@@ -630,6 +630,7 @@ fn configure_libraries(libraries: &[std::path::PathBuf]) -> InspectionResult<()>
         .collect::<Vec<_>>();
     harp::RFunction::new("base", ".libPaths")
         .add(libraries)
+        .param("include.site", false)
         .call()
         .map(|_| ())
         .map_err(|error| format!("failed to select R library universe: {error}").into())

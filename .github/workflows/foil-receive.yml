@@ -34,12 +34,6 @@ jobs:
         with:
           packages: any::testthat
 
-      - name: Expose the library as R's default, because slinker ignores R_LIBS_USER
-        run: |
-          default="$(env -u R_LIBS_USER Rscript -e 'cat(path.expand(Sys.getenv("R_LIBS_USER")))')"
-          mkdir -p "$(dirname "$default")"
-          ln -s "$R_LIBS_USER" "$default"
-
       - uses: dtolnay/rust-toolchain@stable
 
       - run: cargo install --locked --git https://github.com/VisruthSK/foil --rev 86b0f3afda60093764ebb633a8d38b9e01a29882 foil-bench
