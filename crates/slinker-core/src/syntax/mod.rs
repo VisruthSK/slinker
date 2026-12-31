@@ -13,7 +13,6 @@ pub use facts::{
     SemanticIssue, SemanticIssueKind, StaticArg, StaticEnvironment, SyntaxEffect, SyntaxEffectKind,
     ValuePart,
 };
-pub(crate) use oak::FrameAccess;
 pub(crate) use oak::SharedNames;
 pub(crate) use oak::{NamespaceImportResolution, NamespaceImports};
 pub use oak::{OakParseContext, OakParser};

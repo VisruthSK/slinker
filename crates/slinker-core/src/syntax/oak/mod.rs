@@ -44,7 +44,6 @@ mod removal;
 #[path = "../../../tests/unit/syntax/oak/parser.rs"]
 mod tests;
 
-pub(crate) use context::FrameAccess;
 pub(crate) use context::Lookups;
 pub use context::OakParseContext;
 pub(crate) use context::SharedNames;
@@ -480,11 +479,7 @@ fn translate_index(
     issues.extend(shadowed_namespace_operators(context, index, &declarations));
     issues.extend(declarations.issues);
     issues.extend(removals.issues);
-    let (mut environments, caller_writes) = Environments::collect(&expressions, &calls, context);
-    environments.reads_own_variables = live_uses
-        .iter()
-        .any(|live_use| is_function_local(index, live_use.name, live_use.scope));
-    issues.extend(caller_writes);
+    let environments = Environments::collect(&expressions, &calls, context);
     issues.extend(contradicted_declarations(
         index,
         &expressions,
@@ -503,9 +498,6 @@ fn translate_index(
     let used_parameters = used_parameters(index);
     let changes_a_frame = |name: &str| FRAME_REBINDING_CALLEES.contains(&name);
     let fixed_names_if = |changes: &dyn Fn(&str) -> bool| {
-        if context.frame_access() == FrameAccess::UnknownCode {
-            return FixedNames::Unknown;
-        }
         fixed_names(
             index,
             &expressions,
@@ -643,11 +635,7 @@ fn collect_live_uses<'a>(
                 callee_kind: callee_kind(index, scope, use_id),
                 phase,
             };
-            if live_use.callee_kind == CalleeKind::DefinitelyLexical
-                && (context.frame_access() == FrameAccess::UnknownCode
-                    && is_function_local(index, name, scope)
-                    || removals.may_unbind(index, &live_use))
-            {
+            if live_use.callee_kind == CalleeKind::DefinitelyLexical && removals.may_unbind(name) {
                 live_use.callee_kind = CalleeKind::ConditionalFallthrough;
             }
             live_uses.push(live_use);
@@ -663,9 +651,14 @@ fn is_function_local(index: &SemanticIndex, name: &str, scope: ScopeId) -> bool 
 }
 
 fn callee_kind(index: &SemanticIndex, scope: ScopeId, use_id: UseId) -> CalleeKind {
-    if index.use_is_bound(scope, use_id) {
+    let name = index
+        .symbols(scope)
+        .symbol(index.uses(scope)[use_id].symbol())
+        .name();
+    let is_bound = index.use_is_bound(scope, use_id);
+    if is_bound && !is_function_local(index, name, scope) {
         CalleeKind::DefinitelyLexical
-    } else if index.reaching_definitions(scope, use_id).next().is_some() {
+    } else if is_bound || index.reaching_definitions(scope, use_id).next().is_some() {
         CalleeKind::ConditionalFallthrough
     } else {
         CalleeKind::DefinitelyExternal
@@ -825,15 +818,7 @@ fn syntax_call_facts(
             continue;
         }
         let (callee, callee_range) = syntax_callee(index, call.scope, use_id);
-        let callee_kind = match callee_kind(index, call.scope, use_id) {
-            CalleeKind::DefinitelyLexical
-                if context.frame_access() == FrameAccess::UnknownCode
-                    && is_function_local(index, callee, call.scope) =>
-            {
-                CalleeKind::ConditionalFallthrough
-            }
-            kind => kind,
-        };
+        let callee_kind = callee_kind(index, call.scope, use_id);
         let phase = phase_for_scope(index, call.scope);
         let reference = match callee_kind {
             CalleeKind::DefinitelyLexical => None,

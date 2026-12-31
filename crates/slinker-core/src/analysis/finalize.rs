@@ -64,8 +64,6 @@ impl<P: PackageProvider> AnalyzerState<P> {
     }
 
     pub(super) fn finalize(self) -> Result<LinkIr> {
-        self.finalize_function_arguments()?;
-        self.finalize_private_options();
         self.finalize_syntax_observations();
         let mut eager = HashSet::new();
         let mut pending = vec![self.root];
@@ -97,7 +95,9 @@ impl<P: PackageProvider> AnalyzerState<P> {
         self.finalize_s4()?;
         self.finalize_external_callers()?;
         self.settle_member_calls()?;
-        self.settle_environment_writes();
+        self.settle_environments()?;
+        self.finalize_function_arguments()?;
+        self.finalize_private_options();
         self.finalize_process_observations()?;
         let root = self.root;
         let retained = self

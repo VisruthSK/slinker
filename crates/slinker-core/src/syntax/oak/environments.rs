@@ -7,8 +7,7 @@ use super::{OakParseContext, ast_span, is_base_call, outer_function};
 use crate::package::Atom;
 use crate::syntax::facts::{
     CallArgument, CallSite, CalleeKind, CallerFrames, Calls, DefaultEnvironment, EnvironmentFlows,
-    EnvironmentOrigins, PassedEnvironment, SemanticIssue, SemanticIssueKind, StaticArg, ValuePart,
-    WrittenEnvironment,
+    EnvironmentOrigins, PassedEnvironment, StaticArg, ValuePart, WrittenEnvironment,
 };
 use crate::syntax::source::TextRange;
 use air_r_syntax::{AnyRExpression, RArgument, RCall, RFunctionDefinition};
@@ -61,7 +60,7 @@ impl<'a> Environments<'a> {
         expressions: &[AnyRExpression],
         calls: &'a Calls,
         context: &'a OakParseContext,
-    ) -> (EnvironmentFlows, Vec<SemanticIssue>) {
+    ) -> EnvironmentFlows {
         let outer = expressions.iter().find_map(outer_function);
         let mut environments = Self {
             calls,
@@ -109,21 +108,10 @@ impl<'a> Environments<'a> {
             environments.arguments_of_nested_functions(expressions, ValuePart::Member);
         environments.forget_steps();
 
-        let mut issues = Vec::new();
         let mut flows = EnvironmentFlows::default();
         for expression in expressions {
-            for written in environments.written_by(expression) {
-                if written.origins.is_caller() {
-                    issues.push(SemanticIssue {
-                        kind: SemanticIssueKind::UnsupportedControl,
-                        message: format!("`{}` changes its caller's variables", written.operation),
-                        span: Some(written.span),
-                    });
-                }
-                flows.written.push(written);
-            }
+            flows.written.extend(environments.written_by(expression));
             flows.passed.extend(environments.passed_by(expression));
-            flows.runs_a_computed_function |= runs_a_computed_function(expression);
             flows.handed.extend(environments.handed_by(expression));
             flows.handed.extend(environments.stored_by(expression));
         }
@@ -152,7 +140,7 @@ impl<'a> Environments<'a> {
         flows
             .written
             .retain(|written| !written.origins.is_unchecked());
-        (flows, issues)
+        flows
     }
 
     fn arguments_of_nested_functions(

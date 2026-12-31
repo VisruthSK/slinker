@@ -9,7 +9,7 @@ use super::arguments::{
 use super::caller_frames::CallTarget;
 use super::discovery::Discovered;
 use super::dynamic_names::{CreatedName, CreatorOperation, NameCreator};
-use super::invocation::FunctionObligation;
+use super::invocation::{FunctionObligation, HeldFunction};
 use super::reflection::{ImportRecordsOf, LinkedRead, ProcessObservation};
 use super::relocation::{NamespaceCall, PendingRelocation, SyntaxObservation};
 use super::resolution::{BindingTarget, OpenReason, ReferenceUse, Resolution};
@@ -654,6 +654,21 @@ impl<P: PackageProvider> AnalyzerState<P> {
                         matched_arg_index(call, formals, target),
                     )? =>
             {
+                let is_held = matched_arg_index(call, formals, target)
+                    .and_then(|index| call.arguments.get(index))
+                    .is_some_and(|argument| {
+                        argument.binding.is_some()
+                            || argument.value.is_none() && !argument.is_function_literal
+                    });
+                if is_held {
+                    self.invocations.lock().hold_function(HeldFunction {
+                        node: from,
+                        package: current,
+                        binding: binding.to_owned(),
+                        callee: call.callee.clone(),
+                        span: call.span.in_source(site.source),
+                    });
+                }
                 Ok(())
             }
             (Some(StaticArg::Symbol(name)), _)
