@@ -243,7 +243,7 @@ fn only_saved_values_start_a_second_worker() {
 
 #[cfg(unix)]
 #[test]
-fn a_plain_package_starts_the_r_program_three_times() {
+fn a_plain_package_starts_the_r_program_four_times() {
     use std::os::unix::fs::{PermissionsExt, symlink};
 
     let fixture = SourceFixture::new(&[("man/run.Rd", HELP)]);
@@ -270,7 +270,10 @@ fn a_plain_package_starts_the_r_program_three_times() {
             if line.starts_with("R_HOME_DIR=") {
                 format!("R_HOME_DIR='{}'", home.display())
             } else if line.trim_start().starts_with("exec ") && line.contains("R_binary") {
-                format!("echo \"$@\" >> '{}'\n{line}", log.display())
+                format!(
+                    "printf '%s\\n' \"R ${{args}} $*\" >> '{}'\n{line}",
+                    log.display()
+                )
             } else {
                 line.to_owned()
             }
@@ -296,5 +299,5 @@ fn a_plain_package_starts_the_r_program_three_times() {
         .expect("run slinker");
     assert_success(&result, "slinker build");
     let starts = fs::read_to_string(&log).expect("R starts");
-    assert_eq!(starts.lines().count(), 3, "{starts}");
+    assert_eq!(starts.lines().count(), 4, "{starts}");
 }
