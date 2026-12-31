@@ -130,6 +130,7 @@ fn find_libraries(r_home: &Path, named: &[PathBuf]) -> crate::Result<Vec<PathBuf
         }
     } else {
         use_clean_settings(&mut command, r_home);
+        command.env("R_DEFAULT_PACKAGES", "NULL");
     }
     command.env_remove("R_HOME");
     let output = command
