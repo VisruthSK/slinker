@@ -111,6 +111,14 @@ fn a_load_hook_may_not_change_the_global_environment_it_holds() {
         ("rm(list = 'hook', envir = globalenv())", "rm"),
         ("local(hook <- 1, envir = globalenv())", "local"),
         ("(function(e) e$hook <- 1)(globalenv())", "<-"),
+        (
+            "name <- tolower('HOOK'); global <- globalenv(); assign(name, 1, envir = global)",
+            "assign",
+        ),
+        (
+            "name <- tolower('HOOK'); global <- globalenv(); global[[name]] <- 1",
+            "<-",
+        ),
         ("put <- function(e) e$hook <- 1; put(globalenv())", "<-"),
     ] {
         assert_blocks(effect, operation);

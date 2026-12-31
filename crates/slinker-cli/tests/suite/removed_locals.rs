@@ -157,7 +157,9 @@ fn a_held_function_that_a_helper_may_replace_with_a_name_blocks() {
         "put <- function(name, frame) rm(list = name, envir = frame)\ndrop <- function() put(frame = parent.frame(), 'fn')",
         "put <- function(held) held$e$fn <- 'hidden'\ndrop <- function() put(list(e = parent.frame()))",
         "pack <- function(frame) list(e = frame)\ndrop <- function() { held <- pack(parent.frame()); held$e$fn <- 'hidden' }",
-        "above <- function() parent.frame(2)\ndrop <- function() { frame <- above(); frame$fn <- 'hidden' }",
+        "put <- function(name, frame) assign(name, 'hidden', envir = frame)\ndrop <- function() put('fn', parent.frame())",
+        "put <- function(name, frame) frame[[name]] <- 'hidden'\npass <- function(what, to) put(what, to)\ndrop <- function() pass('fn', parent.frame())",
+        "drop <- function(x = 1) UseMethod('drop')\ndrop.default <- function(x = 1) assign('fn', 'hidden', envir = parent.frame())",
         "same <- function(frame) frame\ndrop <- function() { frame <- same(parent.frame()); frame$fn <- 'hidden' }",
     ] {
         let fixture = fixture(&format!(
@@ -265,14 +267,10 @@ fn a_stored_or_returned_frame_keeps_the_namespace_bindings_it_can_uncover() {
 fn a_frame_that_passes_through_a_base_function_is_followed() {
     for frame in [
         "{ me <- environment(); mget('me')[[1]] }",
-        "sys.frames()[[sys.nframe()]]",
         "rep(list(environment()), 2)[[2]]",
         "ifelse(TRUE, list(environment()), 1)[[1]]",
         "lapply(list(environment()), identity)[[1]]",
         "evalq(environment())",
-        "attr(y ~ x, '.Environment')",
-        "parent.env(new.env())",
-        "(function() parent.env(environment()))()",
         "utils::head(list(environment()), 1)[[1]]",
     ] {
         let fixture = fixture(&format!(
@@ -326,24 +324,69 @@ run <- function(change) c(called(change), given(change))
 }
 
 #[test]
-fn a_held_function_that_the_user_may_replace_with_a_name_blocks() {
-    for call in [
-        "lapply(1, worker)",
-        "match.fun(worker)(1)",
-        "do.call(worker, list(1))",
-        "(function() sapply(1, worker))()",
+fn a_local_helper_that_replaces_a_held_function_blocks() {
+    for change in [
+        "drop <- function() assign('fn', 'other', envir = parent.frame()); drop()",
+        "put <- function(frame) frame$fn <- 'other'; put(environment())",
     ] {
         let fixture = fixture(&format!(
-            "other <- function(x) 'other'\nrun <- function(change) {{ worker <- function(x) 'local'; change(environment()); {call} }}\n"
+            "other <- function(x) 'other'\nrun <- function() {{ fn <- function(x) 'local'; {change}; lapply(1, fn)[[1]] }}\n"
         ));
         let result = fixture.build();
-        assert!(!result.status.success(), "{call} was accepted");
+        assert!(!result.status.success(), "{change} was accepted");
         let stderr = String::from_utf8_lossy(&result.stderr);
         assert!(
             stderr.contains("calls a function held in a local variable"),
-            "{call}: {stderr}"
+            "{change}: {stderr}"
         );
     }
+}
+
+#[test]
+fn a_helper_that_writes_another_name_leaves_a_held_function_alone() {
+    let fixture = fixture(
+        r#"
+mark <- function(frame = parent.frame()) { frame$marked <- TRUE; assign("noted", 1, envir = frame) }
+run <- function() { worker <- function(x) "local"; mark(); list(lapply(1, worker)[[1]], marked, noted) }
+"#,
+    );
+    assert_success(&fixture.build(), "build a write to another name");
+    fixture.assert_behavior("stopifnot(identical(linkroot::use(), list('local', TRUE, 1)))");
+}
+
+#[test]
+fn a_held_function_builds_when_the_frame_or_name_written_is_unknown() {
+    let programs = [
+        "run0 <- function(change = function(frame) frame$seen <- 1) { worker <- function(x) 'local'; change(environment()); lapply(1, worker)[[1]] }",
+        "drop1 <- function(name = tolower('SEEN')) assign(name, 1, envir = parent.frame())\nrun1 <- function() { worker <- function(x) 'local'; drop1(); lapply(1, worker)[[1]] }",
+        "above2 <- function() parent.frame(2)\ndrop2 <- function() { frame <- above2(); frame$seen <- 1 }\nrun2 <- function() { worker <- function(x) 'local'; drop2(); match.fun(worker)(1) }",
+        "store <- new.env()\nrun3 <- function() { worker <- function(x) 'local'; store$frame <- environment(); do.call(worker, list(1)) }",
+    ];
+    let fixture = fixture(&format!(
+        "{}\nrun <- function() c(run0(), run1(), run2(), run3())\n",
+        programs.join("\n")
+    ));
+    assert_success(&fixture.build(), "build unknown writes");
+    fixture.assert_behavior("stopifnot(identical(linkroot::use(), rep('local', 4)))");
+}
+
+#[test]
+fn a_local_the_user_replaces_with_the_name_of_a_removed_function_is_documented() {
+    let fixture = fixture(
+        r#"
+hidden <- function(x) "package"
+run <- function(change) { worker <- function(x) "local"; change(environment()); lapply(1, worker)[[1]] }
+"#,
+    );
+    assert_success(&fixture.build(), "build the documented difference");
+    fixture.assert_behavior(
+        "stopifnot(identical(linkroot::use(function(frame) frame$worker <- function(x) 'given'), 'given'))",
+    );
+    let replaced = "linkroot::use(function(frame) frame$worker <- 'hidden')";
+    fixture.assert_original_behavior(&format!("stopifnot(identical({replaced}, 'package'))"));
+    fixture.assert_generated_behavior(&format!(
+        "message <- tryCatch({replaced}, error = conditionMessage); stopifnot(grepl(\"object 'hidden' of mode 'function' was not found\", message, fixed = TRUE))"
+    ));
 }
 
 #[test]
@@ -423,4 +466,18 @@ fn a_function_enclosed_in_an_external_namespace_can_call_base_functions() {
         "build a function enclosed in an External namespace",
     );
     fixture.assert_behavior("stopifnot(identical(linkroot::use(), list('linked', TRUE)))");
+}
+
+#[test]
+fn a_computed_name_written_into_a_namespace_blocks() {
+    for environment in ["asNamespace('linkdep')", "topenv()"] {
+        let fixture = fixture(&format!(
+            "value <- 1\nrun <- function(name) {{ assign(name, 2, envir = {environment}); value }}\n"
+        ));
+        let result = fixture.build();
+        assert!(!result.status.success(), "{environment} was accepted");
+        assert!(!fixture.output().exists());
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert!(stderr.contains("assign"), "{environment}: {stderr}");
+    }
 }

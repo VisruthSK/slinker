@@ -1,5 +1,5 @@
 use super::arguments::{MatchScope, declared_callables, match_arguments, matched_arg_index};
-use super::environments::HandedOut;
+use super::environments::WrittenLocals;
 use super::package_questions::is_compared_with_empty_text;
 use super::resolution::{ReferenceUse, Resolution};
 use super::s3::{CallableId, callable_target};
@@ -21,7 +21,7 @@ pub(super) struct InvocationArgument {
     pub(super) name: Option<Atom>,
     pub(super) classes: ClassDomain,
     pub(super) value: PassedValue,
-    held_by: Option<SourceId>,
+    held_in: Option<LocalVariable>,
     forwards_dots: bool,
 }
 
@@ -58,7 +58,14 @@ pub(super) struct FunctionObligation {
     pub(super) span: Span,
 }
 
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub(super) struct LocalVariable {
+    pub(super) function: SourceId,
+    pub(super) name: Atom,
+}
+
 pub(super) struct HeldFunction {
+    pub(super) variable: Option<Atom>,
     pub(super) node: NodeId,
     pub(super) package: PackageId,
     pub(super) binding: String,
@@ -108,7 +115,10 @@ impl Invocation {
             .filter(|(index, _)| keep(*index))
             .map(|(_, (argument, value))| InvocationArgument {
                 value,
-                held_by: argument.binding.is_some().then_some(source),
+                held_in: argument.binding.as_ref().map(|binding| LocalVariable {
+                    function: source,
+                    name: binding.name.clone(),
+                }),
                 name: argument.name.clone(),
                 classes: argument
                     .binding
@@ -132,7 +142,7 @@ impl Invocation {
             name: None,
             classes: None,
             value: PassedValue::Unknown,
-            held_by: None,
+            held_in: None,
             forwards_dots: false,
         });
         Self {
@@ -167,7 +177,7 @@ pub(super) struct InvocationModel {
     pinned: Vec<PinnedUse>,
     functions: Vec<FunctionObligation>,
     held: Vec<HeldFunction>,
-    handed_out: HandedOut,
+    written: WrittenLocals,
 }
 
 #[derive(Default)]
@@ -612,14 +622,40 @@ impl InvocationModel {
         !(self.held.is_empty() && self.functions.is_empty() && self.pinned.is_empty())
     }
 
-    pub(super) fn hand_out(&mut self, variables: HandedOut) {
-        self.handed_out = variables;
+    pub(super) fn record_written_locals(&mut self, written: WrittenLocals) {
+        self.written = written;
+    }
+
+    pub(super) fn texts_seen_passed(&self, formal: OwnFormal) -> HashSet<Atom> {
+        let mut texts = HashSet::new();
+        let mut seen = HashSet::from([formal.clone()]);
+        let mut pending = vec![formal];
+        while let Some(formal) = pending.pop() {
+            for invocation in self.coverage(&formal.callable).invocations() {
+                match invocation
+                    .argument_for(&formal.formals, &formal.formal)
+                    .map(|argument| &argument.value)
+                {
+                    Some(PassedValue::Text(text)) => {
+                        texts.insert(text.clone());
+                    }
+                    Some(PassedValue::Forwarded(outer)) if seen.insert(outer.clone()) => {
+                        pending.push(outer.clone());
+                    }
+                    _ => {}
+                }
+            }
+        }
+        texts
     }
 
     fn take_changeable_functions(&mut self) -> Vec<HeldFunction> {
         std::mem::take(&mut self.held)
             .into_iter()
-            .filter(|held| self.handed_out.includes(held.span.source))
+            .filter(|held| match &held.variable {
+                Some(name) => self.written.includes(held.span.source, name),
+                None => self.written.includes_any_of(held.span.source),
+            })
             .collect()
     }
 
@@ -676,14 +712,18 @@ impl InvocationModel {
         let mut pending = vec![formal.clone()];
         while let Some(formal) = pending.pop() {
             let coverage = self.coverage(&formal.callable);
-            if coverage.open() || coverage.pending() || self.handed_out.includes(formal.source) {
+            if coverage.open()
+                || coverage.pending()
+                || self.written.includes(formal.source, &formal.formal)
+            {
                 return None;
             }
             for invocation in coverage.invocations() {
                 let argument = invocation.argument_for(&formal.formals, &formal.formal)?;
                 if argument
-                    .held_by
-                    .is_some_and(|holder| self.handed_out.includes(holder))
+                    .held_in
+                    .as_ref()
+                    .is_some_and(|local| self.written.includes(local.function, &local.name))
                 {
                     return None;
                 }
@@ -714,7 +754,7 @@ impl InvocationModel {
         pinned
             .into_iter()
             .filter(|pin| {
-                self.handed_out.includes(pin.span.source)
+                self.written.includes(pin.span.source, &pin.formal)
                     || self.is_unclassified(&pin.callable)
                     || self.may_supply(&pin.callable, &pin.formals, &pin.formal)
             })

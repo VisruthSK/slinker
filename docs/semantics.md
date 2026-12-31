@@ -176,7 +176,26 @@ Repeated predicates do not establish binding or assignment. S3 dispatch can chan
 
 A call skips a value that shares the name of a base function, as R does: after `cat <- NULL`, `cat("x")` runs base `cat()`. This holds for a value stored in the namespace or in a private environment. The call blocks if the package, or anything linked with it, can store something under that name while it runs, through `<<-`, `assign()`, `ns$name <- f` or similar, because it might then be a function. It also blocks if the value is imported from another package. A parameter, loop variable or local variable that may hold a value counts as possibly falling through to the base function.
 
-Analysis indexes the original source without erasing `quote` or `bquote`. Base `eval` and `eval.parent` block because their executable code and environment are not established by the target frontend. A replacement such as `class(x) <- value` counts as assigning `x`. When a local variable has the same name as a function or value the package defines or imports, slinker always keeps that function or value. The local may be removed or changed while the program runs, also through `parent.frame()`, `environment()` or a function the user passes in, and a later use of the name then finds what the original finds. `rm()` of names computed at run time from the function's own frame blocks, and so does assigning or modifying `.Class` or `.Generic` in a method that calls `NextMethod()`. The supported `evalq` form uses its calling frame; an explicit unproved environment blocks. `lapply()`, `do.call()`, `match.fun()` and the other functions that accept a function's name block when they get a local variable that other code may change, because the variable could then hold the name of a function slinker removed. Slinker follows a function's variables from `environment()`, `parent.frame()` or `sys.frame()` through local names, lists, base functions, and arguments and results of functions it identifies. Other code may change them once they reach `$<-`, `assign()`, `rm()` or a similar call, a function slinker cannot identify, or an External function, or once they are stored or returned. A locally defined function named `eval` remains an ordinary lexical call. Shadowed control forms block, and dispatchable `&` does not establish a short-circuit guard.
+Analysis indexes the original source without erasing `quote` or `bquote`. Base `eval` and `eval.parent` block because their executable code and environment are not established by the target frontend. A replacement such as `class(x) <- value` counts as assigning `x`. When a local variable has the same name as a function or value the package defines or imports, slinker always keeps that function or value. The local may be removed or changed while the program runs, also through `parent.frame()`, `environment()` or a function the user passes in, and a later use of the name then finds what the original finds. `rm()` of names computed at run time from the function's own frame blocks, and so does assigning or modifying `.Class` or `.Generic` in a method that calls `NextMethod()`. The supported `evalq` form uses its calling frame; an explicit unproved environment blocks. A locally defined function named `eval` remains an ordinary lexical call. Shadowed control forms block, and dispatchable `&` does not establish a short-circuit guard.
+
+`lapply()`, `do.call()`, `match.fun()` and the other functions that accept a function's name block when they get a local variable that slinker sees other code write, because the variable could then hold the name of a function slinker removed. Slinker sees a write through `$<-`, `[[<-`, `assign()`, `delayedAssign()`, `makeActiveBinding()` or `rm()` when it knows both the frame and the name:
+
+- the frame comes from `environment()`, `parent.frame()` or `sys.frame(-1)`, and is followed through local names, lists, base functions, and the arguments and results of functions slinker identifies;
+- the name is a constant, in the write itself or in a call that passes it to the function that writes.
+
+Otherwise slinker assumes that the write does not replace a local function with the name of a function it removed. This covers a computed name, `parent.frame(2)`, and a frame that is stored or given to an External function, a function from the user or one slinker cannot identify. The result can then differ:
+
+```r
+hidden <- function(x) "package"
+run <- function(change) {
+  worker <- function(x) "local"
+  change(environment())
+  lapply(1, worker)[[1]]
+}
+run(function(frame) frame$worker <- "hidden")
+```
+
+The original returns `"package"`. In the generated package, `hidden` was removed as unused, so the call stops with "object 'hidden' of mode 'function' was not found". If the user has a function with that name, `lapply()` calls it instead. Replacing `worker` with a function, or removing it, works as in the original. An unknown write to a namespace or to the global environment is not assumed away.
 
 Code the package quotes with `quote()`, `bquote()` or `substitute()`, or names with a constant in `call("name")`, `as.name("name")` or `as.symbol("name")`, keeps the package's functions it names. Names computed at runtime do not, and reaching a dropped function raises an error saying slinker removed it. Quoted `pkg::name` blocks when `pkg` is Linked, because evaluating it would need the original package.
 

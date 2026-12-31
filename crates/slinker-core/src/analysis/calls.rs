@@ -650,14 +650,15 @@ impl<P: PackageProvider> AnalyzerState<P> {
                         matched_arg_index(call, formals, target),
                     )? =>
             {
-                let is_held = matched_arg_index(call, formals, target)
+                let held = matched_arg_index(call, formals, target)
                     .and_then(|index| call.arguments.get(index))
-                    .is_some_and(|argument| {
+                    .filter(|argument| {
                         argument.binding.is_some()
                             || argument.value.is_none() && !argument.is_function_literal
                     });
-                if is_held {
+                if let Some(argument) = held {
                     self.invocations.lock().hold_function(HeldFunction {
+                        variable: argument.binding.as_ref().map(|local| local.name.clone()),
                         node: from,
                         package: current,
                         binding: binding.to_owned(),
