@@ -456,7 +456,6 @@ impl ParsedExpression {
             environments: EnvironmentFlows {
                 written: split(&mut self.environments.written, |fact| within(fact.span)),
                 passed: split(&mut self.environments.passed, |fact| within(fact.call.span)),
-                handed: self.environments.handed.clone(),
                 defaults: self.environments.defaults.clone(),
                 returned: self.environments.returned.clone(),
                 returned_members: self.environments.returned_members.clone(),
@@ -470,15 +469,21 @@ impl ParsedExpression {
 pub struct EnvironmentFlows {
     pub written: Vec<WrittenEnvironment>,
     pub passed: Vec<PassedEnvironment>,
-    pub handed: Vec<EnvironmentOrigins>,
     pub defaults: Vec<DefaultEnvironment>,
     pub returned: EnvironmentOrigins,
     pub returned_members: EnvironmentOrigins,
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone)]
+pub enum WrittenName {
+    Constant(Atom),
+    Parameter(Atom),
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone)]
 pub struct WrittenEnvironment {
     pub operation: Atom,
+    pub names: Vec<WrittenName>,
     pub span: TextRange,
     pub origins: EnvironmentOrigins,
 }
@@ -506,28 +511,9 @@ pub enum ValuePart {
     Member,
 }
 
-#[derive(
-    serde::Serialize,
-    serde::Deserialize,
-    Debug,
-    Clone,
-    Copy,
-    Default,
-    PartialEq,
-    Eq,
-    PartialOrd,
-    Ord,
-)]
-pub enum CallerFrames {
-    #[default]
-    None,
-    Direct,
-    Any,
-}
-
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Default)]
 pub struct EnvironmentOrigins {
-    pub caller: CallerFrames,
+    pub is_caller: bool,
     pub is_own: bool,
     pub is_global: bool,
     pub parameters: Vec<(Atom, ValuePart)>,
@@ -536,7 +522,7 @@ pub struct EnvironmentOrigins {
 
 impl EnvironmentOrigins {
     pub fn extend(&mut self, other: Self) {
-        self.caller = self.caller.max(other.caller);
+        self.is_caller |= other.is_caller;
         self.is_own |= other.is_own;
         self.is_global |= other.is_global;
         for (parameter, part) in other.parameters {
@@ -556,12 +542,8 @@ impl EnvironmentOrigins {
         }
     }
 
-    pub fn is_caller(&self) -> bool {
-        self.caller != CallerFrames::None
-    }
-
     pub fn is_empty(&self) -> bool {
-        !self.is_caller() && !self.is_own && self.is_unchecked()
+        !self.is_caller && !self.is_own && self.is_unchecked()
     }
 
     pub fn is_unchecked(&self) -> bool {

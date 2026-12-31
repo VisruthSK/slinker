@@ -65,10 +65,6 @@ impl ParseCache {
         self.normalized_shapes.get(key)
     }
 
-    pub(super) fn source_ids(&self) -> impl Iterator<Item = (&ParseKey, &SourceId)> {
-        self.source_ids.iter()
-    }
-
     pub(super) fn sources(&self) -> &Sources {
         &self.sources
     }
