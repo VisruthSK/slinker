@@ -211,12 +211,12 @@ impl<P: PackageProvider> AnalyzerState<P> {
             self.external.lock().insert(owner);
             BindingTarget::External {
                 package: owner,
-                binding: binding.clone(),
+                binding,
             }
         } else {
             BindingTarget::Imported {
                 package: owner,
-                binding: binding.clone(),
+                binding,
             }
         };
         self.require_resolved(

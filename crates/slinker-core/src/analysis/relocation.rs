@@ -250,7 +250,7 @@ impl RelocationPlan {
     ) {
         match text {
             AccessText::Rewritten => {
-                self.push(PendingRelocation::NamespaceAccess { source, value })
+                self.push(PendingRelocation::NamespaceAccess { source, value });
             }
             AccessText::Kept => {
                 self.kept_accesses.insert(
