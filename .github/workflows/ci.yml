@@ -21,8 +21,45 @@ env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
   CARGO_PROFILE_TEST_DEBUG: line-tables-only
+  UNREAD_BY_TESTS: >-
+    AGENTS.md
+    README.md
+    briefs
+    docs
+    fixes.md
+    roadmap.md
+    .github/workflows/deps.yml
+    .github/workflows/foil-comment.yml
+    .github/workflows/foil-receive.yml
+    .github/workflows/release.yml
 
 jobs:
+  changes:
+    name: Changed files
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      tests: ${{ steps.changed.outputs.tests }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+
+      - id: changed
+        if: github.event_name == 'pull_request'
+        run: |
+          git rev-parse --verify --quiet HEAD^2
+          read_by_tests=(.)
+          for path in $UNREAD_BY_TESTS; do read_by_tests+=(":(exclude)$path"); done
+          all=$(git diff --name-only --no-renames HEAD^1 HEAD)
+          read=$(git diff --name-only --no-renames HEAD^1 HEAD -- "${read_by_tests[@]}")
+          if [ -n "$all" ] && [ -z "$read" ]; then
+            echo "tests=unaffected" >> "$GITHUB_OUTPUT"
+          else
+            echo "$read"
+          fi
+
   fmt:
     name: Format
     runs-on: ubuntu-latest
@@ -101,16 +138,29 @@ jobs:
         env:
           RUSTDOCFLAGS: -D warnings
 
-  test:
+  test-unaffected:
     name: Test (${{ matrix.os }}, R ${{ matrix.r }})
+    needs: changes
+    if: needs.changes.outputs.tests == 'unaffected'
     strategy:
-      fail-fast: false
-      matrix:
+      matrix: &platforms
         os: [ubuntu-latest, macos-latest, windows-latest]
         r: [release]
         include:
           - os: ubuntu-latest
             r: devel
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: echo "This pull request changes only files that no test reads."
+
+  test:
+    name: Test (${{ matrix.os }}, R ${{ matrix.r }})
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.tests != 'unaffected' }}
+    strategy:
+      fail-fast: false
+      matrix: *platforms
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     env:
@@ -119,6 +169,9 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+
+      - name: Remove the files that no test may read
+        run: rm -rf $UNREAD_BY_TESTS
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -184,13 +237,33 @@ jobs:
             any::uuid
             any::withr
 
+      - uses: actions/cache/restore@v6
+        with:
+          path: target/tmp/installed
+          key: installed-${{ matrix.os }}-${{ matrix.r }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: installed-${{ matrix.os }}-${{ matrix.r }}-
+
       - name: Wait for the tests to compile
         run: |
           until [ -f target/compile.status ]; do sleep 1; done
           cat target/compile.log
           exit "$(cat target/compile.status)"
 
-      - run: cargo nextest run --locked --workspace --tests --all-features --no-fail-fast
+      - run: |
+          touch target/tests-started
+          cargo nextest run --locked --workspace --tests --all-features --no-fail-fast
+
+      - name: Drop installed test packages that no test used
+        run: |
+          find target/tmp/installed -mindepth 1 -maxdepth 1 -type d | while read -r entry; do
+            [ "$entry/used" -nt target/tests-started ] || rm -rf "$entry"
+          done
+          ls target/tmp/installed | wc -l
+
+      - uses: actions/cache/save@v6
+        with:
+          path: target/tmp/installed
+          key: installed-${{ matrix.os }}-${{ matrix.r }}-${{ github.run_id }}-${{ github.run_attempt }}
 
   release:
     name: Release build

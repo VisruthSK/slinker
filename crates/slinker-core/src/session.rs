@@ -10,7 +10,7 @@ use crate::cache::CacheLocation;
 use crate::ir::DroppedImports;
 use crate::package::store::NativeSummaryManifest;
 use crate::package::{PackageName, PackageStore};
-use crate::source::{SourcePackageSnapshot, StagedRoot, stage_root};
+use crate::source::{SourcePackageSnapshot, StagedRoot, freeze_and_stage};
 use crate::worker::client::WorkerClient;
 use crate::worker::service::WorkerService;
 use crate::{Description, TargetEnvironment, TargetEnvironmentRequest};
@@ -99,19 +99,11 @@ impl Session {
     ) -> Result<Self, SessionError> {
         match root {
             RootSpec::Installed(name) => {
-                let libraries = absolute_libraries(universe)?;
-                Self::capture(r_home, name.clone(), libraries, universe.clone())
+                Self::capture(r_home, name.clone(), None, universe.clone())
             }
             RootSpec::InstalledDirectory(directory) => {
                 let (parent, name) = installed_directory(directory)?;
-                let libraries = std::iter::once(parent.clone())
-                    .chain(
-                        absolute_libraries(universe)?
-                            .into_iter()
-                            .filter(|library| *library != parent),
-                    )
-                    .collect();
-                Self::capture(r_home, name, libraries, universe.clone())
+                Self::capture(r_home, name, Some(parent), universe.clone())
             }
             RootSpec::Source(path) => {
                 let SourceSession {
@@ -127,16 +119,17 @@ impl Session {
     fn capture(
         r_home: PathBuf,
         root: PackageName,
-        libraries: Vec<PathBuf>,
+        ahead: Option<PathBuf>,
         options: SessionOptions,
     ) -> Result<Self, SessionError> {
         let mut request = TargetEnvironmentRequest::new(r_home);
-        request.libraries = libraries;
+        request.ahead = ahead;
+        request.libraries = absolute_libraries(&options)?;
         request.worker_executable = options.worker_executable.clone();
         let native_summaries = Arc::new(NativeSummaryManifest::load(
             options.native_summaries.as_deref(),
         )?);
-        let (_, client) = request.capture_worker()?;
+        let (_, client) = request.settle()?.capture_worker()?;
         Ok(Self {
             workers: WorkerService::primed(options.threads.get(), client),
             root,
@@ -183,18 +176,20 @@ impl Session {
 }
 
 pub struct PreparedSource {
-    snapshot: SourcePackageSnapshot,
+    inputs: SourceInputs,
     options: SessionOptions,
     client: WorkerClient,
     native_summaries: Arc<NativeSummaryManifest>,
 }
 
 impl PreparedSource {
-    /// Stage the frozen source, analyze it, and publish a checked package.
+    /// Analyze the staged source and publish a checked package.
     pub fn build(self, output: &Path) -> Result<DroppedImports, SessionError> {
         let output = OutputLease::acquire(output)?;
-        if let Ok(relative) = output.path().strip_prefix(self.snapshot.original_root())
-            && self.snapshot.root().join(relative).exists()
+        if let Ok(relative) = output
+            .path()
+            .strip_prefix(self.inputs.snapshot.original_root())
+            && self.inputs.snapshot.root().join(relative).exists()
         {
             return Err(SessionError::InvalidRoot("output is included in the frozen source; exclude it with .Rbuildignore or choose an output outside the source".into()));
         }
@@ -207,7 +202,7 @@ impl PreparedSource {
     }
 
     pub fn snapshot(&self) -> &SourcePackageSnapshot {
-        &self.snapshot
+        &self.inputs.snapshot
     }
 
     pub fn target(&self) -> &TargetEnvironment {
@@ -235,10 +230,19 @@ impl SourceSession {
         let mut request = TargetEnvironmentRequest::new(r_home);
         request.libraries = absolute_libraries(universe)?;
         request.worker_executable = universe.worker_executable.clone();
-        let (target, client) = request.capture_worker()?;
-        let snapshot = SourcePackageSnapshot::capture(path, &target.r_home, &target.libraries)?;
+        let settled = request.settle()?;
+        let (captured, inputs) = std::thread::scope(|scope| {
+            let worker = scope.spawn(|| settled.capture_worker());
+            let inputs = freeze_and_stage(path, &settled.r_home, &settled.libraries);
+            let captured = worker
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+            (captured, inputs)
+        });
+        let (_, client) = captured?;
+        let (snapshot, staged) = inputs?;
         Ok(PreparedSource {
-            snapshot,
+            inputs: SourceInputs { snapshot, staged },
             options: universe.clone(),
             client,
             native_summaries,
@@ -255,13 +259,13 @@ impl SourceSession {
 
     pub fn stage(prepared: PreparedSource) -> Result<Self, SessionError> {
         let PreparedSource {
-            snapshot,
+            inputs,
             options,
             mut client,
             native_summaries,
         } = prepared;
         let mut target = client.target().clone();
-        let staged = stage_root(&snapshot, &target.r_home, &target.libraries)?;
+        let SourceInputs { snapshot, staged } = &inputs;
         let staged_library = dunce::canonicalize(staged.library())?;
         target.libraries.insert(0, staged_library);
         let actual = client.configure_libraries(target.libraries.clone())?;
@@ -292,10 +296,7 @@ impl SourceSession {
             retained: None,
             native_summaries,
         };
-        Ok(Self {
-            session,
-            inputs: SourceInputs { snapshot, staged },
-        })
+        Ok(Self { session, inputs })
     }
 
     pub fn session(&self) -> &Session {

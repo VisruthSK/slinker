@@ -1358,7 +1358,7 @@ fn computed_namespace_names_require_declarations_instead_of_interpretation() {
         "requireNamespace(switch(package, short='foo', long='bar'))",
         "if (print(package)) helper(package) else requireNamespace(package)",
     ] {
-        let root = package(
+        let root = package_importing(
             "root",
             &[
                 ("f", Some("f <- function() helper('foo')")),
@@ -1367,6 +1367,7 @@ fn computed_namespace_names_require_declarations_instead_of_interpretation() {
                     Some(&format!("helper <- function(package) {{ {body} }}")),
                 ),
             ],
+            "foo",
         );
         let plan = analyze_images(vec![root, package("foo", &[])]);
         assert!(
