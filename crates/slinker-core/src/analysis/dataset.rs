@@ -1,4 +1,5 @@
 use super::discovery::Discovered;
+use super::kept_access::AccessText;
 use super::resolution::{OpenReason, Resolution};
 use super::state::{AnalyzerState, Caller};
 use crate::Result;
@@ -9,7 +10,7 @@ use crate::package::{
 };
 use crate::syntax::{CallSite, CalleeKind, PackageRef, StaticArg};
 
-use super::relocation::PendingRelocation;
+use super::relocation::{AccessedValue, PendingRelocation};
 
 impl<P: PackageProvider> AnalyzerState<P> {
     pub(super) fn dataset_access(
@@ -18,6 +19,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
         from: NodeId,
         package: PackageId,
         reference: &PackageRef,
+        text: AccessText,
     ) {
         let dataset = DatasetName::from(reference.symbol.as_str());
         self.require_at(
@@ -40,13 +42,12 @@ impl<P: PackageProvider> AnalyzerState<P> {
             ),
             Some(reference.span.in_source(source_id)),
         );
-        self.relocations
-            .lock()
-            .push(PendingRelocation::DatasetAccess {
-                source: reference.span.in_source(source_id),
-                package,
-                dataset,
-            });
+        self.relocations.lock().access(
+            reference.span.in_source(source_id),
+            reference,
+            AccessedValue::Dataset { package, dataset },
+            text,
+        );
     }
 
     pub(super) fn data_call(

@@ -1,5 +1,5 @@
 use super::BuildContextError;
-use super::relocated::RelocatedCode;
+use super::relocated::{RelocatedCode, kept_access_table};
 use crate::ir::{
     BindingId, BindingName, CodeForm, CodeId, ExternalBindingAccess, GenericHome, ImportSlotIr,
     LinkBindingState, Namespace, NamespaceActivationIr, NamespaceLoad, PackageId, PayloadBundleIr,
@@ -74,6 +74,9 @@ pub(super) fn generate_r_source(
     );
     for namespace in filled_namespaces(program) {
         emit!(out, "{}", names_table(program, namespace));
+    }
+    if !program.kept_accesses().is_empty() {
+        emit!(out, "kept_accesses <- {}", kept_access_table(program));
     }
     for activation in program.activations() {
         emit_activation(&mut out, program, activation);

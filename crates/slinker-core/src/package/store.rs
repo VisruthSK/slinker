@@ -4,7 +4,7 @@ use crate::native::{NativeInspector, VisibleNames};
 use crate::package::inspection::{Batcher, Lanes, Slot};
 use crate::package::locator::fingerprint_strings;
 use crate::package::{
-    BindingName, ComponentName, Digest, DispatchObservation, EnvironmentLabel, FrozenPackages,
+    BindingName, CallableObservation, ComponentName, Digest, EnvironmentLabel, FrozenPackages,
     ImportSpec, InstalledPackage, LifecycleMetadata, NativeFacts, NativeLibrary,
     NativeRoutineSummary, NativeSafety, ObjectImage, PackageData, PackageIdentity, PackageImage,
     PackageIndex, PackageName, PrivateEnvironmentImage, ResourcePath,
@@ -47,9 +47,9 @@ struct CachedPackage<T> {
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct CachedDispatch {
+struct CachedCallable {
     target: Digest,
-    observation: DispatchObservation,
+    observation: CallableObservation,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -322,7 +322,7 @@ pub trait PackageProvider: PackageResolver {
             .iter()
             .any(|candidate| candidate == path.as_str()))
     }
-    fn dispatch_generics(&self, subject: DispatchSubject<'_>) -> Result<DispatchObservation>;
+    fn observe_callable(&self, subject: DispatchSubject<'_>) -> Result<CallableObservation>;
     fn validate_syntax(&self, source: &str) -> Result<SyntaxValidation>;
     fn canonical_syntax(&self, source: &str) -> Result<CanonicalSyntax>;
     fn prefetch_canonical_syntax(&self, _sources: &[&str]) -> Result<()> {
@@ -375,7 +375,7 @@ pub struct PackageStore {
         Mutex<HashMap<PackageIdentity, HashMap<EnvironmentLabel, Arc<PrivateEnvironmentImage>>>>,
     published_environments: Mutex<HashSet<(PackageIdentity, EnvironmentLabel)>>,
     demanded: Mutex<HashSet<(PackageIdentity, String)>>,
-    dispatch: Memo<(Option<PackageIdentity>, String), DispatchObservation>,
+    dispatch: Memo<(Option<PackageIdentity>, String), CallableObservation>,
     normalizer: Batcher<String, CanonicalSyntax>,
     cache: Cache,
     target_fingerprint: Digest,
@@ -1141,7 +1141,7 @@ impl PackageProvider for PackageStore {
         Ok(package.location.root.join(path.as_str()).exists())
     }
 
-    fn dispatch_generics(&self, subject: DispatchSubject<'_>) -> Result<DispatchObservation> {
+    fn observe_callable(&self, subject: DispatchSubject<'_>) -> Result<CallableObservation> {
         let (package, binding) = match subject {
             DispatchSubject::Base { binding } => (None, binding),
             DispatchSubject::Installed { package, binding } => (Some(package), binding),
@@ -1154,7 +1154,7 @@ impl PackageProvider for PackageStore {
             let artifact = self.dispatch_key(package, binding)?;
             if let Some(cached) = self
                 .cache
-                .read::<CachedDispatch>(&artifact)
+                .read::<CachedCallable>(&artifact)
                 .filter(|entry| entry.target == self.target_fingerprint)
             {
                 return Ok(cached.observation);
@@ -1164,10 +1164,10 @@ impl PackageProvider for PackageStore {
                 .lanes
                 .acquire(lane)
                 .client()?
-                .dispatch_generics(package, binding)?;
+                .observe_callable(package, binding)?;
             self.cache.publish(
                 &artifact,
-                &CachedDispatch {
+                &CachedCallable {
                     target: self.target_fingerprint.clone(),
                     observation: observation.clone(),
                 },

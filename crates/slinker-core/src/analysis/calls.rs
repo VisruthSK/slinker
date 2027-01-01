@@ -823,11 +823,17 @@ impl<P: PackageProvider> AnalyzerState<P> {
     }
 
     fn is_function_binding(&self, package: PackageId, name: &str) -> Result<bool> {
-        Ok(self
+        let is_function = self
             .packages
             .binding_image(package, name)?
             .binding(name)
-            .is_some_and(|binding| binding.object.is_function()))
+            .is_some_and(|binding| binding.object.is_function());
+        if is_function {
+            self.reflection
+                .lock()
+                .pass_function_by_value(package, name.into());
+        }
+        Ok(is_function)
     }
 
     fn is_plain_base_function(&self, name: &str) -> bool {
@@ -888,7 +894,13 @@ impl<P: PackageProvider> AnalyzerState<P> {
             operation: name.into(),
             span: span.clone(),
         };
-        if affects_or_reads_the_session(provider, name) {
+        if affects_or_reads_the_session(provider, name)
+            || provider == "base"
+                && matches!(
+                    name,
+                    "<<-" | "assign" | "delayedAssign" | "list2env" | "makeActiveBinding"
+                )
+        {
             self.reflection
                 .lock()
                 .process_observations

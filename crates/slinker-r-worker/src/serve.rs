@@ -23,7 +23,7 @@ impl RequestContext {
             | WorkerRequest::DataLibrary { package, .. }
             | WorkerRequest::BindingBatch { package, .. } => (Some(package), None),
             WorkerRequest::Binding { package, name, .. } => (Some(package), Some(name.clone())),
-            WorkerRequest::DispatchGenerics { package, name, .. } => {
+            WorkerRequest::ObserveCallable { package, name, .. } => {
                 (package.as_ref(), Some(name.clone()))
             }
             _ => (None, None),

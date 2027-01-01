@@ -9,7 +9,7 @@ use crate::syntax::facts::{
 };
 use crate::syntax::source::{SourceId, TextRange};
 use air_r_parser::{RParserOptions, parse};
-use air_r_syntax::{AnyRExpression, RCall, RExtractExpression, RRoot};
+use air_r_syntax::{AnyRExpression, AnyRValue, RCall, RExtractExpression, RRoot};
 use biome_rowan::{AstNode, AstSeparatedList};
 use local_callers::resolve_functions_passed_to_parameters;
 use oak_semantic::build_index;
@@ -84,6 +84,7 @@ struct LiveUse<'a> {
 struct SuperAssignmentParts {
     span: TextRange,
     value_symbol: Option<(Atom, usize, usize)>,
+    value_may_be_text: bool,
 }
 
 impl OakParser {
@@ -1079,6 +1080,7 @@ fn collect_superassignments(
             }
             let (site, _) = index.scope_at(range.start());
             let parts = superassignment_parts(root, definition.kind(), target_start, target_end);
+            let value_may_be_text = parts.as_ref().is_none_or(|parts| parts.value_may_be_text);
             let (span_start, span_end, value_symbol) = match parts {
                 Some(parts) => {
                     if let Some((name, start, end)) = &parts.value_symbol {
@@ -1100,6 +1102,7 @@ fn collect_superassignments(
                 target: Some(Atom::from(target)),
                 target_enclosing_local,
                 value_symbol,
+                value_may_be_text,
                 phase: phase_for_scope(index, site),
                 guards: Vec::new(),
                 span: TextRange::new(span_start, span_end),
@@ -1318,7 +1321,19 @@ fn superassignment_parts(
         Some(StaticArg::Symbol(name)) => Some((name, value.start, value.end)),
         _ => None,
     };
-    Some(SuperAssignmentParts { span, value_symbol })
+    let value_may_be_text = match &expression {
+        AnyRExpression::AnyRValue(value) => matches!(value, AnyRValue::RStringValue(_)),
+        AnyRExpression::RFunctionDefinition(_)
+        | AnyRExpression::RNullExpression(_)
+        | AnyRExpression::RTrueExpression(_)
+        | AnyRExpression::RFalseExpression(_) => false,
+        _ => true,
+    };
+    Some(SuperAssignmentParts {
+        span,
+        value_symbol,
+        value_may_be_text,
+    })
 }
 
 pub(super) fn outer_function(

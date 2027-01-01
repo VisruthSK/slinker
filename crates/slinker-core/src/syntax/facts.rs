@@ -53,6 +53,8 @@ pub struct PackageRef {
     pub symbol: BindingName,
     pub internal: bool,
     pub guards: Vec<PackageGuard>,
+    pub argument_of: Vec<TextRange>,
+    pub is_in_formula: bool,
     pub span: TextRange,
 }
 
@@ -293,6 +295,7 @@ pub struct SyntaxEffect {
     pub target: Option<Atom>,
     pub target_enclosing_local: bool,
     pub value_symbol: Option<Atom>,
+    pub value_may_be_text: bool,
     pub phase: EvalPhase,
     pub guards: Vec<PackageGuard>,
     pub span: TextRange,

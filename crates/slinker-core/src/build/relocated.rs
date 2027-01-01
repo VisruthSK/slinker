@@ -73,6 +73,32 @@ impl RelocatedCode {
     }
 }
 
+pub(super) fn kept_access_table(program: &ProgramIr) -> RExpr {
+    let mut operators = BTreeMap::<_, BTreeMap<_, Vec<String>>>::new();
+    for (name, target) in program.kept_accesses() {
+        let value = Replacement::planned(program, target).expression;
+        operators
+            .entry(name.operator)
+            .or_default()
+            .entry(&name.package)
+            .or_default()
+            .push(format!("{} = function() {value}", r_string(&name.name)));
+    }
+    let list = |items: Vec<String>| format!("list({})", items.join(", "));
+    RExpr::new(list(
+        operators
+            .into_iter()
+            .map(|(operator, packages)| {
+                let packages = packages
+                    .into_iter()
+                    .map(|(package, names)| format!("{} = {}", r_string(package), list(names)))
+                    .collect();
+                format!("{} = {}", r_string(operator.as_str()), list(packages))
+            })
+            .collect(),
+    ))
+}
+
 struct Replacement {
     expression: RExpr,
     appended_argument: Option<AppendedArgument>,
