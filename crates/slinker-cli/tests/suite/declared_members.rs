@@ -44,10 +44,13 @@ fn an_undeclared_member_name_blocks() {
         "run <- function(type) { app <- make(); do.call(app[[type]], list('a')) }",
         "run <- function(type) { app <- make(); other <- make(); declare(slinker(type = one_of(names(other)))); do.call(app[[type]], list('a')) }",
         "run <- function(type, other) { app <- make(); declare(slinker(type = one_of(names(app)))); do.call(app[[other]], list('a')) }",
-        "run <- function(type) { app <- make(); declare(slinker(type = one_of(names(app)))); do.call(type, list('a')) }",
     ] {
         assert_blocks(run, "looks up a name that is not a static string");
     }
+    assert_blocks(
+        "run <- function(type) { app <- make(); declare(slinker(type = one_of(names(app)))); do.call(type, list('a')) }",
+        "do.call() calls argument `type`, and not every caller of `run` is known to pass a function",
+    );
 }
 
 #[test]

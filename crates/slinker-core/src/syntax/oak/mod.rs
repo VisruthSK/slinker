@@ -58,8 +58,7 @@ use declarations::{
 use enclosures::{FunctionSources, modified_name, replacement_target, returned_calls};
 use environments::Environments;
 use function_checks::mark_checked_functions;
-pub(crate) use glue_text::names_in_glue_text;
-use glue_text::texts_with_braces;
+pub(crate) use glue_text::{TextPiece, TextPlace, TextSource, names_in_glue_text, text_pieces};
 use guards::{apply_guard_regions, hook_guard_regions, if_guard_regions};
 use namespace::{
     collect_active_bindings, collect_member_calls, collect_namespace_info_reads,
@@ -466,7 +465,6 @@ fn translate_index(
     );
     drop(effects_span);
     let quoted_names = quoted_names(index, &declarations);
-    let texts_with_braces = texts_with_braces(&expressions, &declarations);
     let quoted_local_calls = quoted_local_calls(index, &expressions, &quoted_names);
 
     let parameters = statement_expressions(&root.statements())
@@ -547,7 +545,6 @@ fn translate_index(
                 fixed_names,
                 references: exact(references),
                 quoted_names,
-                texts_with_braces,
                 quoted_local_calls,
                 package_refs: exact(package_refs),
                 resource_refs: exact(resource_refs),

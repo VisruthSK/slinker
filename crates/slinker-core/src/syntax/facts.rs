@@ -26,12 +26,6 @@ pub struct QuotedName {
     pub span: TextRange,
 }
 
-#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
-pub struct TextWithBraces {
-    pub text: Atom,
-    pub span: TextRange,
-}
-
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EvalPhase {
     Materialization,
@@ -408,7 +402,6 @@ pub struct ParsedExpression {
     pub fixed_names: FixedNames,
     pub references: Vec<NameRef>,
     pub quoted_names: Vec<QuotedName>,
-    pub texts_with_braces: Vec<TextWithBraces>,
     pub quoted_local_calls: Vec<TextRange>,
     pub package_refs: Vec<PackageRef>,
     pub resource_refs: Vec<ResourceRef>,
@@ -439,7 +432,6 @@ impl ParsedExpression {
         Self {
             references: split(&mut self.references, |fact| within(fact.span)),
             quoted_names: split(&mut self.quoted_names, |fact| within(fact.span)),
-            texts_with_braces: split(&mut self.texts_with_braces, |fact| within(fact.span)),
             quoted_local_calls: split(&mut self.quoted_local_calls, |fact| within(*fact)),
             package_refs: split(&mut self.package_refs, |fact| within(fact.span)),
             resource_refs: split(&mut self.resource_refs, |fact| within(fact.span)),

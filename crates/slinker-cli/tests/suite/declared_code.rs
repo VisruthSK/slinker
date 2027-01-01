@@ -59,31 +59,89 @@ fn glue(parameters: &str, text: &str, declared: &str) -> String {
     )
 }
 
+fn message_glue() -> String {
+    glue("message", "message", "message")
+}
+
 #[test]
 fn functions_named_in_literal_glue_text_are_kept() {
-    for (parameters, text, declared) in [
-        ("message", "message", "message"),
-        ("...", "paste0(...)", "..."),
+    for (glue, root) in [
+        (
+            message_glue(),
+            "use <- function(x) run('value: {own(helper(x))}')\n",
+        ),
+        (
+            glue("...", "paste0(...)", "..."),
+            "use <- function(x) run('value: ', '{own(helper(x))}')\n",
+        ),
+        (
+            message_glue(),
+            "use <- function(x) say('value: {own(helper(x))}', environment())\nsay <- function(text, frame) run(text, .envir = frame)\n",
+        ),
+        (
+            message_glue(),
+            "use <- function(x) { text <- paste0('value: ', '{own(helper(x))}'); run(text) }\n",
+        ),
+        (
+            message_glue(),
+            "use <- function(x) say(frame = environment())\nsay <- function(text = 'value: {own(helper(x))}', frame) run(text, .envir = frame)\n",
+        ),
     ] {
         let fixture = linked(
-            &glue(parameters, text, declared),
-            "use <- function(x) run('value: {own(helper(x))}')\nown <- function(x) paste('own', x)\n",
+            &glue,
+            &format!("{root}own <- function(x) paste('own', x)\n"),
         );
-        assert_success(&fixture.build(), "build declared glue text");
+        assert_success(&fixture.build(), root);
         fixture.assert_behavior("stopifnot(identical(linkroot::use('a'), 'value: own helped a'))");
     }
 }
 
 #[test]
-fn literal_text_that_names_a_linked_package_blocks() {
+fn unknown_values_in_glue_text_are_not_code() {
+    let fixture = linked(
+        &message_glue(),
+        "use <- function(name) run('value: {name}')\n",
+    );
+    assert_success(&fixture.build(), "build an unknown value");
+    fixture.assert_behavior("stopifnot(identical(linkroot::use('{stop()}'), 'value: {stop()}'))");
+}
+
+#[test]
+fn glue_text_from_an_unknown_place_blocks() {
+    for root in [
+        "use <- function(x) run(x)\n",
+        "use <- function(x) run(paste0('value: ', x))\n",
+        "use <- function(x) run(paste0('value: {', 'x', '}'))\n",
+        "use <- function(x) run(getOption('linkroot.text'))\n",
+        "use <- function(x) run(text)\ntext <- 'value: {x}'\n",
+        "use <- function(x) run(sprintf('value: {%s}', 'x'))\n",
+        "use <- function(x) say(x)\nsay <- function(text) run(text)\n",
+        "use <- function(x) say(text = x)\nsay <- function(...) run(...)\n",
+        "use <- function(x) { if (is.null(x)) x <- 'value: {x}'; run(x) }\n",
+        "use <- function(x) vapply('value: {x}', run, '')\n",
+        "use <- function(x) { inner <- function(text) run(text); inner('value: {x}') }\n",
+    ] {
+        assert_blocks(
+            &linked(&message_glue(), root),
+            "code inside `{}` can come from",
+        );
+    }
+    let reexported = LinkedFixture::new(
+        ("export(run)\n", &message_glue()),
+        ("importFrom(linkdep, run)\nexport(run)\n", "unused <- 1\n"),
+    );
+    assert_blocks(&reexported, "code inside `{}` can come from");
+}
+
+#[test]
+fn glue_text_that_names_a_linked_package_blocks() {
     for root in [
         "use <- function(x) run('value: {linkdep::helper(x)}')\n",
         "use <- function(x) run('value: {.val {linkdep:::helper(x)}}')\n",
         "use <- function(x) say('value: {linkdep::helper(x)}')\nsay <- function(text) run(text)\n",
         "use <- function(x) { text <- 'value: {linkdep::helper(x)}'; run(text) }\n",
     ] {
-        let fixture = linked(&glue("message", "message", "message"), root);
-        assert_blocks(&fixture, "linkdep::helper");
+        assert_blocks(&linked(&message_glue(), root), "linkdep::helper");
     }
 }
 

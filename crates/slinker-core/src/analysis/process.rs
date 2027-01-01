@@ -21,8 +21,8 @@ use crate::package::{
 use crate::profile::{self, Counter, Probe};
 use crate::syntax::{
     ActiveBindingDef, CallSite, FunctionSource, NameRefKind, NamespaceInfoReceiver,
-    NamespaceUseKind, ParsedExpression, ParsedRFile, QuotedName, SemanticIssueKind, SourceId,
-    SourceKey, Span, StaticArg, StaticEnvironment, SyntaxEffect, SyntaxEffectKind, TextRange,
+    ParsedExpression, ParsedRFile, QuotedName, SemanticIssueKind, SourceId, SourceKey, Span,
+    StaticArg, StaticEnvironment, SyntaxEffect, SyntaxEffectKind, TextRange,
 };
 use crate::{Error, Result};
 use std::sync::Arc;
@@ -608,6 +608,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
 
     pub(super) fn process_facts(&self, site: ParsedSite<'_>, parsed: &ParsedRFile) -> Result<()> {
         self.report_semantic_issues(site, parsed);
+        self.record_glue_parameters(site, parsed);
         for expression in &parsed.expressions {
             self.register_active_bindings(site, expression)?;
             self.register_stored_functions(site, expression)?;
@@ -635,7 +636,6 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 });
             }
             self.retain_quoted_names(site, &expression.quoted_names)?;
-            self.process_glue_texts(site, expression)?;
             for resource in &expression.resource_refs {
                 if !self.guards_active(
                     site,
@@ -1358,12 +1358,6 @@ impl<P: PackageProvider> AnalyzerState<P> {
         expression: &ParsedExpression,
     ) {
         for usage in &expression.namespace_uses {
-            if usage.target == StaticEnvironment::Unproved
-                && !matches!(usage.operation, NamespaceUseKind::Write(_))
-                && parsed.only_describes_errors(usage.span)
-            {
-                continue;
-            }
             let declared_names = expression
                 .calls
                 .iter()
@@ -1383,6 +1377,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     environment: site.lexical_environment.clone(),
                     usage: usage.clone(),
                     declared_names,
+                    only_describes_errors: parsed.only_describes_errors(usage.span),
                 },
             );
         }
@@ -1492,7 +1487,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
         Ok(Some(source))
     }
 
-    fn source_node(&self, id: PackageId, key: &SourceKey) -> NodeId {
+    pub(super) fn source_node(&self, id: PackageId, key: &SourceKey) -> NodeId {
         match key {
             SourceKey::Binding(binding) => self.need_node(&Need::Binding {
                 package: id,

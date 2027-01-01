@@ -80,7 +80,11 @@ inform <- function(message, .envir = parent.frame()) {
 }
 ```
 
-Where the package or a Linked package calls `inform()` with literal text, slinker reads the code between the braces and keeps the functions it names. Text built at run time is not read. `{pkg::name}` in any literal text blocks when `pkg` is Linked, because evaluating it would need the original package. `...` can be declared this way too.
+Slinker follows the declared parameter to every place that gives it text, through the parameters of other functions, and keeps the functions named between the braces. `{pkg::name}` blocks when `pkg` is Linked, because evaluating it would need the original package. `...` can be declared this way too.
+
+Slinker must be able to read the text. It reads literal strings, and literal strings joined by `c()`, `list()`, `unlist()`, `paste()`, `paste0()` or `as.character()`, held in a local variable or chosen by `if`. Each string must have balanced braces. Any other text blocks, because code inside its braces could use any function. That includes text given by the package's user, by an option, or by a caller slinker cannot see.
+
+Values are not code: `inform("Hi {name}")` builds whatever `name` holds.
 
 ## Rules
 

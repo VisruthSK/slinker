@@ -10,7 +10,7 @@ use crate::package::PackageProvider;
 use crate::package::{Atom, BindingName, PackageId};
 use crate::syntax::{
     CallArgument, CallId, CallSite, CalledFunction, FunctionOrigin, ParsedExpression, ParsedRFile,
-    SourceId, Span, StaticArg,
+    SourceId, Span, StaticArg, TextRange,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -21,6 +21,7 @@ pub(super) struct InvocationArgument {
     pub(super) name: Option<Atom>,
     pub(super) classes: ClassDomain,
     pub(super) value: PassedValue,
+    pub(super) span: Option<TextRange>,
     held_in: Option<LocalVariable>,
     forwards_dots: bool,
 }
@@ -75,6 +76,8 @@ pub(super) struct HeldFunction {
 
 #[derive(Clone, Debug)]
 pub(super) struct Invocation {
+    pub(super) source: SourceId,
+    pub(super) call: TextRange,
     pub(super) arguments: Vec<InvocationArgument>,
     compares_with_empty_text: bool,
 }
@@ -115,6 +118,7 @@ impl Invocation {
             .filter(|(index, _)| keep(*index))
             .map(|(_, (argument, value))| InvocationArgument {
                 value,
+                span: argument.span,
                 held_in: argument.binding.as_ref().map(|binding| LocalVariable {
                     function: source,
                     name: binding.name.clone(),
@@ -132,6 +136,8 @@ impl Invocation {
             })
             .collect();
         Self {
+            source,
+            call: call.span,
             arguments,
             compares_with_empty_text: false,
         }
@@ -142,13 +148,47 @@ impl Invocation {
             name: None,
             classes: None,
             value: PassedValue::Unknown,
+            span: None,
             held_in: None,
             forwards_dots: false,
         });
         Self {
+            source: forwarded.source,
+            call: forwarded.call,
             arguments: elements.chain(forwarded.arguments).collect(),
             compares_with_empty_text: false,
         }
+    }
+
+    pub(super) fn arguments_that_may_supply(
+        &self,
+        formals: &[Atom],
+        formal: &str,
+    ) -> Option<Vec<&InvocationArgument>> {
+        let matched = match_arguments(
+            self.arguments
+                .iter()
+                .map(|argument| argument.name.as_deref()),
+            formals,
+            MatchScope::Projection,
+        )
+        .ok()?;
+        let owner_of = |index: usize| {
+            formals
+                .iter()
+                .enumerate()
+                .filter(|(_, candidate)| candidate.as_str() != "...")
+                .find(|(position, _)| matched.argument(*position) == Some(index))
+                .map_or("...", |(_, candidate)| candidate.as_str())
+        };
+        Some(
+            self.arguments
+                .iter()
+                .enumerate()
+                .filter(|(index, argument)| argument.forwards_dots || owner_of(*index) == formal)
+                .map(|(_, argument)| argument)
+                .collect(),
+        )
     }
 
     fn may_supply(&self, formals: &[String], formal: &str) -> bool {
