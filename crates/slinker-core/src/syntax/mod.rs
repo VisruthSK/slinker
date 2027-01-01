@@ -15,10 +15,10 @@ pub use facts::{
     WrittenName,
 };
 pub(crate) use oak::SharedNames;
+pub(crate) use oak::{
+    LiteralText, TextCode, TextEnvironment, TextPiece, TextPlace, TextSource, code_in_text,
+    text_environment, text_pieces,
+};
 pub(crate) use oak::{NamespaceImportResolution, NamespaceImports};
 pub use oak::{OakParseContext, OakParser};
-pub(crate) use oak::{
-    TextEnvironment, TextPiece, TextPlace, TextSource, glue_code, local_names, text_environment,
-    text_pieces,
-};
 pub use source::{SourceId, SourceKey, SourceLocation, SourceOrigin, Sources, Span, TextRange};

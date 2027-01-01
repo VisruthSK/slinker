@@ -322,7 +322,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
         }
     }
 
-    fn check_linked_onload_libname(
+    pub(super) fn check_linked_onload_libname(
         &self,
         node: NodeId,
         id: PackageId,
@@ -388,6 +388,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 SourceKey::Binding(_) | SourceKey::Private { .. } => CodeHolder::Binding,
             },
         };
+        self.record_glue_parameters(site, parsed);
         match self.hold_private_options(site, parsed) {
             Some(remaining) => self.process_facts(site, &remaining),
             None => self.process_facts(site, parsed),
@@ -608,7 +609,6 @@ impl<P: PackageProvider> AnalyzerState<P> {
 
     pub(super) fn process_facts(&self, site: ParsedSite<'_>, parsed: &ParsedRFile) -> Result<()> {
         self.report_semantic_issues(site, parsed);
-        self.record_glue_parameters(site, parsed);
         for expression in &parsed.expressions {
             self.register_active_bindings(site, expression)?;
             self.register_stored_functions(site, expression)?;
@@ -703,11 +703,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
         Ok(())
     }
 
-    pub(super) fn retain_quoted_names(
-        &self,
-        site: ParsedSite<'_>,
-        names: &[QuotedName],
-    ) -> Result<()> {
+    fn retain_quoted_names(&self, site: ParsedSite<'_>, names: &[QuotedName]) -> Result<()> {
         for quoted in names {
             let span = quoted.span.in_source(site.source);
             let Some(name) = &quoted.package else {

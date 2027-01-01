@@ -3,12 +3,17 @@ use super::census::{IndexedNodes, expressions, function_calls, node_name};
 use super::context::OakParseContext;
 use super::declarations::collect_declarations;
 use super::overwrites::LocalValues;
-use super::{build_semantic_index, outer_function, parameter_name, statement_expressions};
-use crate::package::{Atom, BindingName, PackageName};
-use crate::syntax::facts::QuotedName;
-use crate::syntax::source::TextRange;
+use super::{
+    OakParser, build_semantic_index, outer_function, parameter_name, statement_expressions,
+    text_offset,
+};
+use crate::package::Atom;
+use crate::syntax::facts::{
+    BindingDeclaration, CallArgument, ParsedExpression, ParsedRFile, SemanticIssue,
+};
+use crate::syntax::source::{SourceId, TextRange};
 use air_r_parser::{RParserOptions, parse};
-use air_r_syntax::{AnyRExpression, AnyRValue, RCall, RNamespaceExpression, RRoot};
+use air_r_syntax::{AnyRExpression, AnyRValue, RCall, RRoot};
 use biome_rowan::{AstNode, AstSeparatedList};
 use oak_semantic::semantic_index::{DefinitionKind, ScopeId, SemanticIndex};
 use oak_semantic::value_origins::ValueOrigins;
@@ -16,7 +21,7 @@ use std::collections::HashSet;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum TextPiece {
-    Literal(Atom),
+    Literal(TextRange),
     Parameter(Atom),
     Unknown,
 }
@@ -102,21 +107,6 @@ fn read_place<T>(
     Some(read(&mut reader, found.as_ref()))
 }
 
-pub(crate) fn local_names(source: &TextSource<'_>) -> HashSet<String> {
-    let root = parse(source.code, RParserOptions::default()).tree();
-    let index = build_semantic_index(&root, source.context);
-    index
-        .scope_ids()
-        .flat_map(|scope| {
-            index
-                .definitions(scope)
-                .iter()
-                .map(move |(_, definition)| (scope, definition.symbol()))
-        })
-        .map(|(scope, symbol)| index.symbols(scope).symbol(symbol).name().to_owned())
-        .collect()
-}
-
 fn default_of(root: &RRoot, name: &str) -> Option<AnyRExpression> {
     statement_expressions(&root.statements())
         .find_map(|expression| outer_function(&expression))?
@@ -154,11 +144,12 @@ impl TextReader<'_> {
         self.seen.push(span);
         match expression {
             AnyRExpression::AnyRValue(AnyRValue::RStringValue(value)) => {
-                let text = oak_semantic::literal::string_value(value)
-                    .filter(|text| has_balanced_braces(text));
-                self.pieces.push(text.map_or(TextPiece::Unknown, |text| {
-                    TextPiece::Literal(Atom::from(text))
-                }));
+                self.pieces
+                    .push(if oak_semantic::literal::string_value(value).is_some() {
+                        TextPiece::Literal(span)
+                    } else {
+                        TextPiece::Unknown
+                    });
             }
             AnyRExpression::AnyRValue(_)
             | AnyRExpression::RNullExpression(_)
@@ -307,166 +298,353 @@ fn is_outer_function(index: &SemanticIndex, scope: ScopeId) -> bool {
         .is_some_and(|file| index.scope(file).parent().is_none())
 }
 
-fn has_balanced_braces(text: &str) -> bool {
+pub(crate) const UNREADABLE: &str = "text whose `{}` parts slinker cannot tell apart";
+const CHANGES_ITS_FUNCTION: &str =
+    "text whose code changes what the rest of the function it is written in does";
+const NAMES_MAY_CHANGE: &str = "text that may be evaluated after a name its code uses has changed";
+
+pub(crate) struct LiteralText {
+    pub(crate) span: TextRange,
+    pub(crate) given_to: TextRange,
+}
+
+pub(crate) enum TextCode {
+    Absent,
+    Written(ParsedRFile),
+    Blocked(&'static str),
+}
+
+pub(crate) fn code_in_text(
+    id: SourceId,
+    source: &TextSource<'_>,
+    literal: &LiteralText,
+) -> TextCode {
+    let Some(text) = source
+        .code
+        .get(literal.span.start..literal.span.end)
+        .and_then(WrittenText::read)
+    else {
+        return TextCode::Blocked(UNREADABLE);
+    };
+    if text.code.is_empty() {
+        return TextCode::Absent;
+    }
+    written_code(id, source, literal, &text).unwrap_or_else(TextCode::Blocked)
+}
+
+fn written_code(
+    id: SourceId,
+    source: &TextSource<'_>,
+    literal: &LiteralText,
+    text: &WrittenText,
+) -> Result<TextCode, &'static str> {
+    let parsed = |block: String| -> Result<_, &'static str> {
+        let mut code = source.code.to_owned();
+        code.replace_range(literal.span.start..literal.span.end, &block);
+        let parsed = OakParser
+            .parse_binding_with_context(id, &code, source.context)
+            .map_err(|_| UNREADABLE)?;
+        Ok((code, parsed))
+    };
+    let (code, with_code) = parsed(text.as_block())?;
+    let (_, without_code) = parsed(text.as_empty_block())?;
+    let index = build_semantic_index(
+        &parse(&code, RParserOptions::default()).tree(),
+        source.context,
+    );
+    if defines_names(&index, literal.span) {
+        return Err(CHANGES_ITS_FUNCTION);
+    }
+    if !names_keep_their_meaning(&index, literal) {
+        return Err(NAMES_MAY_CHANGE);
+    }
+    let (inside, around) = split_at(with_code, literal.span);
+    let (_, expected) = split_at(without_code, literal.span);
+    if around != expected {
+        return Err(CHANGES_ITS_FUNCTION);
+    }
+    Ok(TextCode::Written(inside))
+}
+
+#[derive(PartialEq)]
+struct FactsAround {
+    expressions: Vec<ParsedExpression>,
+    issues: Vec<SemanticIssue>,
+    declarations: Vec<BindingDeclaration>,
+}
+
+fn split_at(mut parsed: ParsedRFile, text: TextRange) -> (ParsedRFile, FactsAround) {
+    let inside = parsed
+        .facts
+        .expressions
+        .iter_mut()
+        .map(|expression| expression.split_off(text))
+        .collect();
+    let mut around = std::mem::replace(&mut parsed.facts.expressions, inside);
+    for expression in &mut around {
+        expression.used_parameters.clear();
+        for argument in expression.calls.arguments_mut() {
+            if argument.span.is_some_and(|span| span.contains_range(text)) {
+                *argument = CallArgument {
+                    value: None,
+                    name: argument.name.take(),
+                    span: argument.span,
+                    functions: None,
+                    is_function_literal: false,
+                    is_checked_function: false,
+                    binding: None,
+                };
+            }
+        }
+    }
+    let (inside, issues) = std::mem::take(&mut parsed.facts.issues)
+        .into_iter()
+        .partition(|issue| issue.span.is_some_and(|span| text.contains_range(span)));
+    parsed.facts.issues = inside;
+    let declarations = parsed.facts.declarations.clone();
+    (
+        parsed,
+        FactsAround {
+            expressions: around,
+            issues,
+            declarations,
+        },
+    )
+}
+
+fn is_inside(outer: TextRange, inner: biome_rowan::TextRange) -> bool {
+    outer.contains_range(TextRange::new(
+        text_offset(inner.start()),
+        text_offset(inner.end()),
+    ))
+}
+
+fn defines_names(index: &SemanticIndex, text: TextRange) -> bool {
+    index
+        .scope_ids()
+        .filter(|scope| !is_inside(text, index.scope(*scope).range()))
+        .any(|scope| {
+            index
+                .definitions(scope)
+                .iter()
+                .any(|(_, definition)| is_inside(text, definition.range()))
+        })
+}
+
+fn names_keep_their_meaning(index: &SemanticIndex, literal: &LiteralText) -> bool {
+    let is_given_directly = literal.given_to.contains_range(literal.span);
+    index.scope_ids().all(|scope| {
+        index
+            .uses(scope)
+            .iter()
+            .filter(|(_, used)| is_inside(literal.span, used.range()))
+            .all(|(use_id, used)| {
+                let name = index.symbols(scope).symbol(used.symbol()).name();
+                let reaching = index
+                    .reaching_definitions(scope, use_id)
+                    .collect::<HashSet<_>>();
+                index
+                    .ancestor_scope_ids(scope)
+                    .filter(|owner| !is_inside(literal.span, index.scope(*owner).range()))
+                    .filter_map(|owner| Some((owner, index.symbols(owner).id(name)?)))
+                    .all(|(owner, symbol)| {
+                        index
+                            .definitions(owner)
+                            .iter()
+                            .filter(|(_, definition)| definition.symbol() == symbol)
+                            .all(|(id, definition)| {
+                                if is_given_directly {
+                                    !is_inside(literal.given_to, definition.range())
+                                } else {
+                                    reaching.contains(&(owner, id))
+                                }
+                            })
+                    })
+            })
+    })
+}
+
+struct WrittenText {
+    length: usize,
+    code: Vec<WrittenCode>,
+}
+
+struct WrittenCode {
+    start: usize,
+    line: String,
+}
+
+impl WrittenCode {
+    fn new(start: usize, written: &str, code: &str) -> Option<Self> {
+        let padding = written.len().checked_sub(code.len())?;
+        Some(Self {
+            start,
+            line: format!("{code}{}\n", " ".repeat(padding)),
+        })
+    }
+}
+
+impl WrittenText {
+    fn read(literal: &str) -> Option<Self> {
+        let quote = literal
+            .chars()
+            .next()
+            .filter(|quote| matches!(quote, '"' | '\''))?;
+        let content = literal.strip_prefix(quote)?.strip_suffix(quote)?;
+        let braces = |text: &str| text.matches(['{', '}']).count();
+        if braces(content) != braces(&decoded(quote, content)?) {
+            return None;
+        }
+        let mut code = Vec::new();
+        read_braces(quote, content, 1, &mut code)?;
+        Some(Self {
+            length: literal.len(),
+            code,
+        })
+    }
+
+    fn as_empty_block(&self) -> String {
+        format!("{{{}}}", " ".repeat(self.length - 2))
+    }
+
+    fn as_block(&self) -> String {
+        let mut block = self.as_empty_block();
+        for WrittenCode { start, line } in &self.code {
+            block.replace_range(*start..start + line.len(), line);
+        }
+        block
+    }
+}
+
+fn decoded(quote: char, content: &str) -> Option<String> {
+    let literal = parse(
+        &format!("{quote}{content}{quote}"),
+        RParserOptions::default(),
+    );
+    match statement_expressions(&literal.tree().statements()).next()? {
+        AnyRExpression::AnyRValue(AnyRValue::RStringValue(value)) => {
+            oak_semantic::literal::string_value(&value)
+        }
+        _ => None,
+    }
+}
+
+fn read_braces(quote: char, text: &str, offset: usize, found: &mut Vec<WrittenCode>) -> Option<()> {
+    let mut start = 0;
+    while let Some(open) = text[start..].find('{').map(|open| start + open + 1) {
+        if text[open..].starts_with('{') {
+            start = open + 1;
+            continue;
+        }
+        let close = open + closing_brace(&text[open..])?;
+        let written = &text[open..close];
+        start = close + 1;
+        let code = decoded(quote, written)?;
+        if is_plural(&code) {
+            continue;
+        }
+        let parsed = parse(&code, RParserOptions::default());
+        if parsed.diagnostics().is_empty() {
+            let root = parsed.tree();
+            if root.syntax().has_comments_descendants() {
+                return None;
+            }
+            if statement_expressions(&root.statements()).any(|statement| !is_constant(&statement)) {
+                found.push(WrittenCode::new(offset + open, written, &code)?);
+            }
+        } else if let Some(styled) = styled_text(written) {
+            let skipped = written.len() - styled.len();
+            read_braces(quote, styled, offset + open + skipped, found)?;
+        } else if !code.starts_with('?') {
+            return None;
+        }
+    }
+    Some(())
+}
+
+fn is_constant(expression: &AnyRExpression) -> bool {
+    matches!(
+        expression,
+        AnyRExpression::AnyRValue(_)
+            | AnyRExpression::RNullExpression(_)
+            | AnyRExpression::RTrueExpression(_)
+            | AnyRExpression::RFalseExpression(_)
+    )
+}
+
+struct WrittenCharacter {
+    position: usize,
+    value: Option<char>,
+}
+
+fn written_characters(text: &str) -> impl Iterator<Item = WrittenCharacter> + '_ {
+    let mut characters = text.char_indices();
+    std::iter::from_fn(move || {
+        let (position, character) = characters.next()?;
+        let value = if character == '\\' {
+            let (_, escaped) = characters.next()?;
+            matches!(escaped, '"' | '\'' | '`' | '\\').then_some(escaped)
+        } else {
+            Some(character)
+        };
+        Some(WrittenCharacter { position, value })
+    })
+}
+
+fn closing_brace(text: &str) -> Option<usize> {
     let mut depth = 0_usize;
-    for character in text.chars() {
+    let mut reads_quotes = !text.starts_with('.');
+    let mut open_quote = None;
+    let mut characters = written_characters(text).peekable();
+    while let Some(WrittenCharacter { position, value }) = characters.next() {
+        let Some(character) = value else {
+            continue;
+        };
+        if let Some(quote) = open_quote {
+            match character {
+                '\\' => {
+                    characters.next();
+                }
+                _ if character == quote => open_quote = None,
+                _ => {}
+            }
+            continue;
+        }
         match character {
-            '{' => depth += 1,
-            '}' => match depth.checked_sub(1) {
-                Some(outer) => depth = outer,
-                None => return false,
-            },
+            '{' => {
+                depth += 1;
+                if characters.peek().and_then(|next| next.value) != Some('.') {
+                    reads_quotes = true;
+                }
+            }
+            '}' if depth == 0 => return Some(position),
+            '}' => {
+                depth -= 1;
+                reads_quotes = false;
+            }
+            '"' | '\'' | '`' if reads_quotes => open_quote = Some(character),
             _ => {}
         }
     }
-    depth == 0
+    None
 }
 
-#[derive(Debug, Default)]
-pub(crate) struct GlueCode {
-    pub(crate) names: Vec<QuotedName>,
-    pub(crate) called: Vec<BindingName>,
-    pub(crate) passed: Vec<BindingName>,
-    pub(crate) is_only_names_and_calls: bool,
+fn styled_text(written: &str) -> Option<&str> {
+    let name = written.strip_prefix('.')?;
+    let styled = name.trim_start_matches(|character: char| {
+        character.is_alphanumeric() || matches!(character, '-' | '_')
+    });
+    let is_separated = styled.starts_with(char::is_whitespace)
+        || styled.starts_with("\\n")
+        || styled.starts_with("\\t");
+    (styled.len() < name.len() && is_separated).then_some(styled)
 }
 
-pub(crate) fn glue_code(text: &str, span: TextRange) -> GlueCode {
-    let mut code = GlueCode {
-        is_only_names_and_calls: true,
-        ..GlueCode::default()
-    };
-    let mut start = 0;
-    while let Some(open) = text[start..].find('{').map(|offset| start + offset) {
-        start = open + 1;
-        let parsed = text[open..]
-            .match_indices('}')
-            .map(|(close, _)| &text[open..=open + close])
-            .find_map(|braced| {
-                let parsed = parse(braced, RParserOptions::default());
-                parsed
-                    .diagnostics()
-                    .is_empty()
-                    .then(|| (braced.len(), parsed.tree()))
-            });
-        if let Some((length, root)) = parsed {
-            start = open + length;
-            code.add(&root, span);
-        }
-    }
-    code
-}
-
-impl GlueCode {
-    fn add(&mut self, root: &RRoot, span: TextRange) {
-        let names = names_in(root);
-        let mut callees = Vec::new();
-        self.is_only_names_and_calls &= statement_expressions(&root.statements())
-            .all(|statement| collect_callees(&statement, &mut callees));
-        if !callees.is_empty() {
-            self.is_only_names_and_calls &= names.iter().all(|(package, _)| package.is_none());
-            self.passed.extend(
-                names
-                    .iter()
-                    .map(|(_, name)| name.clone())
-                    .filter(|name| !callees.contains(name)),
-            );
-        }
-        self.called.extend(callees);
-        self.names
-            .extend(names.into_iter().map(|(package, name)| QuotedName {
-                package,
-                name,
-                span,
-            }));
-    }
-}
-
-fn collect_callees(expression: &AnyRExpression, callees: &mut Vec<BindingName>) -> bool {
-    match expression {
-        AnyRExpression::AnyRValue(_)
-        | AnyRExpression::RNullExpression(_)
-        | AnyRExpression::RTrueExpression(_)
-        | AnyRExpression::RFalseExpression(_)
-        | AnyRExpression::RIdentifier(_)
-        | AnyRExpression::RNamespaceExpression(_) => true,
-        AnyRExpression::RParenthesizedExpression(inner) => inner
-            .body()
-            .is_ok_and(|body| collect_callees(&body, callees)),
-        AnyRExpression::RBracedStatements(block) => statement_expressions(&block.statements())
-            .all(|statement| collect_callees(&statement, callees)),
-        AnyRExpression::RCall(call) => {
-            let (Ok(function @ AnyRExpression::RIdentifier(_)), Ok(arguments)) =
-                (call.function(), call.arguments())
-            else {
-                return false;
-            };
-            let Some(name) = node_name(&function) else {
-                return false;
-            };
-            callees.push(BindingName::from(name));
-            arguments.items().iter().all(|argument| {
-                argument.is_ok_and(|argument| {
-                    argument
-                        .value()
-                        .is_none_or(|value| collect_callees(&value, callees))
-                })
-            })
-        }
-        _ => is_plural(expression),
-    }
-}
-
-fn is_plural(expression: &AnyRExpression) -> bool {
-    expression
-        .syntax()
-        .text_trimmed()
-        .to_string()
-        .starts_with('?')
-        && expression
-            .syntax()
-            .descendants()
-            .filter_map(AnyRExpression::cast)
-            .all(|part| {
-                matches!(
-                    part,
-                    AnyRExpression::RUnaryExpression(_)
-                        | AnyRExpression::RBinaryExpression(_)
-                        | AnyRExpression::RIdentifier(_)
-                        | AnyRExpression::AnyRValue(_)
-                )
-            })
-        && expression
-            .syntax()
-            .text_trimmed()
-            .to_string()
-            .chars()
-            .all(|character| {
-                character.is_alphanumeric()
-                    || character.is_whitespace()
-                    || "?/._'\"".contains(character)
-            })
-}
-
-type CodeName = (Option<PackageName>, BindingName);
-
-fn names_in(root: &RRoot) -> Vec<CodeName> {
-    root.syntax()
-        .descendants()
-        .filter_map(AnyRExpression::cast)
-        .filter_map(|expression| match &expression {
-            AnyRExpression::RNamespaceExpression(namespace) => Some((
-                Some(PackageName::from(node_name(&namespace.left().ok()?)?)),
-                BindingName::from(node_name(&namespace.right().ok()?)?),
-            )),
-            AnyRExpression::RIdentifier(identifier)
-                if !identifier
-                    .syntax()
-                    .parent()
-                    .is_some_and(|parent| RNamespaceExpression::can_cast(parent.kind())) =>
-            {
-                Some((None, BindingName::from(node_name(&expression)?)))
-            }
-            _ => None,
+fn is_plural(code: &str) -> bool {
+    code.starts_with('?')
+        && code.chars().all(|character| {
+            character.is_alphanumeric()
+                || character.is_whitespace()
+                || "?/._'\"".contains(character)
         })
-        .collect()
 }

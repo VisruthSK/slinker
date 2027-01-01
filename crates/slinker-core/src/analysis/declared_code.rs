@@ -1,6 +1,5 @@
 use super::arguments::matched_arg_index;
 use super::parse_cache::ParseState;
-use super::resolution::{BindingTarget, Resolution};
 use super::s3::CallableId;
 use super::state::{AnalyzerState, CodeHolder, ParsedSite};
 use crate::Result;
@@ -9,11 +8,11 @@ use crate::package::{
     Atom, BindingName, EnvironmentLabel, PackageId, PackageImage, PackageProvider,
 };
 use crate::syntax::{
-    CallSite, DeclaredDomain, ParsedExpression, ParsedRFile, SourceId, SourceKey, TextEnvironment,
-    TextPiece, TextPlace, TextRange, TextSource, glue_code, local_names, text_environment,
-    text_pieces,
+    CallSite, DeclaredDomain, LiteralText, ParsedExpression, ParsedRFile, SourceId, SourceKey,
+    TextCode, TextEnvironment, TextPiece, TextPlace, TextRange, TextSource, code_in_text,
+    text_environment, text_pieces,
 };
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 pub(super) fn evaluates_declared_code(
@@ -61,6 +60,7 @@ struct GlueParameter {
 
 struct GivenText {
     source: SourceId,
+    given_to: TextRange,
     span: Option<TextRange>,
     piece: TextPiece,
     environment: TextEnvironment,
@@ -70,14 +70,15 @@ struct GivenText {
 pub(super) struct GlueTexts {
     parameters: Vec<GlueParameter>,
     unfollowed: Vec<UnknownText>,
-    read: HashSet<LiteralText>,
+    read: HashMap<GlueText, Arc<TextCode>>,
+    joined: HashSet<GlueText>,
 }
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
-struct LiteralText {
+struct GlueText {
     source: SourceId,
+    given_to: TextRange,
     span: TextRange,
-    text: Atom,
 }
 
 #[derive(Clone, Debug)]
@@ -104,7 +105,7 @@ impl CodePlace {
 
 #[derive(Default)]
 struct FoundTexts {
-    literal: Vec<LiteralText>,
+    with_code: Vec<GlueText>,
     unknown: Vec<UnknownText>,
 }
 
@@ -150,12 +151,11 @@ impl<P: PackageProvider> AnalyzerState<P> {
     }
 
     pub(super) fn settle_glue_texts(&self) -> Result<bool> {
-        let found = self.find_glue_texts()?;
         let mut is_new = false;
-        for literal in found.literal {
-            if self.glue_texts.lock().read.insert(literal.clone()) {
+        for text in self.find_glue_texts()?.with_code {
+            if self.glue_texts.lock().joined.insert(text.clone()) {
                 is_new = true;
-                self.read_glue_text(&literal)?;
+                self.join_glue_code(&text)?;
             }
         }
         Ok(is_new)
@@ -163,104 +163,115 @@ impl<P: PackageProvider> AnalyzerState<P> {
 
     pub(super) fn finalize_glue_texts(&self) -> Result<()> {
         for unknown in self.find_glue_texts()?.unknown {
-            let Some(place) = self.code_place(unknown.source)? else {
-                continue;
-            };
+            self.block_glue_text(
+                unknown.source,
+                unknown.span,
+                format!(
+                    "code inside `{{}}` can come from {}, and slinker cannot tell which functions it uses",
+                    unknown.origin
+                ),
+            )?;
+        }
+        let texts = self
+            .glue_texts
+            .lock()
+            .joined
+            .iter()
+            .map(|text| text.span.in_source(text.source))
+            .collect::<Vec<_>>();
+        let unwritable = self.relocations.lock().take_within(&texts);
+        for relocation in unwritable {
+            let place = relocation.source();
+            let code = self
+                .parses
+                .lock()
+                .sources()
+                .text(place)
+                .unwrap_or_default()
+                .to_owned();
+            self.block_glue_text(
+                place.source,
+                Some(place.range()),
+                format!(
+                    "code inside `{{}}` uses `{code}`, which only works once slinker rewrites it, and slinker cannot rewrite text"
+                ),
+            )?;
+        }
+        Ok(())
+    }
+
+    fn block_glue_text(
+        &self,
+        source: SourceId,
+        span: Option<TextRange>,
+        message: String,
+    ) -> Result<()> {
+        if let Some(place) = self.code_place(source)? {
             self.diagnostic(
                 place.node,
                 place.package,
                 Some(&place.key.to_string()),
                 RejectCode::SemanticAmbiguity,
-                format!(
-                    "code inside `{{}}` can come from {}, and slinker cannot tell which functions it uses",
-                    unknown.origin
-                ),
-                unknown.span.map(|span| span.in_source(unknown.source)),
+                message,
+                span.map(|span| span.in_source(source)),
             );
         }
         Ok(())
     }
 
-    fn read_glue_text(&self, literal: &LiteralText) -> Result<()> {
-        let Some(place) = self.code_place(literal.source)? else {
+    fn join_glue_code(&self, text: &GlueText) -> Result<()> {
+        let code = self.code_of(text)?;
+        let (TextCode::Written(parsed), Some(place)) = (&*code, self.code_place(text.source)?)
+        else {
             return Ok(());
         };
+        if let SourceKey::Binding(binding) = &place.key {
+            self.check_linked_onload_libname(place.node, place.package, binding, parsed);
+        }
         let binding = place.key.to_string();
         let site = ParsedSite {
-            source: literal.source,
+            source: text.source,
             node: place.node,
             package: place.package,
             image: &place.image,
             binding: &binding,
             lexical_environment: &place.environment,
-            holder: CodeHolder::Binding,
-        };
-        let code = glue_code(literal.text.as_str(), literal.span);
-        self.retain_quoted_names(site, &code.names)?;
-        for name in code.names.iter().filter(|name| name.package.is_none()) {
-            if let Some(callable) = self.package_binding(&place, &name.name)? {
-                self.record_escape(callable)?;
-            }
-        }
-        Ok(())
-    }
-
-    fn package_binding(&self, place: &CodePlace, name: &str) -> Result<Option<CallableId>> {
-        Ok(
-            match self.resolve_lexical_name(
-                place.package,
-                &place.image,
-                &place.environment,
-                name,
-            )? {
-                Resolution::Static(
-                    BindingTarget::Namespace { package, binding }
-                    | BindingTarget::Imported { package, binding },
-                ) => Some(CallableId { package, binding }),
-                _ => None,
+            holder: match place.key {
+                SourceKey::Closure { .. } => CodeHolder::StoredValue,
+                SourceKey::Binding(_) | SourceKey::Private { .. } => CodeHolder::Binding,
             },
-        )
+        };
+        self.process_facts(site, parsed)
     }
 
-    fn unknown_code(
-        &self,
-        literal: &LiteralText,
-        environment: &TextEnvironment,
-    ) -> Result<Option<&'static str>> {
-        let code = glue_code(literal.text.as_str(), literal.span);
-        if code.names.is_empty() && code.is_only_names_and_calls {
-            return Ok(None);
+    fn code_of(&self, text: &GlueText) -> Result<Arc<TextCode>> {
+        if let Some(code) = self.glue_texts.lock().read.get(text) {
+            return Ok(Arc::clone(code));
         }
-        if *environment != TextEnvironment::OwnFrame {
-            return Ok(Some(
-                "text that may be evaluated in another frame than the one it is written in",
-            ));
-        }
-        let Some(place) = self.code_place(literal.source)? else {
-            return Ok(Some("text slinker cannot read here"));
+        let code = match self.code_place(text.source)? {
+            Some(place) => {
+                let context =
+                    self.oak_parse_context(place.package, &place.image, &place.environment)?;
+                code_in_text(
+                    text.source,
+                    &TextSource {
+                        code: &place.code,
+                        context: &context,
+                    },
+                    &LiteralText {
+                        span: text.span,
+                        given_to: text.given_to,
+                    },
+                )
+            }
+            None => TextCode::Blocked("text slinker cannot read here"),
         };
-        let context = self.oak_parse_context(place.package, &place.image, &place.environment)?;
-        let locals = local_names(&TextSource {
-            code: &place.code,
-            context: &context,
-        });
-        let formals = self.formals_of(&place).unwrap_or_default();
-        let mut is_known = code.is_only_names_and_calls;
-        for name in &code.called {
-            is_known &=
-                !locals.contains(name.as_str()) && self.package_binding(&place, name)?.is_some();
-        }
-        for name in &code.passed {
-            let is_parameter = formals
-                .iter()
-                .any(|formal| formal.as_str() == name.as_str());
-            is_known &= is_parameter
-                || self.package_binding(&place, name)?.is_some()
-                || locals.contains(name.as_str()) && !self.packages.is_base_binding(name);
-        }
-        Ok((!is_known).then_some(
-            "text that does more than name values and call this package's functions or its dependencies'",
-        ))
+        let code = Arc::new(code);
+        self.glue_texts
+            .lock()
+            .read
+            .insert(text.clone(), Arc::clone(&code));
+        Ok(code)
     }
 
     fn find_glue_texts(&self) -> Result<FoundTexts> {
@@ -269,7 +280,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
             (texts.parameters.clone(), texts.unfollowed.clone())
         };
         let mut found = FoundTexts {
-            literal: Vec::new(),
+            with_code: Vec::new(),
             unknown: unfollowed,
         };
         let mut seen = pending.iter().cloned().collect::<HashSet<_>>();
@@ -277,25 +288,34 @@ impl<P: PackageProvider> AnalyzerState<P> {
             for given in self.texts_given_to(&parameter, &mut found.unknown)? {
                 let GivenText {
                     source,
+                    given_to,
                     span,
                     piece,
                     environment,
                 } = given;
                 match piece {
-                    TextPiece::Literal(text) => {
-                        let literal = LiteralText {
+                    TextPiece::Literal(literal) => {
+                        let text = GlueText {
                             source,
-                            span: span.unwrap_or(TextRange::new(0, 0)),
-                            text,
+                            given_to,
+                            span: literal,
                         };
-                        if let Some(origin) = self.unknown_code(&literal, &environment)? {
-                            found.unknown.push(UnknownText {
-                                source,
-                                span,
-                                origin: origin.to_owned(),
-                            });
-                        }
-                        found.literal.push(literal);
+                        let origin = match &*self.code_of(&text)? {
+                            TextCode::Absent => continue,
+                            TextCode::Blocked(origin) => origin,
+                            TextCode::Written(_) if environment == TextEnvironment::OwnFrame => {
+                                found.with_code.push(text);
+                                continue;
+                            }
+                            TextCode::Written(_) => {
+                                "text that may be evaluated in another frame than the one it is written in"
+                            }
+                        };
+                        found.unknown.push(UnknownText {
+                            source,
+                            span: Some(literal),
+                            origin: origin.to_owned(),
+                        });
                     }
                     TextPiece::Parameter(name) => {
                         let outer = GlueParameter {
@@ -340,6 +360,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 .into_iter()
                 .map(|piece| GivenText {
                     source: *source,
+                    given_to: TextRange::new(0, 0),
                     span: None,
                     piece,
                     environment: environment.clone(),
@@ -428,6 +449,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
             };
             given.extend(pieces.into_iter().map(|piece| GivenText {
                 source,
+                given_to: call,
                 span: Some(argument.unwrap_or(call)),
                 piece,
                 environment: environment.clone(),
