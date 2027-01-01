@@ -170,17 +170,19 @@ fn an_argument_captured_by_a_method_uses_the_private_copy() {
 
 #[test]
 fn an_argument_captured_by_a_callback_uses_the_private_copy() {
-    for (exported, name, call) in [
-        ("", "captured", "callback()"),
+    for (functions, passes_the_argument) in [
         (
-            "captured <- function() NULL\n",
-            "internal",
-            "lapply(1, callback)[[1]]",
+            "captured <- function(x, callback) callback()\nrun <- function() captured(linkdep::value(), reader)\n",
+            "identical(call[[1]], as.name('captured'))",
+        ),
+        (
+            "captured <- function() NULL\ninternal <- function(x, callback) lapply(1, callback)[[1]]\nrun <- function() internal(linkdep::value(), reader)\n",
+            "identical(as.list(call)[-(1:2)], list(as.name('reader')))",
         ),
     ] {
         assert_captured_code_uses_the_private_copy(
             &format!(
-                "{exported}{name} <- function(x, callback) {call}\nreader <- function(...) extdep::evaluate(Find(function(call) identical(call[[1]], as.name('{name}')), sys.calls())[[2]])\nrun <- function() {name}(linkdep::value(), reader)\n"
+                "{functions}reader <- function(...) extdep::evaluate(Find(function(call) {passes_the_argument}, sys.calls())[[2]])\n"
             ),
             "'real'",
         );
