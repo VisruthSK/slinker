@@ -2,8 +2,8 @@ use slinker_core::analysis::{
     EdgeKind, ExplanationDag, GraphEdgeReasonExport, Linker, NodeKind, RejectCode,
 };
 use slinker_core::package::{
-    BindingImage, BindingName, BindingOrigin, BindingRepresentation, CanonicalSyntax,
-    ClosureSource, DatasetName, Digest, DispatchObservation, DispatchSubject,
+    BindingImage, BindingName, BindingOrigin, BindingRepresentation, CallableObservation,
+    CanonicalSyntax, ClosureSource, DatasetName, Digest, DispatchObservation, DispatchSubject,
     EmbeddedClosureSource, ExportMap, GenericName, ImportBinding, ImportSpec, InstalledPackage,
     LifecycleMetadata, NativeComponent, NativeFacts, NativeLibrary, NativeRegistration,
     NativeRoutineSummary, NativeSafety, NativeSymbolBinding, ObjectImage, ObjectIssue, ObjectKind,
@@ -213,16 +213,18 @@ impl PackageProvider for FakeProvider {
             .ok_or_else(|| Error::Analysis(format!("missing fake image {}", package.identity.name)))
     }
 
-    fn dispatch_generics(&self, subject: DispatchSubject<'_>) -> Result<DispatchObservation> {
+    fn observe_callable(&self, subject: DispatchSubject<'_>) -> Result<CallableObservation> {
         let key = match subject {
             DispatchSubject::Base { binding } => (None, binding.to_owned()),
             DispatchSubject::Installed { package, binding } => {
                 (Some(package.identity.name.to_string()), binding.to_owned())
             }
         };
-        Ok(DispatchObservation::from_generics(
-            self.dispatch.get(&key).cloned().unwrap_or_default(),
-        ))
+        let generics = self.dispatch.get(&key).cloned().unwrap_or_default();
+        Ok(CallableObservation {
+            exposes_arguments: !generics.is_empty(),
+            dispatch: DispatchObservation::from_generics(generics),
+        })
     }
 
     fn validate_syntax(&self, _source: &str) -> Result<SyntaxValidation> {

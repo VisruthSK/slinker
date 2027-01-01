@@ -341,6 +341,28 @@ pub struct Relocation {
     pub target: RelocationTarget,
 }
 
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum NamespaceOperator {
+    Exported,
+    Internal,
+}
+
+impl NamespaceOperator {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Exported => "::",
+            Self::Internal => ":::",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub struct QualifiedName {
+    pub operator: NamespaceOperator,
+    pub package: PackageName,
+    pub name: BindingName,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum BindingLookup {
     Exported {
@@ -602,10 +624,15 @@ pub struct ProgramIr {
     dataset_libraries: BTreeMap<PackageId, DatasetLibraryIr>,
     payload_bundles: Vec<PayloadBundleIr>,
     relocations: Vec<Relocation>,
+    kept_accesses: BTreeMap<QualifiedName, RelocationTarget>,
     root_artifact: RootArtifactIr,
 }
 
 impl ProgramIr {
+    pub fn kept_accesses(&self) -> &BTreeMap<QualifiedName, RelocationTarget> {
+        &self.kept_accesses
+    }
+
     pub fn builder(
         target: TargetContract,
         root: PackageId,
@@ -748,6 +775,7 @@ pub struct ProgramBuilder {
     dataset_libraries: BTreeMap<PackageId, DatasetLibraryIr>,
     payload_bundles: Vec<PayloadBundleIr>,
     relocations: Vec<Relocation>,
+    kept_accesses: BTreeMap<QualifiedName, RelocationTarget>,
     root_package: PackageId,
 }
 
@@ -783,6 +811,7 @@ impl ProgramBuilder {
             dataset_libraries: BTreeMap::new(),
             payload_bundles: Vec::new(),
             relocations: Vec::new(),
+            kept_accesses: BTreeMap::new(),
             root_package: root,
         }
     }
@@ -1193,6 +1222,18 @@ impl ProgramBuilder {
         Ok(())
     }
 
+    pub fn keep_access(
+        &mut self,
+        name: QualifiedName,
+        target: RelocationTarget,
+    ) -> Result<(), InvalidRelocation> {
+        if !self.relocation_carries_artifact(&target) {
+            return Err(InvalidRelocation::UncarriedDataset);
+        }
+        self.kept_accesses.insert(name, target);
+        Ok(())
+    }
+
     fn relocation_carries_artifact(&self, target: &RelocationTarget) -> bool {
         match target {
             RelocationTarget::Dataset { package, dataset } => self
@@ -1247,6 +1288,7 @@ impl ProgramBuilder {
             dataset_libraries: self.dataset_libraries,
             payload_bundles: self.payload_bundles,
             relocations: self.relocations,
+            kept_accesses: self.kept_accesses,
             root_artifact,
         }
     }

@@ -19,11 +19,29 @@ fn a_value_embedded_in_a_function_body_keeps_its_attributes() {
 }
 
 #[test]
+fn a_function_that_source_cannot_reproduce_keeps_its_package_calls() {
+    let fixture = LinkedFixture::new(
+        (
+            "export(day)\n",
+            "f <- function(x) x\nday <- eval(bquote(function(x) list(.(structure(1L, unit = 'day')), linkdep:::f(x))))\n",
+        ),
+        (
+            "importFrom(linkdep, day)\nexport(use)\n",
+            "use <- function() day(2)\n",
+        ),
+    );
+    assert_success(&fixture.build(), "build");
+    fixture.assert_behavior(
+        "stopifnot(identical(linkroot::use(), list(structure(1L, unit = 'day'), 2)))",
+    );
+}
+
+#[test]
 fn a_function_that_source_cannot_reproduce_blocks_when_it_needs_a_rewrite() {
     let fixture = LinkedFixture::new(
         (
             "export(day)\n",
-            "f <- function(x) x\nday <- eval(bquote(function(x) list(.(structure(1L, unit = 'day')), linkdep::day, linkdep:::f(x))))\n",
+            "f <- function(x) x\nday <- eval(bquote(function(x) list(.(structure(1L, unit = 'day')), local(linkdep:::f(x)))))\n",
         ),
         (
             "importFrom(linkdep, day)\nexport(use)\n",

@@ -138,7 +138,9 @@ pub(super) fn reflective_name_formals(
     }
 }
 
-fn matched_function_formals(callee: &str) -> Option<(&'static [&'static str], &'static str)> {
+pub(super) fn matched_function_formals(
+    callee: &str,
+) -> Option<(&'static [&'static str], &'static str)> {
     match callee {
         "lapply" | "sapply" | "vapply" => Some((&["X", "FUN"], "FUN")),
         "eapply" => Some((&["env", "FUN"], "FUN")),

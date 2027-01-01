@@ -9,7 +9,7 @@ mod resource;
 pub(crate) mod store;
 mod universe;
 
-pub use dispatch::DispatchObservation;
+pub use dispatch::{CallableObservation, DispatchObservation};
 pub use identity::{
     Digest, InstalledPackage, PackageId, PackageIdentity, PackageLocation, PackageRole,
 };

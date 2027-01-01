@@ -1,5 +1,5 @@
+use crate::package::{CallableObservation, SyntaxValidation};
 use crate::package::{CanonicalSyntax, DataSetId, DatasetName, FrozenPackages, InstalledPackage};
-use crate::package::{DispatchObservation, SyntaxValidation};
 use crate::profile::{self, Counter, Probe};
 use crate::worker::protocol::WorkerPackageIndex;
 use crate::worker::protocol::{
@@ -290,20 +290,20 @@ impl WorkerClient {
         )
     }
 
-    pub(crate) fn dispatch_generics(
+    pub(crate) fn observe_callable(
         &mut self,
         package: Option<&InstalledPackage>,
         name: &str,
-    ) -> Result<DispatchObservation> {
+    ) -> Result<CallableObservation> {
         self.call(
-            "dispatch generics",
-            |request_id| WorkerRequest::DispatchGenerics {
+            "function observation",
+            |request_id| WorkerRequest::ObserveCallable {
                 request_id,
                 package: package.map(package_spec),
                 name: name.into(),
             },
             |response| match response {
-                WorkerResponse::DispatchGenerics { observation, .. } => Some(observation),
+                WorkerResponse::ObserveCallable { observation, .. } => Some(observation),
                 _ => None,
             },
         )
@@ -610,7 +610,7 @@ fn request_context(request: &WorkerRequest) -> String {
             package.version,
             package.image_fingerprint
         ),
-        WorkerRequest::DispatchGenerics {
+        WorkerRequest::ObserveCallable {
             request_id,
             package,
             name,

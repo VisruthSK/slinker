@@ -18,6 +18,7 @@ pub mod graph;
 mod guarded;
 mod guards;
 mod invocation;
+mod kept_access;
 mod load_classes;
 mod namespace;
 mod namespace_use;

@@ -561,6 +561,21 @@ fn an_assignment_that_climbs_to_the_callers_locked_namespace_fails_as_in_the_ori
 }
 
 #[test]
+fn a_load_hook_may_replace_bindings_that_hold_no_name() {
+    let fixture = LinkedFixture::new(
+        (
+            "export(run)\n",
+            "worker <- function() 'old'\nother <- function() 'other'\ncache <- NULL\nflag <- 0L\n.onLoad <- function(libname, pkgname) { worker <<- function() 'new'; cache <<- new.env(); flag <<- 1L; label <<- 'text' }\nlabel <- ''\nrun <- function() list(do.call(worker, list()), is.environment(cache), flag, label, do.call(other, list()))\n",
+        ),
+        ("export(use)\n", "use <- function() linkdep::run()\n"),
+    );
+    assert_success(&fixture.build(), "build ordinary load hook writes");
+    fixture.assert_behavior(
+        "stopifnot(identical(linkroot::use(), list('new', TRUE, 1L, 'text', 'other')))",
+    );
+}
+
+#[test]
 fn a_load_hook_that_replaces_a_function_with_a_name_blocks() {
     let climbing = "put <- function(n, v) assign(n, v, envir = parent.frame(), inherits = TRUE)\n";
     let hooks = [
@@ -578,6 +593,25 @@ fn a_load_hook_that_replaces_a_function_with_a_name_blocks() {
             "do.call(assign, list('worker', 'hidden', envir = environment(), inherits = TRUE))",
         ),
         ("", "worker <<- 'hidden'"),
+        ("", "do.call('<<-', list(quote(worker), 'hidden'))"),
+        (
+            "",
+            "delayedAssign('worker', 'hidden', assign.env = topenv())",
+        ),
+        (
+            "",
+            "do.call(delayedAssign, list('worker', 'hidden', assign.env = topenv()))",
+        ),
+        ("", "list2env(list(worker = 'hidden'), topenv())"),
+        (
+            "",
+            "do.call(list2env, list(list(worker = 'hidden'), topenv()))",
+        ),
+        (
+            "",
+            "{ rm('worker', envir = topenv()); makeActiveBinding('worker', function() 'hidden', topenv()) }",
+        ),
+        ("", "for (v in 'hidden') worker <<- v"),
         ("", "(function() worker <<- 'hidden')()"),
         ("", "assign('worker', 'hidden', envir = topenv())"),
         ("", "{ space <- topenv(); space$worker <- 'hidden' }"),

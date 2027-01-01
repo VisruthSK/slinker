@@ -1180,16 +1180,16 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     call.qualification.is_some()
                         && call.callee.as_str() == reference.symbol.as_str()
                 });
+            let text = self.access_text(site, expression, reference)?;
             self.namespace_access(
-                site.source,
-                site.node,
-                site.package,
+                site,
                 reference,
                 if direct {
                     ReferenceUse::Recorded
                 } else {
                     ReferenceUse::Unrecorded
                 },
+                text,
             )?;
             let resolved = match self.program_package(site.package, &reference.package)? {
                 Some(package) if !self.packages.is_external(package) => None,
@@ -1687,16 +1687,31 @@ impl<P: PackageProvider> AnalyzerState<P> {
             Resolution::Static(BindingTarget::Namespace {
                 package: owner,
                 binding: target_binding,
-            }) => self.require_at(
-                from,
-                Need::Binding {
-                    package: owner,
-                    binding: target_binding.clone(),
-                },
-                EdgeKind::Effect,
-                format!("superassignment mutates enclosing binding `{target_binding}`"),
-                Some(effect.span.in_source(source_id)),
-            ),
+            }) => {
+                if effect.value_may_be_text {
+                    self.reflection.lock().replace_with_possible_text(
+                        owner,
+                        target_binding.clone(),
+                        ProcessObservation {
+                            node: from,
+                            package,
+                            binding: binding.to_owned(),
+                            operation: format!("{target_binding} <<- ..."),
+                            span: effect.span.in_source(source_id),
+                        },
+                    );
+                }
+                self.require_at(
+                    from,
+                    Need::Binding {
+                        package: owner,
+                        binding: target_binding.clone(),
+                    },
+                    EdgeKind::Effect,
+                    format!("superassignment mutates enclosing binding `{target_binding}`"),
+                    Some(effect.span.in_source(source_id)),
+                );
+            }
             Resolution::Static(BindingTarget::Private {
                 package: owner,
                 environment,

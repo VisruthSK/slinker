@@ -2,7 +2,7 @@ use super::diagnostic::{Cause, Evidence};
 use super::dynamic_names::{CreatedName, CreatorOperation, NameCreator};
 use super::namespace::NamespaceBuilder;
 use super::need::WorkKey;
-use super::relocation::PendingRelocation;
+use super::relocation::{AccessedValue, PendingRelocation};
 use super::state::AnalyzerState;
 use crate::analysis::Need;
 use crate::analysis::NodeId;
@@ -648,22 +648,10 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 continue;
             };
             let target = match relocation {
-                PendingRelocation::NamespaceAccess {
-                    package,
-                    binding,
-                    lookup,
-                    ..
-                } => {
-                    let Some(target_namespace) = namespace_ids.get(&self.packages.name(*package))
-                    else {
-                        continue;
-                    };
-                    let Some(&target) = target_namespace.bindings.get(binding.as_str()) else {
-                        continue;
-                    };
-                    RelocationTarget::Binding {
-                        target,
-                        lookup: lookup.clone(),
+                PendingRelocation::NamespaceAccess { value, .. } => {
+                    match self.accessed_target(builder, namespace_ids, value, issues) {
+                        Some(target) => target,
+                        None => continue,
                     }
                 }
                 PendingRelocation::ResourceAccess {
@@ -728,18 +716,6 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     package: *package,
                     component: component.clone(),
                 },
-                PendingRelocation::DatasetAccess {
-                    package, dataset, ..
-                } => {
-                    if let Err(invalid) = builder.carry_dataset(*package, dataset.clone()) {
-                        issues.push(FinalizationIssue::InvalidDataset(invalid));
-                        continue;
-                    }
-                    RelocationTarget::Dataset {
-                        package: *package,
-                        dataset: dataset.clone(),
-                    }
-                }
                 PendingRelocation::DataArgument { package, sets, .. } => {
                     let index = Arc::clone(&self.loaded_ref(*package)?.image.index);
                     let data = &index.data;
@@ -766,7 +742,47 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 issues.push(FinalizationIssue::InvalidRelocation(invalid));
             }
         }
+        for (name, value) in self.relocations.lock().kept_accesses() {
+            if let Some(target) = self.accessed_target(builder, namespace_ids, value, issues)
+                && let Err(invalid) = builder.keep_access(name.clone(), target)
+            {
+                issues.push(FinalizationIssue::InvalidRelocation(invalid));
+            }
+        }
         Ok(())
+    }
+
+    fn accessed_target(
+        &self,
+        builder: &mut ProgramBuilder,
+        namespace_ids: &HashMap<PackageName, FinalizedNamespace>,
+        value: &AccessedValue,
+        issues: &mut Vec<FinalizationIssue>,
+    ) -> Option<RelocationTarget> {
+        match value {
+            AccessedValue::Binding {
+                package,
+                binding,
+                lookup,
+            } => namespace_ids
+                .get(&self.packages.name(*package))?
+                .bindings
+                .get(binding.as_str())
+                .map(|&target| RelocationTarget::Binding {
+                    target,
+                    lookup: lookup.clone(),
+                }),
+            AccessedValue::Dataset { package, dataset } => {
+                if let Err(invalid) = builder.carry_dataset(*package, dataset.clone()) {
+                    issues.push(FinalizationIssue::InvalidDataset(invalid));
+                    return None;
+                }
+                Some(RelocationTarget::Dataset {
+                    package: *package,
+                    dataset: dataset.clone(),
+                })
+            }
+        }
     }
 
     fn payload_closure(
@@ -1249,7 +1265,11 @@ impl<P: PackageProvider> AnalyzerState<P> {
     }
 
     fn finalize_process_observations(&self) -> Result<()> {
-        let observations = std::mem::take(&mut self.reflection.lock().process_observations);
+        let observations = {
+            let mut reflection = self.reflection.lock();
+            reflection.observe_replaced_functions();
+            std::mem::take(&mut reflection.process_observations)
+        };
         if observations.is_empty() {
             return Ok(());
         }
