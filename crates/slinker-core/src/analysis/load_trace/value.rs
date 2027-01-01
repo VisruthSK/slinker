@@ -1,7 +1,9 @@
 use super::environment::EnvironmentId;
 use crate::package::{Atom, BindingName, ClassName, KnownValue, PackageId, ValueData};
 use crate::syntax::code::{Code, FunctionCode};
-use std::collections::{BTreeMap, BTreeSet};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 const DISTINCT_CONSTANTS: usize = 6;
@@ -9,16 +11,62 @@ const DISTINCT_PARTS: usize = 60;
 const DEEPEST_OBJECT: usize = 3;
 const LARGEST_VALUE: usize = 1_000;
 
+#[derive(Clone, Debug)]
+pub(super) struct ClassSet(Arc<(u64, BTreeSet<ClassName>)>);
+
+impl From<BTreeSet<ClassName>> for ClassSet {
+    fn from(classes: BTreeSet<ClassName>) -> Self {
+        let mut hasher = std::hash::DefaultHasher::new();
+        classes.hash(&mut hasher);
+        Self(Arc::new((hasher.finish(), classes)))
+    }
+}
+
+impl std::ops::Deref for ClassSet {
+    type Target = BTreeSet<ClassName>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0.1
+    }
+}
+
+impl PartialEq for ClassSet {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0) || self.0 == other.0
+    }
+}
+
+impl Eq for ClassSet {}
+
+impl Hash for ClassSet {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.0.0.hash(state);
+    }
+}
+
+pub(super) enum HeldClasses<'a> {
+    All(&'a ClassSet),
+    Of(&'a [ClassName]),
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(super) enum Owner {
     Base,
     Package(PackageId),
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+enum Beyond {
+    #[default]
+    Nothing,
+    Anything,
+    AnythingForGood,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub(super) struct Value {
     parts: Vec<Part>,
-    unknown: bool,
+    beyond: Beyond,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -27,7 +75,7 @@ pub(super) enum Part {
     Code(Code),
     AnyCode,
     Plain,
-    Inert(Arc<BTreeSet<ClassName>>),
+    Inert(ClassSet),
     Object(Arc<Object>),
     Function(Arc<Closure>),
     Installed(Owner, BindingName),
@@ -69,7 +117,13 @@ pub(super) struct Truth {
 }
 
 #[derive(Debug, Default)]
-pub(super) struct DispatchClasses(pub(super) BTreeSet<ClassName>);
+pub(super) struct DispatchClasses(pub(super) BTreeSet<ClassName>, RefCell<HashSet<ClassSet>>);
+
+impl From<BTreeSet<ClassName>> for DispatchClasses {
+    fn from(classes: BTreeSet<ClassName>) -> Self {
+        Self(classes, RefCell::default())
+    }
+}
 
 impl Value {
     pub(super) fn impossible() -> Self {
@@ -79,14 +133,14 @@ impl Value {
     pub(super) fn unknown() -> Self {
         Self {
             parts: Vec::new(),
-            unknown: true,
+            beyond: Beyond::Anything,
         }
     }
 
     pub(super) fn known_parts(&self) -> Self {
         Self {
             parts: self.parts.clone(),
-            unknown: false,
+            beyond: Beyond::Nothing,
         }
     }
 
@@ -99,7 +153,7 @@ impl Value {
     }
 
     pub(super) fn is_unfollowed(&self) -> bool {
-        !self.unknown && self.parts.contains(&Part::Unfollowed)
+        !self.may_be_anything() && self.parts.contains(&Part::Unfollowed)
     }
 
     pub(super) fn holds_unfollowed(&self) -> bool {
@@ -134,7 +188,7 @@ impl Value {
     }
 
     pub(super) fn base_data() -> Self {
-        Part::Inert(Arc::default()).into()
+        Part::Inert(BTreeSet::new().into()).into()
     }
 
     pub(super) fn either() -> Self {
@@ -143,16 +197,16 @@ impl Value {
                 Part::Constant(Arc::new(KnownValue::logical(true))),
                 Part::Constant(Arc::new(KnownValue::logical(false))),
             ],
-            unknown: false,
+            beyond: Beyond::Nothing,
         }
     }
 
     pub(super) fn is_impossible(&self) -> bool {
-        self.parts.is_empty() && !self.unknown
+        self.parts.is_empty() && !self.may_be_anything()
     }
 
     pub(super) fn may_be_anything(&self) -> bool {
-        self.unknown
+        self.beyond != Beyond::Nothing
     }
 
     pub(super) fn parts(&self) -> &[Part] {
@@ -160,13 +214,13 @@ impl Value {
     }
 
     pub(super) fn is_same_as(&self, other: &Self) -> bool {
-        self.unknown == other.unknown
+        self.beyond == other.beyond
             && self.parts.len() == other.parts.len()
             && self.parts.iter().all(|part| other.parts.contains(part))
     }
 
     pub(super) fn only_constants(&self) -> Option<Vec<&Arc<KnownValue>>> {
-        if self.unknown || self.parts.is_empty() {
+        if self.may_be_anything() || self.parts.is_empty() {
             return None;
         }
         self.parts
@@ -204,7 +258,7 @@ impl Value {
 
     pub(super) fn only_environments(&self) -> Option<Vec<EnvironmentId>> {
         let environments = self.environments();
-        (!self.unknown && environments.len() == self.parts.len()).then_some(environments)
+        (!self.may_be_anything() && environments.len() == self.parts.len()).then_some(environments)
     }
 
     pub(super) fn functions(&self) -> Self {
@@ -215,7 +269,7 @@ impl Value {
                 .filter(|part| part.is_function() || **part == Part::Unfollowed)
                 .cloned()
                 .collect(),
-            unknown: self.unknown,
+            beyond: self.beyond,
         }
     }
 
@@ -243,8 +297,8 @@ impl Value {
 
     pub(super) fn truth(&self) -> Truth {
         let mut truth = Truth {
-            may_hold: self.unknown,
-            may_fail: self.unknown,
+            may_hold: self.may_be_anything(),
+            may_fail: self.may_be_anything(),
         };
         for part in &self.parts {
             let known = match part {
@@ -298,7 +352,7 @@ impl From<Part> for Value {
     fn from(part: Part) -> Self {
         Self {
             parts: vec![part],
-            unknown: false,
+            beyond: Beyond::Nothing,
         }
     }
 }
@@ -405,8 +459,14 @@ impl DispatchClasses {
         if left.is_impossible() {
             return right.clone();
         }
+        if left.beyond == Beyond::AnythingForGood {
+            return left.clone();
+        }
+        if right.beyond == Beyond::AnythingForGood {
+            return right.clone();
+        }
         let mut joined = left.clone();
-        joined.unknown |= right.unknown;
+        joined.beyond = joined.beyond.max(right.beyond);
         for part in &right.parts {
             self.add(&mut joined.parts, part);
         }
@@ -434,8 +494,9 @@ impl DispatchClasses {
                     _ => None,
                 });
                 match known {
+                    Some(known) if classes.is_subset(known) => {}
                     Some(known) => {
-                        *known = Arc::new(known.union(classes).cloned().collect());
+                        *known = self.set_of(known.union(classes).cloned().collect());
                     }
                     None => parts.push(part.clone()),
                 }
@@ -544,12 +605,15 @@ impl DispatchClasses {
             .iter()
             .find(|part| matches!(part, Part::Inert(_)))
         {
-            let classes = Arc::clone(classes);
+            let classes = classes.clone();
             value.parts.retain(|part| {
-                matches!(part, Part::Inert(_))
-                    || !self
-                        .inert_classes_of_part(part)
-                        .is_some_and(|held| held.is_subset(&classes))
+                matches!(part, Part::Inert(_)) || {
+                    let mut is_subset = true;
+                    let is_inert = self.visit_classes_of_part(part, &mut |held| {
+                        is_subset &= self.among_these(held).all(|class| classes.contains(class));
+                    });
+                    !(is_inert && is_subset)
+                }
             });
         }
         let is_simple = |part: &Part| {
@@ -569,70 +633,108 @@ impl DispatchClasses {
             || !fits(&value, &mut { LARGEST_VALUE })
         {
             return match self.inert_classes(&value) {
-                Some(classes) => Part::Inert(Arc::new(classes)).into(),
-                None => Value::unknown(),
+                Some(classes) => Part::Inert(self.set_of(classes)).into(),
+                None => Value {
+                    parts: Vec::new(),
+                    beyond: Beyond::AnythingForGood,
+                },
             };
         }
         value
     }
 
     pub(super) fn inert_classes(&self, value: &Value) -> Option<BTreeSet<ClassName>> {
-        if value.unknown {
-            return None;
-        }
         let mut classes = BTreeSet::new();
-        for part in &value.parts {
-            classes.extend(self.inert_classes_of_part(part)?);
-        }
-        Some(classes)
+        self.visit_classes(value, &mut |held| {
+            classes.extend(self.among_these(held).cloned());
+        })
+        .then_some(classes)
     }
 
-    fn inert_classes_of_part(&self, part: &Part) -> Option<BTreeSet<ClassName>> {
+    pub(super) fn set_of(&self, classes: BTreeSet<ClassName>) -> ClassSet {
+        let set = ClassSet::from(classes);
+        let mut sets = self.1.borrow_mut();
+        if let Some(known) = sets.get(&set) {
+            return known.clone();
+        }
+        sets.insert(set.clone());
+        set
+    }
+
+    pub(super) fn without_details(&self, value: Value) -> Value {
+        let parts = value.parts.iter().map(|part| match part {
+            Part::Constant(constant) if constant.data == ValueData::Null => part.clone().into(),
+            Part::Constant(constant)
+                if constant.attributes.is_empty()
+                    && !matches!(constant.data, ValueData::List(_)) =>
+            {
+                Value::plain()
+            }
+            Part::Constant(_) | Part::Object(_) => match self.inert_classes(&part.clone().into()) {
+                Some(classes) => Part::Inert(self.set_of(classes)).into(),
+                None => part.clone().into(),
+            },
+            _ => part.clone().into(),
+        });
+        let mut joined = self.join_all(parts);
+        joined.beyond = joined.beyond.max(value.beyond);
+        joined
+    }
+
+    pub(super) fn is_inert(&self, value: &Value) -> bool {
+        self.visit_classes(value, &mut |_| {})
+    }
+
+    pub(super) fn among_these<'a>(
+        &'a self,
+        held: HeldClasses<'a>,
+    ) -> impl Iterator<Item = &'a ClassName> {
+        let (all, some) = match held {
+            HeldClasses::All(classes) => (Some(classes.iter()), None),
+            HeldClasses::Of(classes) => (None, Some(self.matter(classes))),
+        };
+        all.into_iter().flatten().chain(some.into_iter().flatten())
+    }
+
+    pub(super) fn visit_classes(
+        &self,
+        value: &Value,
+        visit: &mut dyn FnMut(HeldClasses<'_>),
+    ) -> bool {
+        !value.may_be_anything()
+            && value
+                .parts
+                .iter()
+                .all(|part| self.visit_classes_of_part(part, visit))
+    }
+
+    fn visit_classes_of_part(&self, part: &Part, visit: &mut dyn FnMut(HeldClasses<'_>)) -> bool {
         match part {
-            Part::Plain | Part::RoutineAddress(_) | Part::Unfollowed => Some(BTreeSet::new()),
-            Part::Constant(value) => self.classes_inside(value),
-            Part::Inert(classes) => Some(BTreeSet::clone(classes)),
+            Part::Plain | Part::RoutineAddress(_) | Part::Unfollowed => true,
+            Part::Constant(value) => visit_constant_classes(value, visit),
+            Part::Inert(classes) => {
+                visit(HeldClasses::All(classes));
+                true
+            }
             Part::Object(object) => {
-                let mut classes = self
-                    .matter(&object.classes)
-                    .cloned()
-                    .collect::<BTreeSet<_>>();
-                for value in object
+                visit(HeldClasses::Of(&object.classes));
+                object
                     .contents
                     .values()
                     .into_iter()
                     .chain([&object.attributes])
-                {
-                    classes.extend(self.inert_classes(value)?);
-                }
-                Some(classes)
+                    .all(|value| self.visit_classes(value, visit))
             }
             Part::Code(_)
             | Part::AnyCode
             | Part::Function(_)
             | Part::Installed(..)
-            | Part::Environment(_) => None,
+            | Part::Environment(_) => false,
         }
-    }
-
-    fn classes_inside(&self, value: &KnownValue) -> Option<BTreeSet<ClassName>> {
-        let own = value.classes()?;
-        let mut classes = self.matter(&own).cloned().collect::<BTreeSet<_>>();
-        let elements = match &value.data {
-            ValueData::List(elements) => elements.as_slice(),
-            _ => &[],
-        };
-        for part in elements
-            .iter()
-            .chain(value.attributes.iter().map(|(_, value)| value))
-        {
-            classes.extend(self.classes_inside(part.known()?)?);
-        }
-        Some(classes)
     }
 
     pub(super) fn is_unclassed(&self, value: &Value) -> bool {
-        !value.unknown
+        !value.may_be_anything()
             && value.parts.iter().all(|part| match part {
                 Part::Constant(value) => value.attribute("class").is_none(),
                 Part::Object(object) => object.classes.is_empty(),
@@ -644,6 +746,24 @@ impl DispatchClasses {
                 | Part::Unfollowed => false,
             })
     }
+}
+
+fn visit_constant_classes(value: &KnownValue, visit: &mut dyn FnMut(HeldClasses<'_>)) -> bool {
+    let Some(own) = value.classes() else {
+        return false;
+    };
+    visit(HeldClasses::Of(&own));
+    let elements = match &value.data {
+        ValueData::List(elements) => elements.as_slice(),
+        _ => &[],
+    };
+    elements
+        .iter()
+        .chain(value.attributes.iter().map(|(_, value)| value))
+        .all(|part| {
+            part.known()
+                .is_some_and(|value| visit_constant_classes(value, visit))
+        })
 }
 
 fn fits(value: &Value, room: &mut usize) -> bool {

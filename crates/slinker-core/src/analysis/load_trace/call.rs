@@ -14,6 +14,7 @@ use std::sync::Arc;
 
 const SEPARATE_RECURSIONS: usize = 2;
 const DISTINCT_INPUTS: usize = 64;
+const JOINS_IN_DETAIL: usize = 8;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) struct Site {
@@ -105,6 +106,7 @@ pub(super) struct Frame {
     is_active: bool,
     was_reentered: bool,
     is_unclean: bool,
+    times_joined: usize,
     marks: Marks,
     pub(super) cover: Cover,
     pub(super) log: Vec<Entry>,
@@ -684,6 +686,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
             is_active: false,
             was_reentered: false,
             is_unclean: false,
+            times_joined: 0,
             marks: Marks::default(),
             cover: key.cover,
             log: Vec::new(),
@@ -726,15 +729,42 @@ impl<P: PackageProvider> Tracer<'_, P> {
         }
         let merged = match &self.frames[id.0].arguments {
             Some(known) if *known == passed => return,
-            Some(known) => self.joined_arguments(known, &passed),
+            Some(known) => {
+                let joined = self.joined_arguments(known, &passed);
+                if self.frames[id.0].times_joined >= JOINS_IN_DETAIL {
+                    self.without_details(joined)
+                } else {
+                    joined
+                }
+            }
             None => passed,
         };
         if self.frames[id.0].arguments.as_ref() == Some(&merged) {
             return;
         }
+        self.frames[id.0].times_joined += 1;
         self.bind(id, parameters, &merged);
         self.frames[id.0].arguments = Some(merged);
         self.environments.change(environment);
+    }
+
+    fn without_details(&self, arguments: Vec<Argument>) -> Vec<Argument> {
+        arguments
+            .into_iter()
+            .map(|argument| Argument {
+                content: match argument.content {
+                    Content::Passed(slot, value) => {
+                        Content::Passed(slot, self.domain.without_details(value))
+                    }
+                    Content::Known(value) => Content::Known(self.domain.without_details(value)),
+                    Content::AnyNumberOf(value) => {
+                        Content::AnyNumberOf(self.domain.without_details(value))
+                    }
+                    content => content,
+                },
+                name: argument.name,
+            })
+            .collect()
     }
 
     fn joined_arguments(&self, known: &[Argument], new: &[Argument]) -> Vec<Argument> {

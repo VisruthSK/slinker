@@ -794,12 +794,10 @@ impl<P: PackageProvider> Tracer<'_, P> {
         let data = match &facts.returned_classes {
             None => return Ok(Value::unknown()),
             Some(classes) if classes.is_empty() => Value::plain(),
-            Some(classes) => Part::Inert(Arc::new(
+            Some(classes) => Part::Inert(
                 self.domain
-                    .matter(classes)
-                    .cloned()
-                    .collect::<BTreeSet<_>>(),
-            ))
+                    .set_of(self.domain.matter(classes).cloned().collect()),
+            )
             .into(),
         };
         values.remove(0);
@@ -856,9 +854,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
 
     fn compiled_by_base(&mut self, values: &[Value], site: &Site) -> Traced<Value> {
         let given = values.get(1..).unwrap_or_default();
-        let is_inert = given
-            .iter()
-            .all(|value| self.domain.inert_classes(value).is_some());
+        let is_inert = given.iter().all(|value| self.domain.is_inert(value));
         if is_inert {
             self.report_unlisted("compiled code");
             return Ok(self.made_by_base(given));
@@ -1096,9 +1092,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
                     self.many_times(|tracer| tracer.call_value(&function, &passed, caller, site))?;
                 if name == "lapply" {
                     self.listing(&returned, &over)
-                } else if self.domain.is_unclassed(&returned)
-                    && self.domain.inert_classes(&returned).is_some()
-                {
+                } else if self.domain.is_unclassed(&returned) && self.domain.is_inert(&returned) {
                     Value::plain()
                 } else {
                     returned
@@ -1212,6 +1206,10 @@ impl<P: PackageProvider> Tracer<'_, P> {
                     let environment = self.new_environment(&empty.into(), site);
                     self.fill(name, &environment, &value)?;
                     environment
+                } else if value.sole_constant().is_some_and(|place| {
+                    place.attributes.is_empty() && is_first_on_the_search_path(&place.data)
+                }) {
+                    self.global().into()
                 } else {
                     Value::unknown()
                 }
@@ -1745,11 +1743,8 @@ impl<P: PackageProvider> Tracer<'_, P> {
                 }
                 None => {
                     self.outside_classes_named += 1;
-                    if self.domain.inert_classes(value).is_some() {
-                        Part::Inert(Arc::new(
-                            self.domain.0.iter().cloned().collect::<BTreeSet<_>>(),
-                        ))
-                        .into()
+                    if self.domain.is_inert(value) {
+                        Part::Inert(self.every_class.clone()).into()
                     } else {
                         Value::unknown()
                     }
@@ -1783,9 +1778,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
                         Part::Code(_) | Part::AnyCode => part.clone().into(),
                         Part::Unfollowed => Value::unfollowed(),
                         Part::RoutineAddress(_) => Value::unknown(),
-                        Part::Inert(_) if self.domain.inert_classes(given).is_none() => {
-                            Value::unknown()
-                        }
+                        Part::Inert(_) if !self.domain.is_inert(given) => Value::unknown(),
                         Part::Inert(_) => self.domain.join(&part.clone().into(), given),
                         Part::Constant(_) | Part::Plain | Part::Object(_) => {
                             let mut object = self.opened(part);
@@ -2036,11 +2029,9 @@ impl<P: PackageProvider> Tracer<'_, P> {
     }
 
     fn set_option(&mut self, name: &Atom, value: &Value) -> Traced<Value> {
-        let is_one_constant = value.sole_constant().is_some_and(|value| {
-            self.domain
-                .inert_classes(&KnownValue::clone(value).into())
-                .is_some()
-        });
+        let is_one_constant = value
+            .sole_constant()
+            .is_some_and(|value| self.domain.is_inert(&KnownValue::clone(value).into()));
         if !is_one_constant {
             self.report(Finding::Effect("options".into()));
         }
@@ -2674,6 +2665,17 @@ pub(super) fn evaluated(value: &StoredValue) -> Value {
 
 pub(super) fn integer(value: i32) -> Value {
     KnownValue::plain(ValueData::Integer(vec![Some(value)])).into()
+}
+
+fn is_first_on_the_search_path(place: &ValueData) -> bool {
+    match place {
+        ValueData::Integer(values) => values.as_slice() == [Some(1)],
+        ValueData::Double(values) => matches!(values.as_slice(), [value] if value.value() == 1.0),
+        ValueData::Character(values) => {
+            matches!(values.as_slice(), [Some(name)] if *name == ".GlobalEnv")
+        }
+        _ => false,
+    }
 }
 
 pub(super) fn names_in(value: &Value) -> Option<Vec<Atom>> {

@@ -242,7 +242,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
                 let returned = self.many_times(|tracer| {
                     tracer.call_value(&value(1), &passed, environment, site)
                 })?;
-                if name == "vapply" && self.domain.inert_classes(&returned).is_some() {
+                if name == "vapply" && self.domain.is_inert(&returned) {
                     Value::plain()
                 } else {
                     unordered(returned)
@@ -843,9 +843,9 @@ impl<P: PackageProvider> Tracer<'_, P> {
                 }
             }
             "$" => self.element_matching(&first, second.as_ref(), true)?,
-            "@" => match self.domain.inert_classes(&first) {
-                Some(_) => self.made_by_base(values),
-                None => Value::unknown(),
+            "@" => match self.domain.is_inert(&first) {
+                true => self.made_by_base(values),
+                false => Value::unknown(),
             },
             "@<-" => Value::unknown(),
             "[" | ".subset" => {
@@ -1282,14 +1282,10 @@ impl<P: PackageProvider> Tracer<'_, P> {
             _ => None,
         };
         let Some(elements) = elements else {
-            return match (
-                self.domain.inert_classes(value),
-                self.domain.inert_classes(given),
-            ) {
-                (Some(_), Some(_)) => {
-                    Part::Inert(Arc::new(self.domain.0.iter().cloned().collect())).into()
-                }
-                _ => Value::unknown(),
+            return if self.domain.is_inert(value) && self.domain.is_inert(given) {
+                Part::Inert(self.every_class.clone()).into()
+            } else {
+                Value::unknown()
             };
         };
         let mut result = self.with_classes(value, &[]);
@@ -1459,9 +1455,10 @@ impl<P: PackageProvider> Tracer<'_, P> {
                 Part::Unfollowed => Value::unfollowed(),
                 Part::RoutineAddress(_) => continue,
                 Part::Inert(_) => match self.domain.inert_classes(value) {
-                    Some(classes) => self
-                        .domain
-                        .join(&part.clone().into(), &Part::Inert(Arc::new(classes)).into()),
+                    Some(classes) => self.domain.join(
+                        &part.clone().into(),
+                        &Part::Inert(self.domain.set_of(classes)).into(),
+                    ),
                     None => Value::unknown(),
                 },
                 Part::Plain if stores_data => Value::plain(),
@@ -1565,7 +1562,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
             return Ok(Value::unknown());
         }
         let stores_data = self.domain.is_unclassed(value)
-            && self.domain.inert_classes(value).is_some()
+            && self.domain.is_inert(value)
             && value
                 .parts()
                 .iter()
@@ -1593,9 +1590,10 @@ impl<P: PackageProvider> Tracer<'_, P> {
                 Part::Unfollowed => Value::unfollowed(),
                 Part::RoutineAddress(_) => continue,
                 Part::Inert(_) => match self.domain.inert_classes(value) {
-                    Some(classes) => self
-                        .domain
-                        .join(&part.clone().into(), &Part::Inert(Arc::new(classes)).into()),
+                    Some(classes) => self.domain.join(
+                        &part.clone().into(),
+                        &Part::Inert(self.domain.set_of(classes)).into(),
+                    ),
                     None => Value::unknown(),
                 },
                 Part::Code(_) | Part::AnyCode => Part::AnyCode.into(),
@@ -1634,7 +1632,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
                         }
                         contents => {
                             holds_a_list |= matches!(contents, Contents::Mixed { .. })
-                                || self.domain.inert_classes(&part.clone().into()).is_none();
+                                || !self.domain.is_inert(&part.clone().into());
                             None
                         }
                     },

@@ -515,6 +515,32 @@ impl<P: PackageProvider> Tracer<'_, P> {
     }
 
     fn imported_value(&mut self, package: PackageId, name: &str) -> Traced<Option<Value>> {
+        let known = self
+            .imported
+            .get(&package)
+            .and_then(|names| names.get(name));
+        let imported = match known {
+            Some(known) => known.clone(),
+            None => {
+                let imported = self.resolve_import(package, name)?;
+                self.imported
+                    .entry(package)
+                    .or_default()
+                    .insert(name.into(), imported.clone());
+                imported
+            }
+        };
+        match imported {
+            Imported::NativeSymbol => Ok(Some(
+                Object::holding(vec!["NativeSymbolInfo".into()], Value::plain()).into(),
+            )),
+            Imported::From(owner, binding) => self.member_of_namespace(owner, &binding),
+            Imported::FromUnknown => Ok(Some(Value::unknown())),
+            Imported::Nothing => Ok(None),
+        }
+    }
+
+    fn resolve_import(&self, package: PackageId, name: &str) -> Traced<Imported> {
         use crate::syntax::NamespaceImportResolution;
         let index = self.state.packages.index(package)?;
         if index
@@ -522,9 +548,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
             .iter()
             .any(|component| component.bindings().any(|symbol| symbol.binding == *name))
         {
-            return Ok(Some(
-                Object::holding(vec!["NativeSymbolInfo".into()], Value::plain()).into(),
-            ));
+            return Ok(Imported::NativeSymbol);
         }
         let image = PackageImage {
             index,
@@ -532,16 +556,16 @@ impl<P: PackageProvider> Tracer<'_, P> {
             private_environments: Default::default(),
         };
         let imports = self.state.namespace_imports(package, &image)?;
-        match imports.resolve(name) {
+        Ok(match imports.resolve(name) {
             NamespaceImportResolution::Imported {
                 package, binding, ..
             } => match self.owner_named(&package)? {
-                Some(owner) => self.member_of_namespace(owner, &binding),
-                None => Ok(Some(Value::unknown())),
+                Some(owner) => Imported::From(owner, binding),
+                None => Imported::FromUnknown,
             },
-            NamespaceImportResolution::MissingImportAll { .. } => Ok(Some(Value::unknown())),
-            NamespaceImportResolution::BaseFallback => Ok(None),
-        }
+            NamespaceImportResolution::MissingImportAll { .. } => Imported::FromUnknown,
+            NamespaceImportResolution::BaseFallback => Imported::Nothing,
+        })
     }
 
     pub(super) fn member_of_namespace(
@@ -797,6 +821,14 @@ fn is_data(value: &KnownValue) -> bool {
         .attributes
         .iter()
         .all(|(_, attribute)| attribute.known().is_some_and(is_data))
+}
+
+#[derive(Clone)]
+pub(super) enum Imported {
+    NativeSymbol,
+    From(Owner, BindingName),
+    FromUnknown,
+    Nothing,
 }
 
 impl DispatchClasses {

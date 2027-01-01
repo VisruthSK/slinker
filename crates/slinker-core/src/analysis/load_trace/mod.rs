@@ -23,7 +23,7 @@ use environment::{
 use log::{Entry, EvaluationId, Summary};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
-use value::{Closure, DispatchClasses, Owner, Part, Value};
+use value::{ClassSet, Closure, DispatchClasses, Owner, Part, Value};
 
 const STACK_BYTES: usize = 1 << 30;
 
@@ -54,7 +54,6 @@ pub(super) enum Finding {
     UnknownFunction(Atom),
     UnknownCode(Atom),
     Contradiction(Atom),
-    AlwaysFails,
     UnprovenLibrary(Atom),
     ReplacesFunction(Atom),
 }
@@ -116,9 +115,6 @@ impl std::fmt::Display for TracedFinding {
                 f,
                 "a function declared `idempotent()` always runs `{name}`, which shows its output again"
             ),
-            Finding::AlwaysFails => {
-                write!(f, "Linked load hook always ends in an error")
-            }
             Finding::ReplacesFunction(name) => write!(
                 f,
                 "Linked load hook may replace the function `{name}` with a name, and code that passes the function on would pass the name"
@@ -185,6 +181,10 @@ struct Tracer<'a, P: PackageProvider> {
     code: HashMap<(Owner, SourceKey, Atom), Option<Code>>,
     private_environments: HashMap<(PackageId, EnvironmentLabel), Arc<PrivateEnvironmentImage>>,
     looks_up_names: HashMap<(Owner, BindingName), bool>,
+    every_class: ClassSet,
+    classes_from_base: ClassSet,
+    methods_by_name: HashMap<(Atom, Owner), ClassSet>,
+    imported: HashMap<PackageId, HashMap<Atom, stored::Imported>>,
     unfollowable: HashSet<dispatch::OnUnknownObject>,
     options: BTreeMap<Atom, Value>,
     any_option_may_be_set: bool,
@@ -285,8 +285,14 @@ impl<'a, P: PackageProvider> Tracer<'a, P> {
             .iter()
             .all(|package| idempotent.contains(&(*package, ".onLoad".into())));
         let methods = dispatch::Methods::installed(state, &found_packages)?;
-        let mut domain = DispatchClasses(classes);
+        let mut domain = DispatchClasses::from(classes);
         domain.0.extend(methods.classes_that_matter());
+        let every_class = domain.0.clone();
+        let classes_from_base = every_class
+            .iter()
+            .filter(|class| methods.may_come_from_base(class))
+            .cloned()
+            .collect::<BTreeSet<_>>();
         Ok(Self {
             state,
             found_packages,
@@ -306,6 +312,10 @@ impl<'a, P: PackageProvider> Tracer<'a, P> {
             code: HashMap::new(),
             private_environments: HashMap::new(),
             looks_up_names: HashMap::new(),
+            every_class: every_class.into(),
+            classes_from_base: classes_from_base.into(),
+            methods_by_name: HashMap::new(),
+            imported: HashMap::new(),
             unfollowable: HashSet::new(),
             options: BTreeMap::new(),
             any_option_may_be_set: false,
@@ -415,7 +425,7 @@ impl<'a, P: PackageProvider> Tracer<'a, P> {
         self.hook = package;
         let global = self.global();
         let name = self.package_name(owner);
-        let result = self.call_value(
+        self.call_value(
             &Part::Installed(owner, ".onLoad".into()).into(),
             &[
                 Argument::known(Value::plain()),
@@ -424,9 +434,6 @@ impl<'a, P: PackageProvider> Tracer<'a, P> {
             global,
             &call::Site::hook(package),
         )?;
-        if result.is_impossible() {
-            self.log_finding(Finding::AlwaysFails, false);
-        }
         Ok(())
     }
 

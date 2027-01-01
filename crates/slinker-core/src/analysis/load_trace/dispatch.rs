@@ -1,6 +1,6 @@
 use super::call::{Dispatched, Site};
 use super::environment::{Argument, Content, EnvironmentId, Openness, Place};
-use super::value::{Object, Owner, Part, Value};
+use super::value::{ClassSet, HeldClasses, Object, Owner, Part, Value};
 use super::{Cover, Finding, Stop, Traced, Tracer};
 use crate::analysis::state::AnalyzerState;
 use crate::base_classes::{CREATED_BY_R, IMPLICIT};
@@ -11,7 +11,6 @@ use crate::package::{
 use crate::syntax::NamespaceImportResolution;
 use crate::syntax::code::Code;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
 
 const PLATFORM: [&str; 6] = [
     "graphics",
@@ -460,42 +459,52 @@ impl<P: PackageProvider> Tracer<'_, P> {
     }
 
     fn method_names(
-        &self,
+        &mut self,
         generic: &str,
         owner: Owner,
         caller: EnvironmentId,
     ) -> Traced<BTreeSet<ClassName>> {
-        let mut classes = [&self.methods.outside, &self.methods.platform]
+        let registered = [&self.methods.outside, &self.methods.platform]
             .into_iter()
             .flat_map(|table| table.get(generic).into_iter().flatten())
             .filter(|method| method.generic_owner.is_none_or(|known| known == owner))
-            .map(|method| method.class.clone())
-            .collect::<BTreeSet<_>>();
-        let prefix = format!("{generic}.");
-        if owner == Owner::Base {
-            classes.extend(
-                self.state
-                    .packages
-                    .target_environment()
-                    .base_bindings
-                    .iter()
-                    .filter(|name| self.state.packages.is_base_function(name))
-                    .filter_map(|name| name.strip_prefix(&prefix))
-                    .map(ClassName::from),
-            );
-        }
-        if let Owner::Package(package) = self.owner_of(caller) {
-            classes.extend(
-                self.state
-                    .packages
-                    .index(package)?
-                    .binding_names
-                    .iter()
-                    .filter_map(|name| name.strip_prefix(&prefix))
-                    .map(ClassName::from),
-            );
+            .map(|method| method.class.clone());
+        let mut classes = registered.collect::<BTreeSet<_>>();
+        let caller = self.owner_of(caller);
+        let base = (owner == Owner::Base).then_some(Owner::Base);
+        let package = matches!(caller, Owner::Package(_)).then_some(caller);
+        for owner in base.into_iter().chain(package) {
+            classes.extend(self.methods_by_name(generic, owner)?.iter().cloned());
         }
         classes.remove("default");
+        Ok(classes)
+    }
+
+    fn methods_by_name(&mut self, generic: &str, owner: Owner) -> Traced<ClassSet> {
+        let key = (Atom::from(generic), owner);
+        if let Some(known) = self.methods_by_name.get(&key) {
+            return Ok(known.clone());
+        }
+        let prefix = format!("{generic}.");
+        let class_of = |name: &BindingName| name.strip_prefix(&prefix).map(ClassName::from);
+        let packages = &self.state.packages;
+        let classes = match owner {
+            Owner::Base => packages
+                .target_environment()
+                .base_bindings
+                .iter()
+                .filter(|name| packages.is_base_function(name))
+                .filter_map(class_of)
+                .collect::<BTreeSet<_>>(),
+            Owner::Package(package) => packages
+                .index(package)?
+                .binding_names
+                .iter()
+                .filter_map(class_of)
+                .collect(),
+        };
+        let classes = ClassSet::from(classes);
+        self.methods_by_name.insert(key, classes.clone());
         Ok(classes)
     }
 
@@ -555,9 +564,13 @@ impl<P: PackageProvider> Tracer<'_, P> {
     pub(super) fn cannot_reach_packages(&self, arguments: &[Value]) -> bool {
         !self.methods.replace_base
             && arguments.iter().all(|value| {
-                self.domain
-                    .inert_classes(value)
-                    .is_some_and(|classes| classes.is_disjoint(&self.methods.reached_from_base))
+                let mut is_disjoint = true;
+                self.domain.visit_classes(value, &mut |held| {
+                    is_disjoint &= self
+                        .domain
+                        .among_these(held)
+                        .all(|class| !self.methods.reached_from_base.contains(class));
+                }) && is_disjoint
             })
     }
 
@@ -573,11 +586,11 @@ impl<P: PackageProvider> Tracer<'_, P> {
             return self.dispatch_on(generic, object, arguments, caller, site);
         }
         let known = object.known_parts();
-        let mut is_inert = self.domain.inert_classes(&known).is_some();
+        let mut is_inert = self.domain.is_inert(&known);
         for (position, argument) in arguments.iter().enumerate() {
             if position != generic.position && argument.content != Content::Empty {
                 let value = self.argument_value(argument)?;
-                is_inert &= value.may_be_anything() || self.domain.inert_classes(&value).is_some();
+                is_inert &= value.may_be_anything() || self.domain.is_inert(&value);
             }
         }
         if is_inert && let Some(scope) = self.scope_of_methods(generic.name, caller) {
@@ -946,20 +959,29 @@ impl<P: PackageProvider> Tracer<'_, P> {
     }
 
     pub(super) fn made_by_base(&self, arguments: &[Value]) -> Value {
-        let mut classes = self
-            .domain
-            .0
-            .iter()
-            .filter(|class| self.methods.may_come_from_base(class))
-            .cloned()
-            .collect::<BTreeSet<_>>();
-        for argument in arguments {
-            match self.domain.inert_classes(argument) {
-                Some(held) => classes.extend(held),
-                None => return Value::unknown(),
-            }
+        let mut others = BTreeSet::new();
+        let are_inert = arguments.iter().all(|argument| {
+            self.domain.visit_classes(argument, &mut |held| {
+                if !matches!(held, HeldClasses::All(held) if *held == self.classes_from_base) {
+                    others.extend(
+                        self.domain
+                            .among_these(held)
+                            .filter(|class| !self.classes_from_base.contains(*class))
+                            .cloned(),
+                    );
+                }
+            })
+        });
+        if !are_inert {
+            return Value::unknown();
         }
-        Part::Inert(Arc::new(classes)).into()
+        Part::Inert(if others.is_empty() {
+            self.classes_from_base.clone()
+        } else {
+            others.extend(self.classes_from_base.iter().cloned());
+            self.domain.set_of(others)
+        })
+        .into()
     }
 }
 
