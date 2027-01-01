@@ -203,6 +203,24 @@ impl S3Model {
             .unwrap_or_default()
     }
 
+    pub(super) fn methods_run_by_callables(&self) -> HashMap<CallableId, Vec<CallableId>> {
+        self.callable_generics
+            .iter()
+            .map(|(callable, generics)| {
+                let methods = generics
+                    .iter()
+                    .filter_map(|generic| self.retained.get(&generic.name))
+                    .flat_map(BTreeMap::keys)
+                    .map(|(package, binding)| CallableId {
+                        package: *package,
+                        binding: binding.clone(),
+                    })
+                    .collect();
+                (callable.clone(), methods)
+            })
+            .collect()
+    }
+
     fn callables_to_check(&self, key: &S3GenericKey) -> Vec<CallableId> {
         self.generics
             .get(key)

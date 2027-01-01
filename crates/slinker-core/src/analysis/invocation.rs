@@ -1,4 +1,5 @@
 use super::arguments::{MatchScope, declared_callables, match_arguments, matched_arg_index};
+use super::environments::WrittenLocals;
 use super::package_questions::is_compared_with_empty_text;
 use super::resolution::{ReferenceUse, Resolution};
 use super::s3::{CallableId, callable_target};
@@ -9,7 +10,7 @@ use crate::package::PackageProvider;
 use crate::package::{Atom, BindingName, PackageId};
 use crate::syntax::{
     CallArgument, CallId, CallSite, CalledFunction, FunctionOrigin, ParsedExpression, ParsedRFile,
-    Span, StaticArg,
+    SourceId, Span, StaticArg,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -20,6 +21,7 @@ pub(super) struct InvocationArgument {
     pub(super) name: Option<Atom>,
     pub(super) classes: ClassDomain,
     pub(super) value: PassedValue,
+    held_in: Option<LocalVariable>,
     forwards_dots: bool,
 }
 
@@ -45,12 +47,28 @@ pub(super) struct OwnFormal {
     pub(super) callable: CallableId,
     pub(super) formals: Vec<String>,
     pub(super) formal: String,
+    pub(super) source: SourceId,
 }
 
 pub(super) struct FunctionObligation {
     pub(super) node: NodeId,
     pub(super) package: PackageId,
     pub(super) formal: OwnFormal,
+    pub(super) callee: Atom,
+    pub(super) span: Span,
+}
+
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub(super) struct LocalVariable {
+    pub(super) function: SourceId,
+    pub(super) name: Atom,
+}
+
+pub(super) struct HeldFunction {
+    pub(super) variable: Option<Atom>,
+    pub(super) node: NodeId,
+    pub(super) package: PackageId,
+    pub(super) binding: String,
     pub(super) callee: Atom,
     pub(super) span: Span,
 }
@@ -84,6 +102,7 @@ impl Invocation {
 
     pub(super) fn new(
         parsed: &ParsedRFile,
+        source: SourceId,
         call: &CallSite,
         values: Vec<PassedValue>,
         keep: impl Fn(usize) -> bool,
@@ -96,6 +115,10 @@ impl Invocation {
             .filter(|(index, _)| keep(*index))
             .map(|(_, (argument, value))| InvocationArgument {
                 value,
+                held_in: argument.binding.as_ref().map(|binding| LocalVariable {
+                    function: source,
+                    name: binding.name.clone(),
+                }),
                 name: argument.name.clone(),
                 classes: argument
                     .binding
@@ -119,6 +142,7 @@ impl Invocation {
             name: None,
             classes: None,
             value: PassedValue::Unknown,
+            held_in: None,
             forwards_dots: false,
         });
         Self {
@@ -152,6 +176,8 @@ pub(super) struct InvocationModel {
     uses: HashMap<CallableId, CallerCoverage>,
     pinned: Vec<PinnedUse>,
     functions: Vec<FunctionObligation>,
+    held: Vec<HeldFunction>,
+    written: WrittenLocals,
 }
 
 #[derive(Default)]
@@ -395,7 +421,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
             .collect::<Result<Vec<_>>>()?;
         Ok(Invocation {
             compares_with_empty_text: is_compared_with_empty_text(expression, call.span),
-            ..Invocation::new(parsed, call, values, keep)
+            ..Invocation::new(parsed, site.source, call, values, keep)
         })
     }
 
@@ -518,10 +544,24 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 .map(|parameter| parameter.as_str().to_owned())
                 .collect(),
             formal: name.to_owned(),
+            source: site.source,
         })
     }
 
     pub(super) fn finalize_function_arguments(&self) -> Result<()> {
+        for held in self.invocations.lock().take_changeable_functions() {
+            self.diagnostic(
+                held.node,
+                held.package,
+                Some(&held.binding),
+                RejectCode::DynamicLookup,
+                format!(
+                    "{}() calls a function held in a local variable, and other code may replace it with a name to look up",
+                    held.callee
+                ),
+                Some(held.span),
+            );
+        }
         let obligations = self.invocations.lock().take_function_obligations();
         for obligation in obligations {
             let passed = self.invocations.lock().functions_passed(&obligation.formal);
@@ -574,6 +614,51 @@ impl InvocationModel {
         self.functions.push(obligation);
     }
 
+    pub(super) fn hold_function(&mut self, held: HeldFunction) {
+        self.held.push(held);
+    }
+
+    pub(super) fn relies_on_local_values(&self) -> bool {
+        !(self.held.is_empty() && self.functions.is_empty() && self.pinned.is_empty())
+    }
+
+    pub(super) fn record_written_locals(&mut self, written: WrittenLocals) {
+        self.written = written;
+    }
+
+    pub(super) fn texts_seen_passed(&self, formal: OwnFormal) -> HashSet<Atom> {
+        let mut texts = HashSet::new();
+        let mut seen = HashSet::from([formal.clone()]);
+        let mut pending = vec![formal];
+        while let Some(formal) = pending.pop() {
+            for invocation in self.coverage(&formal.callable).invocations() {
+                match invocation
+                    .argument_for(&formal.formals, &formal.formal)
+                    .map(|argument| &argument.value)
+                {
+                    Some(PassedValue::Text(text)) => {
+                        texts.insert(text.clone());
+                    }
+                    Some(PassedValue::Forwarded(outer)) if seen.insert(outer.clone()) => {
+                        pending.push(outer.clone());
+                    }
+                    _ => {}
+                }
+            }
+        }
+        texts
+    }
+
+    fn take_changeable_functions(&mut self) -> Vec<HeldFunction> {
+        std::mem::take(&mut self.held)
+            .into_iter()
+            .filter(|held| match &held.variable {
+                Some(name) => self.written.includes(held.span.source, name),
+                None => self.written.includes_any_of(held.span.source),
+            })
+            .collect()
+    }
+
     pub(super) fn take_function_obligations(&mut self) -> Vec<FunctionObligation> {
         std::mem::take(&mut self.functions)
     }
@@ -594,6 +679,22 @@ impl InvocationModel {
         Some(functions)
     }
 
+    pub(super) fn may_use_default(
+        &self,
+        callable: &CallableId,
+        formals: &[String],
+        formal: &str,
+    ) -> bool {
+        let coverage = self.coverage(callable);
+        coverage.open()
+            || coverage.pending()
+            || coverage.invocations().any(|invocation| {
+                invocation
+                    .argument_for(formals, formal)
+                    .is_none_or(|argument| matches!(argument.value, PassedValue::Forwarded(_)))
+            })
+    }
+
     pub(super) fn may_pass_text(&self, formal: &OwnFormal, matches: impl Fn(&str) -> bool) -> bool {
         self.values_passed(formal).is_none_or(|values| {
             values.into_iter().any(|value| match value {
@@ -611,14 +712,22 @@ impl InvocationModel {
         let mut pending = vec![formal.clone()];
         while let Some(formal) = pending.pop() {
             let coverage = self.coverage(&formal.callable);
-            if coverage.open() || coverage.pending() {
+            if coverage.open()
+                || coverage.pending()
+                || self.written.includes(formal.source, &formal.formal)
+            {
                 return None;
             }
             for invocation in coverage.invocations() {
-                match &invocation
-                    .argument_for(&formal.formals, &formal.formal)?
-                    .value
+                let argument = invocation.argument_for(&formal.formals, &formal.formal)?;
+                if argument
+                    .held_in
+                    .as_ref()
+                    .is_some_and(|local| self.written.includes(local.function, &local.name))
                 {
+                    return None;
+                }
+                match &argument.value {
                     PassedValue::Forwarded(outer) => {
                         if seen.insert(outer.clone()) {
                             pending.push(outer.clone());
@@ -645,7 +754,8 @@ impl InvocationModel {
         pinned
             .into_iter()
             .filter(|pin| {
-                self.is_unclassified(&pin.callable)
+                self.written.includes(pin.span.source, &pin.formal)
+                    || self.is_unclassified(&pin.callable)
                     || self.may_supply(&pin.callable, &pin.formals, &pin.formal)
             })
             .collect()

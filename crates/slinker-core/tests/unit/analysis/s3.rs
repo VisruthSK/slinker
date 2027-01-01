@@ -17,6 +17,7 @@ fn partial_selector_matching_uses_the_named_argument_class() {
         .unwrap();
     let invocation = Invocation::new(
         &parsed,
+        SourceId(0),
         call,
         vec![PassedValue::Unknown; call.arg_count()],
         |_| true,

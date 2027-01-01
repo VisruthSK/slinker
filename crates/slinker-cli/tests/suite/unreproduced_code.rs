@@ -206,3 +206,61 @@ fn a_data_script_that_calls_outside_base_r_blocks() {
     fs::write(data.join("linked.R"), "linked <- linkdep::value()\n").expect("data script");
     assert_blocks(&fixture, &[], &["Root data/linked.R uses `linkdep::value`"]);
 }
+
+#[test]
+fn attached_package_functions_used_without_an_import_follow_the_same_rules() {
+    for (code, reason) in [
+        (
+            "run <- function() as.character(packageVersion('linkdep'))\n",
+            "packageVersion() is not imported",
+        ),
+        (
+            "run <- function() packageDescription('linkdep')$Version\n",
+            "packageDescription() is not imported",
+        ),
+        (
+            "hidden <- function() 1\nrun <- function() getFromNamespace('hidden', 'linkdep')()\n",
+            "getFromNamespace() is not imported",
+        ),
+        (
+            "run <- function() 'linkdep' %in% rownames(installed.packages())\n",
+            "raw installed.packages() observation",
+        ),
+        (
+            "hidden <- function(x) x\nrun <- function() all.vars(as.formula(paste0('~ hid', 'den(y)')))\n",
+            "as.formula() can turn text into code",
+        ),
+        (
+            "hidden <- function() 1\nrun <- function(name = paste0('hid', 'den')) getFunction(name)()\n",
+            "getFunction() looks up a name",
+        ),
+    ] {
+        let fixture = LinkedFixture::new(
+            ("export(run)\n", code),
+            (
+                "importFrom(linkdep, run)\nexport(use)\n",
+                "use <- function() run()\n",
+            ),
+        );
+        let result = fixture.build();
+        assert!(!result.status.success(), "{code} was accepted");
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert!(stderr.contains(reason), "{stderr}");
+    }
+}
+
+#[test]
+fn an_unimported_query_of_an_external_package_builds() {
+    let fixture = LinkedFixture::new(
+        (
+            "export(run)\n",
+            "run <- function() identical(packageVersion('stats'), utils::packageVersion('stats'))\n",
+        ),
+        (
+            "importFrom(linkdep, run)\nexport(use)\n",
+            "use <- function() run()\n",
+        ),
+    );
+    assert_success(&fixture.build(), "build an unimported platform query");
+    fixture.assert_behavior("stopifnot(linkroot::use())");
+}
