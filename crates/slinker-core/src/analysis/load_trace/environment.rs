@@ -360,7 +360,8 @@ impl Environments {
             }
         }
         for (id, name) in &noted.assigned {
-            if self.all[id.0].flow.is_some() {
+            let environment = &self.all[id.0];
+            if environment.flow.is_some() && environment.assigned.contains(name) {
                 self.noted.get_mut().assigned.insert((*id, name.clone()));
             }
         }
