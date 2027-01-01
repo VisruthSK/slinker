@@ -1,11 +1,14 @@
-use super::census::{IfRegion, node_range, statement_expressions};
+use super::census::{IfRegion, node_name, node_range, statement_expressions};
 use super::context::OakParseContext;
 use super::enclosures::call_name;
 use super::proofs::is_base_call;
-use crate::syntax::facts::{CallSite, Calls, FixedNames, LexicalBindingId, StaticArg};
+use super::{lexical_binding, lexical_scope};
+use crate::syntax::facts::{
+    BindingDeclaration, CallSite, Calls, DeclaredDomain, FixedNames, LexicalBindingId, StaticArg,
+};
 use crate::syntax::source::TextRange;
-use air_r_syntax::{AnyRExpression, RBinaryExpression, RSyntaxKind};
-use biome_rowan::AstNode;
+use air_r_syntax::{AnyRExpression, RBinaryExpression, RSubset2, RSyntaxKind};
+use biome_rowan::{AstNode, AstSeparatedList};
 use oak_semantic::semantic_index::SemanticIndex;
 
 pub(super) fn mark_checked_functions(
@@ -14,6 +17,7 @@ pub(super) fn mark_checked_functions(
     expressions: &[AnyRExpression],
     if_regions: &[IfRegion],
     fixed_names: &FixedNames,
+    declarations: &[BindingDeclaration],
     calls: &mut Calls,
 ) -> Vec<TextRange> {
     let mut checks = Checks {
@@ -36,16 +40,20 @@ pub(super) fn mark_checked_functions(
         }
     }
     let searches = checks.library_searches_after_unloaded(fixed_names);
+    let members = checks.members_declared_as_functions(expressions, fixed_names, declarations);
     let found = checks.found;
     for argument in calls.arguments_mut() {
-        let (Some(span), Some(binding)) = (argument.span, &argument.binding) else {
+        let Some(span) = argument.span else {
             continue;
         };
-        argument.is_checked_function = fixed_names.contains(&binding.name)
-            && !is_masked(index, span)
-            && found
-                .iter()
-                .any(|check| check.holds_in.contains_range(span) && check.binding == *binding);
+        let is_checked = argument.binding.as_ref().is_some_and(|binding| {
+            fixed_names.contains(&binding.name)
+                && found
+                    .iter()
+                    .any(|check| check.holds_in.contains_range(span) && check.binding == *binding)
+        });
+        argument.is_checked_function =
+            !is_masked(index, span) && (is_checked || members.contains(&span));
     }
     searches
 }
@@ -256,6 +264,53 @@ impl<'a> Checks<'a> {
             .collect()
     }
 
+    fn members_declared_as_functions(
+        &self,
+        expressions: &[AnyRExpression],
+        fixed_names: &FixedNames,
+        declarations: &[BindingDeclaration],
+    ) -> Vec<TextRange> {
+        expressions
+            .iter()
+            .filter(|expression| {
+                let AnyRExpression::RSubset2(subset) = expression else {
+                    return false;
+                };
+                let Some(object) = subset.function().ok().and_then(|object| node_name(&object))
+                else {
+                    return false;
+                };
+                let Some(name) = sole_index(subset) else {
+                    return false;
+                };
+                let (scope, _) = self
+                    .index
+                    .scope_at(expression.syntax().text_trimmed_range().start());
+                let (Some(object), Some(name)) = (
+                    lexical_binding(self.index, &object, scope),
+                    lexical_binding(self.index, &name, scope),
+                ) else {
+                    return false;
+                };
+                let is_declared =
+                    std::iter::successors(Some(scope), |scope| self.index.scope(*scope).parent())
+                        .any(|scope| {
+                            declarations.iter().any(|declaration| {
+                                declaration.declaring_scope == lexical_scope(scope)
+                                    && declaration.binding == name
+                                    && declaration.domain
+                                        == DeclaredDomain::MemberNames(object.clone())
+                            })
+                        });
+                is_declared
+                    && self.is_base_syntax("[[", expression)
+                    && fixed_names.contains(&object.name)
+                    && fixed_names.contains(&name.name)
+            })
+            .map(node_range)
+            .collect()
+    }
+
     fn base_call(&self, expression: &AnyRExpression, names: &[&str]) -> Option<&'a CallSite> {
         base_call(self.context, self.calls, expression, names)
     }
@@ -265,6 +320,19 @@ impl<'a> Checks<'a> {
             .index
             .scope_at(near.syntax().text_trimmed_range().start());
         self.context.resolves_to_base(name) && self.index.resolve(name, scope).is_none()
+    }
+}
+
+fn sole_index(subset: &RSubset2) -> Option<String> {
+    let arguments = subset.arguments().ok()?.items();
+    let mut items = arguments.iter();
+    let index = items.next()?.ok()?;
+    if items.next().is_some() || index.name_clause().is_some() {
+        return None;
+    }
+    match index.value()? {
+        name @ AnyRExpression::RIdentifier(_) => node_name(&name),
+        _ => None,
     }
 }
 

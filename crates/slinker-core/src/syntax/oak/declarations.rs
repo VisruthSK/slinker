@@ -3,8 +3,8 @@ use super::context::OakParseContext;
 use super::{ast_span, callee_kind, callee_name, lexical_binding, lexical_scope, text_offset};
 use crate::package::{BindingName, PackageName};
 use crate::syntax::facts::{
-    BindingDeclaration, CallableName, CalleeKind, DeclaredDomain, LexicalScopeId, SemanticIssue,
-    SemanticIssueKind, StaticArg,
+    BindingDeclaration, CallableName, CalleeKind, DeclaredDomain, LexicalBindingId, LexicalScopeId,
+    SemanticIssue, SemanticIssueKind, StaticArg,
 };
 use air_r_syntax::{AnyRExpression, RCall};
 use biome_rowan::{AstNode, AstSeparatedList};
@@ -103,7 +103,9 @@ pub(super) fn collect_slinker_declaration(
             .name_clause()
             .and_then(|clause| clause.name().ok())
             .and_then(|name| argument_name(&name));
-        let domain = argument.value().and_then(|value| declared_domain(&value));
+        let domain = argument
+            .value()
+            .and_then(|value| declared_domain(&value, |name| lexical_binding(index, name, scope)));
         let issue = match (name, domain) {
             (Some(name), Some(domain)) => match lexical_binding(index, &name, scope) {
                 Some(binding)
@@ -113,7 +115,9 @@ pub(super) fn collect_slinker_declaration(
                                 != std::mem::discriminant(&domain)
                     }) =>
                 {
-                    format!("declarations for `{name}` mix s3(), strings(), and callables()")
+                    format!(
+                        "declarations for `{name}` mix s3(), strings(), callables(), and one_of(names())"
+                    )
                 }
                 Some(binding) => {
                     collected.declarations.push(BindingDeclaration {
@@ -128,7 +132,7 @@ pub(super) fn collect_slinker_declaration(
             },
             (None, _) => "slinker() declarations must name the binding they constrain".to_owned(),
             (Some(name), None) => format!(
-                "declaration for `{name}` must be s3(\"class\", ...), one_of(s3(...), ...), or strings(\"value\", ...) with literal strings, or callables(pkg::f, g, ...)"
+                "declaration for `{name}` must be s3(\"class\", ...), one_of(s3(...), ...), or strings(\"value\", ...) with literal strings, callables(pkg::f, g, ...), or one_of(names(x)) with a variable of this function"
             ),
         };
         collected.issues.push(SemanticIssue {
@@ -139,8 +143,16 @@ pub(super) fn collect_slinker_declaration(
     }
 }
 
-pub(super) fn declared_domain(value: &AnyRExpression) -> Option<DeclaredDomain> {
+pub(super) fn declared_domain(
+    value: &AnyRExpression,
+    binding_of: impl Fn(&str) -> Option<LexicalBindingId>,
+) -> Option<DeclaredDomain> {
     let (callee, arguments) = declaration_call(value)?;
+    if callee == "one_of"
+        && let Some(object) = object_with_the_names(&arguments)
+    {
+        return binding_of(&object).map(DeclaredDomain::MemberNames);
+    }
     match callee.as_str() {
         "strings" => literal_strings(&arguments)
             .map(|strings| DeclaredDomain::Strings(strings.into_iter().collect())),
@@ -150,6 +162,17 @@ pub(super) fn declared_domain(value: &AnyRExpression) -> Option<DeclaredDomain> 
             .map(callable_name)
             .collect::<Option<BTreeSet<_>>>()
             .map(DeclaredDomain::Callables),
+        _ => None,
+    }
+}
+
+fn object_with_the_names(alternatives: &[AnyRExpression]) -> Option<String> {
+    let [names] = alternatives else {
+        return None;
+    };
+    let (callee, arguments) = declaration_call(names)?;
+    match (callee.as_str(), arguments.as_slice()) {
+        ("names", [object @ AnyRExpression::RIdentifier(_)]) => node_name(object),
         _ => None,
     }
 }

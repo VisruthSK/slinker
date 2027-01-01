@@ -671,6 +671,7 @@ pub enum DeclaredDomain {
     Classes(Vec<Vec<String>>),
     Strings(BTreeSet<String>),
     Callables(BTreeSet<CallableName>),
+    MemberNames(LexicalBindingId),
 }
 
 #[derive(
@@ -719,7 +720,9 @@ impl ParsedRFile {
         self.visible_domains(binding, use_scope)
             .filter_map(|domain| match domain {
                 DeclaredDomain::Classes(classes) => Some(classes.clone()),
-                DeclaredDomain::Strings(_) | DeclaredDomain::Callables(_) => None,
+                DeclaredDomain::Strings(_)
+                | DeclaredDomain::Callables(_)
+                | DeclaredDomain::MemberNames(_) => None,
             })
             .reduce(|domain, classes| {
                 domain
@@ -737,7 +740,9 @@ impl ParsedRFile {
         self.visible_domains(binding, use_scope)
             .filter_map(|domain| match domain {
                 DeclaredDomain::Strings(strings) => Some(strings.clone()),
-                DeclaredDomain::Classes(_) | DeclaredDomain::Callables(_) => None,
+                DeclaredDomain::Classes(_)
+                | DeclaredDomain::Callables(_)
+                | DeclaredDomain::MemberNames(_) => None,
             })
             .reduce(|domain, strings| domain.intersection(&strings).cloned().collect())
     }
@@ -750,7 +755,9 @@ impl ParsedRFile {
         self.visible_domains(binding, use_scope)
             .filter_map(|domain| match domain {
                 DeclaredDomain::Callables(callables) => Some(callables.clone()),
-                DeclaredDomain::Classes(_) | DeclaredDomain::Strings(_) => None,
+                DeclaredDomain::Classes(_)
+                | DeclaredDomain::Strings(_)
+                | DeclaredDomain::MemberNames(_) => None,
             })
             .reduce(|domain, callables| domain.intersection(&callables).cloned().collect())
     }

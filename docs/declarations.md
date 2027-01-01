@@ -23,8 +23,21 @@ f <- function(x) {
 
 `callables(pkg::f, pkg:::g, h)` declares the exact functions a binding can hold; a bare name resolves where the declared binding is used. A native routine whose audited summary invokes a callback argument links each declared callable when that argument is a declared binding, instead of blocking because the parameter's value is unknown. A declared binding passed as the function to `do.call` or base `lapply`, `sapply`, `vapply`, `Map`, `Filter`, or `Reduce` likewise retains each declared callable.
 
+## `one_of(names())`
+
+`type = one_of(names(app))` declares that `app[[type]]` is one of the functions stored in `app`, a variable of the same function:
+
+```r
+run <- function(app, type, args) {
+  declare(slinker(type = one_of(names(app))))
+  do.call(app[[type]], args)
+}
+```
+
+`do.call`, `lapply` and the other functions that also accept a function's name then take `app[[type]]` as a function. Only `names(x)` is accepted, and it cannot be combined with other alternatives. The declaration blocks if `app` or `type` changes after it, or if the code shows that the chosen member is text or another constant.
+
 ## Rules
 
-A binding takes one kind of declaration: `s3()`, `strings()`, or `callables()`.
+A binding takes one kind of declaration: `s3()`, `strings()`, `callables()`, or `one_of(names())`.
 
 Declarations are contracts, not heuristics; a malformed one is an `InvalidDeclaration` blocker. Everything inside `declare()` is inert for analysis.

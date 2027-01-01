@@ -1,7 +1,15 @@
+use super::census::{argument_name, node_name, static_arg_of};
 use super::declarations::{callable_name, literal_strings};
-use super::enclosures::{modified_name, replacement_target};
+use super::enclosures::{
+    call_name, modified_name, replaced_object, replacement_target, replacement_value,
+};
+use super::environments::names_with_values;
+use super::overwrites::member_name;
 use super::{ast_span, lexical_binding, lexical_scope, text_offset};
-use crate::syntax::facts::{BindingDeclaration, DeclaredDomain, SemanticIssue, SemanticIssueKind};
+use crate::syntax::facts::{
+    BindingDeclaration, DeclaredDomain, LexicalBindingId, SemanticIssue, SemanticIssueKind,
+    StaticArg,
+};
 use crate::syntax::source::TextRange;
 use air_r_syntax::AnyRExpression;
 use biome_rowan::{AstNode, AstSeparatedList};
@@ -12,62 +20,190 @@ pub(super) fn contradicted_declarations(
     expressions: &[AnyRExpression],
     declarations: &[BindingDeclaration],
 ) -> Vec<SemanticIssue> {
+    let program = Program { index, expressions };
     let mut issues = Vec::new();
     for declaration in declarations {
-        let DeclaredDomain::Classes(classes) = &declaration.domain else {
-            continue;
-        };
-        let definitions = index
+        let name = &declaration.binding.name;
+        match &declaration.domain {
+            DeclaredDomain::Classes(classes) => {
+                issues.extend(program.changes_after(
+                    declaration,
+                    &declaration.binding,
+                    |change| keeps_the_class(change, classes),
+                    &format!(
+                        "`{name}` changes after declare() gives its class, so the declaration may no longer hold"
+                    ),
+                ));
+            }
+            DeclaredDomain::MemberNames(object) => {
+                let message = format!(
+                    "`{name}` or `{}` changes after declare() says that `{name}` names a function in `{}`, so the declaration may no longer hold",
+                    object.name, object.name
+                );
+                for binding in [&declaration.binding, object] {
+                    issues.extend(program.changes_after(declaration, binding, |_| false, &message));
+                }
+                if program.stores_no_such_function(&declaration.binding, object) {
+                    issues.push(SemanticIssue {
+                        kind: SemanticIssueKind::InvalidDeclaration,
+                        message: format!(
+                            "declare() says that `{name}` names a function in `{}`, but the code stores something else there",
+                            object.name
+                        ),
+                        span: Some(declaration.span),
+                    });
+                }
+            }
+            DeclaredDomain::Strings(_) | DeclaredDomain::Callables(_) => {}
+        }
+    }
+    issues
+}
+
+struct Program<'a> {
+    index: &'a SemanticIndex,
+    expressions: &'a [AnyRExpression],
+}
+
+impl Program<'_> {
+    fn changes_after(
+        &self,
+        declaration: &BindingDeclaration,
+        binding: &LexicalBindingId,
+        keeps_the_promise: impl Fn(&AnyRExpression) -> bool,
+        message: &str,
+    ) -> Vec<SemanticIssue> {
+        let definitions = self.definitions(binding);
+        if !definitions
+            .iter()
+            .any(|definition| definition.start < declaration.span.start)
+        {
+            return Vec::new();
+        }
+        let modified = self
+            .expressions
+            .iter()
+            .filter(|expression| {
+                !keeps_the_promise(expression)
+                    && modified_name(expression)
+                        .is_some_and(|name| self.names(expression, &name, binding))
+            })
+            .map(ast_span);
+        definitions
+            .iter()
+            .copied()
+            .chain(modified)
+            .filter(|change| change.start > declaration.span.start)
+            .map(|change| SemanticIssue {
+                kind: SemanticIssueKind::InvalidDeclaration,
+                message: message.to_owned(),
+                span: Some(change),
+            })
+            .collect()
+    }
+
+    fn definitions(&self, binding: &LexicalBindingId) -> Vec<TextRange> {
+        self.index
             .scope_ids()
-            .filter(|scope| lexical_scope(*scope) == declaration.binding.defining_scope)
+            .filter(|scope| lexical_scope(*scope) == binding.defining_scope)
             .flat_map(|scope| {
-                index
+                self.index
                     .definitions(scope)
                     .iter()
                     .filter(move |(_, definition)| {
-                        index.symbols(scope).symbol(definition.symbol()).name()
-                            == declaration.binding.name.as_str()
+                        self.index.symbols(scope).symbol(definition.symbol()).name()
+                            == binding.name.as_str()
                     })
                     .map(|(_, definition)| {
                         let range = definition.range();
                         TextRange::new(text_offset(range.start()), text_offset(range.end()))
                     })
             })
-            .collect::<Vec<_>>();
-        if !definitions
-            .iter()
-            .any(|definition| definition.start < declaration.span.start)
-        {
-            continue;
-        }
-        let modified = expressions
-            .iter()
-            .filter(|expression| {
-                !keeps_the_class(expression, classes)
-                    && modified_name(expression).is_some_and(|name| {
-                        let (scope, _) =
-                            index.scope_at(expression.syntax().text_trimmed_range().start());
-                        lexical_binding(index, &name, scope).as_ref() == Some(&declaration.binding)
-                    })
-            })
-            .map(ast_span);
-        issues.extend(
-            definitions
-                .iter()
-                .copied()
-                .chain(modified)
-                .filter(|change| change.start > declaration.span.start)
-                .map(|change| SemanticIssue {
-                    kind: SemanticIssueKind::InvalidDeclaration,
-                    message: format!(
-                        "`{}` changes after declare() gives its class, so the declaration may no longer hold",
-                        declaration.binding.name
-                    ),
-                    span: Some(change),
-                }),
-        );
+            .collect()
     }
-    issues
+
+    fn names(&self, near: &AnyRExpression, name: &str, binding: &LexicalBindingId) -> bool {
+        let (scope, _) = self
+            .index
+            .scope_at(near.syntax().text_trimmed_range().start());
+        lexical_binding(self.index, name, scope).as_ref() == Some(binding)
+    }
+
+    fn values_given_to(&self, binding: &LexicalBindingId) -> Vec<AnyRExpression> {
+        self.expressions
+            .iter()
+            .flat_map(|expression| {
+                names_with_values(expression)
+                    .into_iter()
+                    .filter(move |(name, _)| self.names(expression, name, binding))
+            })
+            .map(|(_, value)| value)
+            .collect()
+    }
+
+    fn stores_no_such_function(&self, name: &LexicalBindingId, object: &LexicalBindingId) -> bool {
+        let mut stored = self
+            .values_given_to(object)
+            .iter()
+            .flat_map(listed_members)
+            .collect::<Vec<_>>();
+        stored.extend(self.expressions.iter().filter_map(|expression| {
+            let target = replacement_target(expression)?;
+            let owner = node_name(&replaced_object(&target)?)?;
+            self.names(expression, &owner, object)
+                .then(|| Some((member_name(&target)?, replacement_value(expression)?)))?
+        }));
+        let wanted = self
+            .values_given_to(name)
+            .iter()
+            .map(|value| match static_arg_of(value) {
+                Some(StaticArg::String(name)) => Some(name),
+                _ => None,
+            })
+            .collect::<Option<Vec<_>>>()
+            .unwrap_or_default();
+        if wanted.is_empty() {
+            return !stored.is_empty() && stored.iter().all(|(_, value)| is_constant(value));
+        }
+        wanted.iter().any(|wanted| {
+            stored
+                .iter()
+                .any(|(member, value)| member == wanted.as_str() && is_constant(value))
+        })
+    }
+}
+
+fn listed_members(value: &AnyRExpression) -> Vec<(String, AnyRExpression)> {
+    let AnyRExpression::RCall(call) = value else {
+        return Vec::new();
+    };
+    if call_name(call).as_deref() != Some("list") {
+        return Vec::new();
+    }
+    call.arguments()
+        .into_iter()
+        .flat_map(|arguments| {
+            arguments
+                .items()
+                .iter()
+                .filter_map(|argument| {
+                    let argument = argument.ok()?;
+                    let name = argument_name(&argument.name_clause()?.name().ok()?)?;
+                    Some((name, argument.value()?))
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+fn is_constant(value: &AnyRExpression) -> bool {
+    matches!(
+        value,
+        AnyRExpression::AnyRValue(_)
+            | AnyRExpression::RNullExpression(_)
+            | AnyRExpression::RTrueExpression(_)
+            | AnyRExpression::RFalseExpression(_)
+    )
 }
 
 fn keeps_the_class(expression: &AnyRExpression, classes: &[Vec<String>]) -> bool {

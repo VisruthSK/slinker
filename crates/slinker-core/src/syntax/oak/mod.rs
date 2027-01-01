@@ -520,6 +520,7 @@ fn translate_index(
         &expressions,
         &if_regions,
         &fixed_names,
+        &declarations.declarations,
         &mut calls,
     );
     let defaults = defaults(root);
