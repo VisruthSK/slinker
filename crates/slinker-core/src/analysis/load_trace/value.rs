@@ -899,7 +899,7 @@ mod tests {
             };
             values.push(
                 Object {
-                    classes: classes.clone(),
+                    classes,
                     contents,
                     attributes: if at % 4 == 0 {
                         other.clone()
