@@ -5,7 +5,7 @@ use super::environment::{
 };
 use super::log::{Entry, Given, Summary};
 use super::value::{Closure, Contents, Owner, Part, Value};
-use super::{Cover, Finding, Traced, Tracer};
+use super::{Cover, Finding, Stop, Traced, Tracer};
 use crate::package::{Atom, BindingName, ClassName, PackageId, PackageProvider};
 use crate::syntax::Span;
 use crate::syntax::code::{Code, CodeArgument, CodeCall, CodeParameter, FunctionCode};
@@ -104,6 +104,7 @@ pub(super) struct Frame {
     pub(super) first_parameter: Option<Atom>,
     is_active: bool,
     was_reentered: bool,
+    is_unclean: bool,
     marks: Marks,
     pub(super) cover: Cover,
     pub(super) log: Vec<Entry>,
@@ -574,6 +575,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
                 }
             }
         };
+        self.stop_if_known_unclean(id)?;
         let passed = facts
             .into_iter()
             .zip(&given)
@@ -681,6 +683,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
             first_parameter: parameters.first().map(|parameter| parameter.name.clone()),
             is_active: false,
             was_reentered: false,
+            is_unclean: false,
             marks: Marks::default(),
             cover: key.cover,
             log: Vec::new(),
@@ -778,6 +781,13 @@ impl<P: PackageProvider> Tracer<'_, P> {
         }
     }
 
+    fn stop_if_known_unclean(&self, id: FrameId) -> Traced<()> {
+        if self.frames[id.0].is_unclean && self.attempt.is_some_and(|attempt| attempt.doubts == 0) {
+            return Err(Stop::Unclean);
+        }
+        Ok(())
+    }
+
     fn may_reuse(&mut self, id: FrameId) -> bool {
         let frame = &self.frames[id.0];
         frame.is_active || self.is_current(id) && self.has_settled(id)
@@ -855,6 +865,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
                 site,
             ),
         };
+        self.stop_if_known_unclean(id)?;
         if self.may_reuse(id) {
             self.count_marks(self.frames[id.0].marks);
             self.frames[id.0].was_reentered |= self.frames[id.0].is_active;
@@ -938,6 +949,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
             let frame = &mut self.frames[id.0];
             frame.is_active = false;
             frame.checked_in = 0;
+            frame.is_unclean |= matches!(stop, Stop::Unclean);
             self.environments
                 .end_run(environment, frame.assigned_before.clone(), false);
             return Err(stop);
