@@ -678,7 +678,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
         Ok(())
     }
 
-    fn is_externally_callable(&self, callable: &CallableId) -> Result<bool> {
+    pub(super) fn is_externally_callable(&self, callable: &CallableId) -> Result<bool> {
         Ok(self.is_root(callable.package)
             && self
                 .image(callable.package)?

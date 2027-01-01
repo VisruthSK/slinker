@@ -1,4 +1,5 @@
 use super::caller_frames::{FrameReach, FrameUses, Function};
+use super::declared_code::GlueTexts;
 use super::dependencies::Dependencies;
 use super::diagnostic::{Cause, DiagnosticSink, Evidence};
 use super::dynamic_names::DynamicNames;
@@ -140,6 +141,7 @@ pub(crate) struct AnalyzerState<P: PackageProvider> {
     pub(super) s3: Guarded<S3Model>,
     pub(super) environments: Guarded<EnvironmentModel>,
     pub(super) invocations: Guarded<InvocationModel>,
+    pub(super) glue_texts: Guarded<GlueTexts>,
     pub(super) reflection: Guarded<ReflectionFacts>,
     pub(super) dynamic_names: Guarded<DynamicNames>,
     pub(super) dependencies: Guarded<Dependencies>,
@@ -201,6 +203,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
             s3: Guarded::default(),
             environments: Guarded::default(),
             invocations: Guarded::default(),
+            glue_texts: Guarded::default(),
             reflection: Guarded::default(),
             dynamic_names: Guarded::default(),
             dependencies: Guarded::default(),
@@ -285,6 +288,9 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     continue;
                 }
                 if self.settle_private_options()? {
+                    continue;
+                }
+                if self.settle_glue_texts()? {
                     continue;
                 }
                 self.settle_namespace_mutations()?;

@@ -69,6 +69,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
         self.finalize_external_callers()?;
         self.settle_environments()?;
         self.finalize_function_arguments()?;
+        self.finalize_glue_texts()?;
         let accepted_options = self.finalize_private_options();
         self.finalize_load_hooks(&accepted_options)?;
         let root = self.root;

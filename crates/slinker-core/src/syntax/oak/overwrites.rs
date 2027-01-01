@@ -103,7 +103,7 @@ impl<'a> LocalValues<'a> {
         origins
     }
 
-    fn may_be_overwritten(&self, scope: ScopeId, use_id: UseId) -> bool {
+    pub(super) fn may_be_overwritten(&self, scope: ScopeId, use_id: UseId) -> bool {
         if self.overwrites.is_empty() {
             return false;
         }

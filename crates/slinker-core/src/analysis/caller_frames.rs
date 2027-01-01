@@ -529,6 +529,8 @@ impl<P: PackageProvider> AnalyzerState<P> {
                         "sys.function" if call.arg_count() == 0 => {
                             uses.push(FrameUse::Parent(FrameCount::Exactly(1)));
                         }
+                        "sys.frame" | "sys.frames" | "sys.function"
+                            if parsed.only_describes_errors(call.span) => {}
                         "sys.frame" | "sys.frames" | "sys.function" | "dynGet" => {
                             uses.push(FrameUse::Anywhere);
                         }

@@ -4,8 +4,9 @@ use super::{ast_span, callee_kind, callee_name, lexical_binding, lexical_scope, 
 use crate::package::{BindingName, PackageName};
 use crate::syntax::facts::{
     BindingDeclaration, CallableName, CalleeKind, DeclaredDomain, IdempotentFunction,
-    LexicalScopeId, SemanticIssue, SemanticIssueKind, StaticArg,
+    LexicalBindingId, LexicalScopeId, SemanticIssue, SemanticIssueKind, StaticArg,
 };
+use crate::syntax::source::TextRange;
 use air_r_syntax::{AnyRExpression, RCall};
 use biome_rowan::{AstNode, AstSeparatedList};
 use oak_semantic::semantic_index::{ScopeId, SemanticIndex};
@@ -117,7 +118,8 @@ pub(super) fn collect_slinker_declaration(
             });
             continue;
         }
-        let domain = value.as_ref().and_then(declared_domain);
+        let domain = value
+            .and_then(|value| declared_domain(&value, |name| lexical_binding(index, name, scope)));
         let issue = match (name, domain) {
             (Some(name), Some(domain)) => match lexical_binding(index, &name, scope) {
                 Some(binding)
@@ -127,7 +129,7 @@ pub(super) fn collect_slinker_declaration(
                                 != std::mem::discriminant(&domain)
                     }) =>
                 {
-                    format!("declarations for `{name}` mix s3(), strings(), and callables()")
+                    format!("declarations for `{name}` mix different kinds of declaration")
                 }
                 Some(binding) => {
                     collected.declarations.push(BindingDeclaration {
@@ -142,7 +144,7 @@ pub(super) fn collect_slinker_declaration(
             },
             (None, _) => "slinker() declarations must name the binding they constrain".to_owned(),
             (Some(name), None) => format!(
-                "declaration for `{name}` must be s3(\"class\", ...), one_of(s3(...), ...), or strings(\"value\", ...) with literal strings, or callables(pkg::f, g, ...), or idempotent() for a function of the package"
+                "declaration for `{name}` must be s3(\"class\", ...), one_of(s3(...), ...), strings(\"value\", ...) with literal strings, callables(pkg::f, g, ...), one_of(names(x)), evaluated_in(x) or evaluated_as_glue_in(x) with a variable of this function, used_only_in_error_messages(), or idempotent() for a function of the package"
             ),
         };
         collected.issues.push(SemanticIssue {
@@ -162,9 +164,26 @@ fn is_idempotent(value: &AnyRExpression) -> bool {
         .is_some_and(|(callee, arguments)| callee == "idempotent" && arguments.is_empty())
 }
 
-pub(super) fn declared_domain(value: &AnyRExpression) -> Option<DeclaredDomain> {
+pub(super) fn declared_domain(
+    value: &AnyRExpression,
+    binding_of: impl Fn(&str) -> Option<LexicalBindingId>,
+) -> Option<DeclaredDomain> {
     let (callee, arguments) = declaration_call(value)?;
+    if callee == "one_of"
+        && let Some(object) = object_with_the_names(&arguments)
+    {
+        return binding_of(&object).map(DeclaredDomain::MemberNames);
+    }
     match callee.as_str() {
+        "used_only_in_error_messages" if arguments.is_empty() => {
+            Some(DeclaredDomain::ErrorMessagesOnly)
+        }
+        "evaluated_in" => sole_variable(&arguments)
+            .and_then(|environment| binding_of(&environment))
+            .map(DeclaredDomain::EvaluatedIn),
+        "evaluated_as_glue_in" => sole_variable(&arguments)
+            .and_then(|environment| binding_of(&environment))
+            .map(DeclaredDomain::EvaluatedAsGlueIn),
         "strings" => literal_strings(&arguments)
             .map(|strings| DeclaredDomain::Strings(strings.into_iter().collect())),
         "s3" | "one_of" => declared_classes(value).map(DeclaredDomain::Classes),
@@ -175,6 +194,43 @@ pub(super) fn declared_domain(value: &AnyRExpression) -> Option<DeclaredDomain> 
             .map(DeclaredDomain::Callables),
         _ => None,
     }
+}
+
+fn object_with_the_names(alternatives: &[AnyRExpression]) -> Option<String> {
+    let [names] = alternatives else {
+        return None;
+    };
+    let (callee, arguments) = declaration_call(names)?;
+    (callee == "names")
+        .then(|| sole_variable(&arguments))
+        .flatten()
+}
+
+fn sole_variable(arguments: &[AnyRExpression]) -> Option<String> {
+    match arguments {
+        [variable @ AnyRExpression::RIdentifier(_)] => node_name(variable),
+        _ => None,
+    }
+}
+
+pub(super) fn error_message_code(
+    index: &SemanticIndex,
+    declarations: &[BindingDeclaration],
+) -> Vec<TextRange> {
+    declarations
+        .iter()
+        .filter(|declaration| declaration.domain == DeclaredDomain::ErrorMessagesOnly)
+        .filter_map(|declaration| {
+            let scope = index
+                .scope_ids()
+                .find(|scope| lexical_scope(*scope) == declaration.declaring_scope)?;
+            let range = index.scope(scope).range();
+            Some(TextRange::new(
+                text_offset(range.start()),
+                text_offset(range.end()),
+            ))
+        })
+        .collect()
 }
 
 pub(super) fn callable_name(value: &AnyRExpression) -> Option<CallableName> {
