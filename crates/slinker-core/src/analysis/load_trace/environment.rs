@@ -144,14 +144,18 @@ pub(super) type Moment = u64;
 #[derive(Clone, Copy, Debug)]
 struct Seen {
     at: Moment,
-    with_current_bindings: bool,
+    bindings_at: Option<Moment>,
 }
 
 #[derive(Clone, Copy, Debug)]
 struct SeenVariable {
     at: Moment,
-    as_given: bool,
-    as_assigned: bool,
+    given_at: Option<Moment>,
+    assigned_at: Option<Moment>,
+}
+
+fn earliest(one: Option<Moment>, other: Option<Moment>) -> Option<Moment> {
+    one.into_iter().chain(other).min()
 }
 
 #[derive(Clone, Debug)]
@@ -174,7 +178,7 @@ impl Noted {
     fn see(&mut self, environment: EnvironmentId, seen: Seen) {
         let known = self.environments.entry(environment).or_insert(seen);
         known.at = known.at.min(seen.at);
-        known.with_current_bindings |= seen.with_current_bindings;
+        known.bindings_at = earliest(known.bindings_at, seen.bindings_at);
     }
 
     fn see_names(&mut self, environment: EnvironmentId, at: Moment) {
@@ -185,8 +189,8 @@ impl Noted {
     fn see_variable(&mut self, key: (EnvironmentId, Atom), seen: SeenVariable) {
         let known = self.variables.entry(key).or_insert(seen);
         known.at = known.at.min(seen.at);
-        known.as_given |= seen.as_given;
-        known.as_assigned |= seen.as_assigned;
+        known.given_at = earliest(known.given_at, seen.given_at);
+        known.assigned_at = earliest(known.assigned_at, seen.assigned_at);
     }
 
     pub(super) fn settle_own(&mut self, environment: EnvironmentId) {
@@ -311,7 +315,7 @@ impl Environments {
             id,
             Seen {
                 at: self.now,
-                with_current_bindings,
+                bindings_at: with_current_bindings.then_some(self.now),
             },
         );
     }
@@ -321,8 +325,8 @@ impl Environments {
             (id, name.into()),
             SeenVariable {
                 at: self.now,
-                as_given,
-                as_assigned,
+                given_at: as_given.then_some(self.now),
+                assigned_at: as_assigned.then_some(self.now),
             },
         );
     }
@@ -523,12 +527,10 @@ impl Environments {
     pub(super) fn are_unchanged(&mut self, noted: &Noted) -> bool {
         let mut are_unchanged = noted.environments.iter().all(|(id, seen)| {
             let environment = &self.all[id.0];
-            let changed_at = if seen.with_current_bindings {
-                environment.bindings_changed_at
-            } else {
-                environment.changed_at
-            };
-            changed_at <= seen.at
+            environment.changed_at <= seen.at
+                && seen
+                    .bindings_at
+                    .is_none_or(|at| environment.bindings_changed_at <= at)
         }) && noted
             .names
             .iter()
@@ -537,8 +539,8 @@ impl Environments {
                 let environment = &self.all[id.0];
                 environment.opened_at <= seen.at
                     && environment.bindings.get(name).is_none_or(|binding| {
-                        (!seen.as_given || binding.given_at <= seen.at)
-                            && (!seen.as_assigned || binding.assigned_at <= seen.at)
+                        seen.given_at.is_none_or(|at| binding.given_at <= at)
+                            && seen.assigned_at.is_none_or(|at| binding.assigned_at <= at)
                     })
             });
         for ((id, name), seen) in &noted.current {
