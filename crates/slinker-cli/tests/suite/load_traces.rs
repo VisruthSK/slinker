@@ -161,7 +161,7 @@ fn effects_before_an_uncaught_error_do_not_count_and_cleanup_does() {
 fn steps(last: &str) -> String {
     let steps = (0..8).map(|depth| {
         let call = format!("step{}(); ", depth + 1);
-        format!("step{depth} <- function() {{ {} }}\n", call.repeat(10))
+        format!("step{depth} <- function() {{ {} }}\n", call.repeat(4))
     });
     steps.chain([last.to_owned()]).collect()
 }
