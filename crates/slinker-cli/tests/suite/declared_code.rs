@@ -100,29 +100,157 @@ fn functions_named_in_literal_glue_text_are_kept() {
     }
 }
 
+fn glue_cases() -> LinkedFixture {
+    LinkedFixture::new(
+        (
+            "export(run, helper, size)\nS3method(size, thing)\nS3method(size, default)\nS3method(format, thing)\n",
+            &format!(
+                "{}\nhelper <- function(x) paste('helped', x)\nsize <- function(x) UseMethod('size')\nsize.thing <- function(x) helper('thing')\nsize.default <- function(x) 'plain'\nformat.thing <- function(x, ...) helper('format')\n",
+                message_glue()
+            ),
+        ),
+        (
+            "export(use)\nimportFrom(linkdep, run, helper, size)\n",
+            r#"
+own <- function(x) paste('own', x)
+first <- function(a, b) a
+use <- function(case, x) {
+  double <- function(y) y * 2
+  switch(case,
+    length = run('value: {length(x)}'),
+    nrow = run('value: {nrow(x)}'),
+    name = run('value: {x$name}'),
+    first = run('value: {x[1]}'),
+    arithmetic = run('value: {x + 1}'),
+    `local` = run('value: {double(x)}'),
+    generic = run('value: {size(x)}'),
+    base_generic = run('value: {format(x)}'),
+    quoted = run('value: {paste("a\n", \'b\', x)}'),
+    lambda = run('value: {vapply(x, function(i) helper(i), "")}'),
+    unused = run('value: {first(x, own(x))}'),
+    unused_text = first(x, run('value: {own(x)}')),
+    variable = { text <- 'value: {own(x)}'; run(text) }
+  )
+}
+"#,
+        ),
+    )
+}
+
 #[test]
-fn glue_code_beyond_names_and_calls_to_package_functions_blocks() {
+fn code_in_glue_text_is_analyzed_like_code_written_there() {
+    let fixture = glue_cases();
+    assert_success(&fixture.build(), "build code in glue text");
+    fixture.assert_behavior(
+        r#"
+use <- linkroot::use
+stopifnot(
+  identical(use('length', 1:3), 'value: 3'),
+  identical(use('nrow', data.frame(a = 1:2)), 'value: 2'),
+  identical(use('name', list(name = 'ann')), 'value: ann'),
+  identical(use('first', c('a', 'b')), 'value: a'),
+  identical(use('arithmetic', 1), 'value: 2'),
+  identical(use('local', 2), 'value: 4'),
+  identical(use('generic', structure(1, class = 'thing')), 'value: helped thing'),
+  identical(use('generic', 1), 'value: plain'),
+  identical(use('base_generic', structure(1, class = 'thing')), 'value: helped format'),
+  identical(use('quoted', 1), 'value: a\n b 1'),
+  identical(use('lambda', 'a'), 'value: helped a'),
+  identical(use('unused', 1), 'value: 1'),
+  identical(use('unused_text', 1), 1),
+  identical(use('variable', 1), 'value: own 1')
+)
+"#,
+    );
+}
+
+#[test]
+fn code_that_blocks_where_it_is_written_blocks_in_glue_text() {
     for code in [
-        "get(\"helper\")(x)",
-        "do.call(\"helper\", list(x))",
-        "sapply(x, \"helper\")",
-        "format(x)",
-        "environmentName(topenv())",
-        "loadedNamespaces()",
-        "helper <<- 1",
-        "requireNamespace(\"linkdep\")",
+        "length(get(x))",
+        "nrow(get(x))",
+        "get(x$name)",
+        "x[[get(x)]]",
+        "double(get)(x)",
+        "size(get(x))",
         "apply_to(get, \"helper\")",
-        "(function() helper(x))()",
-        "double(x)",
-        "x$y",
-        "?get(\"helper\")",
+        "environmentName(topenv())",
     ] {
-        let root = format!(
-            "use <- function(x) {{ double <- function(y) y; run('value: {{{code}}}') }}\napply_to <- function(f, x) f(x)\n"
-        );
+        for text in [true, false] {
+            let written = if text {
+                format!("run('value: {{{code}}}')")
+            } else {
+                code.to_owned()
+            };
+            let result = linked(
+                &message_glue(),
+                &format!("use <- function(x) {{ double <- function(y) y; {written} }}\napply_to <- function(f, x) f(x)\n"),
+            )
+            .build();
+            assert!(!result.status.success(), "{written}");
+        }
+    }
+}
+
+#[test]
+fn glue_code_that_changes_the_function_around_it_blocks() {
+    for root in [
+        "use <- function(x) run('value: {x <- 1}')\n",
+        "use <- function(x) run('value: {helper <<- 1}')\n",
+        "use <- function(x) run('value: {assign(\"x\", 1)}')\n",
+        "use <- function(x) { inner <- function(f) sapply(x, f); inner(helper); run('value: {inner(own)}') }\nown <- function(x) x\n",
+    ] {
         assert_blocks(
-            &linked(&message_glue(), &root),
-            "text that does more than name values",
+            &linked(&message_glue(), root),
+            "changes what the rest of the function",
+        );
+    }
+}
+
+#[test]
+fn a_local_function_defined_after_the_text_is_not_the_one_it_calls() {
+    let root = |body: &str| {
+        format!("use <- function(x) {{ {body} }}\nown <- function(x) paste('own', x)\n")
+    };
+    let fixture = linked(
+        &message_glue(),
+        &root("shown <- run('value: {own(x)}'); own <- function(y) 'later'; paste(shown, own(x))"),
+    );
+    assert_success(&fixture.build(), "build a later local function");
+    fixture.assert_behavior("stopifnot(identical(linkroot::use('a'), 'value: own a later'))");
+    assert_blocks(
+        &linked(
+            &message_glue(),
+            &root("text <- 'value: {own(x)}'; own <- function(y) 'later'; run(text)"),
+        ),
+        "after a name its code uses has changed",
+    );
+}
+
+#[test]
+fn syntax_that_is_not_r_code_is_text() {
+    for text in [
+        "{.val text} {?s} {?is/are} {{own(x)}}",
+        "{.code {\"{\"}} {.emph plain words}",
+    ] {
+        let fixture = linked(
+            &message_glue(),
+            &format!("use <- function(e) c(helper(1), run('{text}', .envir = e))\n"),
+        );
+        assert_success(&fixture.build(), text);
+    }
+    for text in ["{.cls {get(x)}}", "{.val {linkdep::helper(x)}}"] {
+        let root = format!("use <- function(x) run('{text}')\n");
+        let result = linked(&message_glue(), &root).build();
+        assert!(!result.status.success(), "{text}");
+    }
+    for text in ["{x # no}", "{helper(x}", "{not code}"] {
+        assert_blocks(
+            &linked(
+                &message_glue(),
+                &format!("use <- function(x) run('{text}')\n"),
+            ),
+            "slinker cannot tell apart",
         );
     }
 }
