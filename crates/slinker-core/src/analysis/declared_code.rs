@@ -2,10 +2,10 @@ use super::arguments::matched_arg_index;
 use super::s3::CallableId;
 use super::state::{AnalyzerState, ParsedSite};
 use crate::Result;
-use crate::package::{PackageId, PackageProvider};
+use crate::package::{PackageId, PackageProvider, PackageRole};
 use crate::syntax::{
     CallSite, DeclaredDomain, OakParser, ParsedExpression, ParsedRFile, SourceKey, Sources,
-    names_in_glue_text,
+    TextWithBraces, names_in_glue_text,
 };
 
 pub(super) fn evaluates_declared_code(
@@ -50,8 +50,48 @@ impl<P: PackageProvider> AnalyzerState<P> {
         site: ParsedSite<'_>,
         expression: &ParsedExpression,
     ) -> Result<()> {
-        if expression.texts_with_braces.is_empty() {
+        for template in &expression.texts_with_braces {
+            self.block_linked_packages_named_in(site, template)?;
+        }
+        for template in self.literal_glue_texts(site, expression)? {
+            self.read_glue_text(site, template)?;
+        }
+        Ok(())
+    }
+
+    fn read_glue_text(&self, site: ParsedSite<'_>, template: &TextWithBraces) -> Result<()> {
+        self.retain_quoted_names(site, &names_in_glue_text(template))
+    }
+
+    fn block_linked_packages_named_in(
+        &self,
+        site: ParsedSite<'_>,
+        template: &TextWithBraces,
+    ) -> Result<()> {
+        if !template.text.as_str().contains("::") {
             return Ok(());
+        }
+        for quoted in names_in_glue_text(template) {
+            let Some(name) = &quoted.package else {
+                continue;
+            };
+            if let Some(package) = self.packages.resolve(name)?
+                && self.packages.role(package) == PackageRole::Linked
+            {
+                self.retain_quoted_names(site, std::slice::from_ref(&quoted))?;
+            }
+        }
+        Ok(())
+    }
+
+    fn literal_glue_texts<'a>(
+        &self,
+        site: ParsedSite<'_>,
+        expression: &'a ParsedExpression,
+    ) -> Result<Vec<&'a TextWithBraces>> {
+        let mut found = Vec::new();
+        if expression.texts_with_braces.is_empty() {
+            return Ok(found);
         }
         for call in &expression.calls {
             let texts = expression
@@ -73,20 +113,15 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 continue;
             };
             let glue_arguments = self.glue_arguments(&callee, call)?;
-            let names = texts
-                .into_iter()
-                .filter(|text| {
-                    glue_arguments.iter().any(|index| {
-                        call.arguments[*index]
-                            .span
-                            .is_some_and(|argument| argument.contains_range(text.span))
-                    })
+            found.extend(texts.into_iter().filter(|text| {
+                glue_arguments.iter().any(|index| {
+                    call.arguments[*index]
+                        .span
+                        .is_some_and(|argument| argument.contains_range(text.span))
                 })
-                .flat_map(names_in_glue_text)
-                .collect::<Vec<_>>();
-            self.retain_quoted_names(site, &names)?;
+            }));
         }
-        Ok(())
+        Ok(found)
     }
 
     fn glue_arguments(&self, callee: &CallableId, call: &CallSite) -> Result<Vec<usize>> {

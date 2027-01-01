@@ -80,7 +80,7 @@ inform <- function(message, .envir = parent.frame()) {
 }
 ```
 
-Where the package or a Linked package calls `inform()` with literal text, slinker reads the code between the braces and keeps the functions it names. `{pkg::name}` blocks when `pkg` is Linked. Text built at run time is not read. `...` can be declared this way too.
+Where the package or a Linked package calls `inform()` with literal text, slinker reads the code between the braces and keeps the functions it names. Text built at run time is not read. `{pkg::name}` in any literal text blocks when `pkg` is Linked, because evaluating it would need the original package. `...` can be declared this way too.
 
 ## Rules
 

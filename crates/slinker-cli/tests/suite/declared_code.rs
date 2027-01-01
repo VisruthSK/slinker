@@ -75,12 +75,16 @@ fn functions_named_in_literal_glue_text_are_kept() {
 }
 
 #[test]
-fn literal_glue_text_that_names_a_linked_package_blocks() {
-    let fixture = linked(
-        &glue("message", "message", "message"),
+fn literal_text_that_names_a_linked_package_blocks() {
+    for root in [
         "use <- function(x) run('value: {linkdep::helper(x)}')\n",
-    );
-    assert_blocks(&fixture, "linkdep::helper");
+        "use <- function(x) run('value: {.val {linkdep:::helper(x)}}')\n",
+        "use <- function(x) say('value: {linkdep::helper(x)}')\nsay <- function(text) run(text)\n",
+        "use <- function(x) { text <- 'value: {linkdep::helper(x)}'; run(text) }\n",
+    ] {
+        let fixture = linked(&glue("message", "message", "message"), root);
+        assert_blocks(&fixture, "linkdep::helper");
+    }
 }
 
 #[test]
