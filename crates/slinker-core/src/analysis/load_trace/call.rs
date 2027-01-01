@@ -854,10 +854,16 @@ impl<P: PackageProvider> Tracer<'_, P> {
         is_current
     }
 
+    pub(super) fn have_kept_their_results(&self, noted: &Noted) -> bool {
+        noted
+            .calls
+            .iter()
+            .all(|(called, changed_at)| self.frames[called.0].changed_at <= *changed_at)
+    }
+
     pub(super) fn are_calls_current(&mut self, noted: &Noted) -> bool {
-        noted.calls.iter().all(|(called, changed_at)| {
-            self.frames[called.0].changed_at <= *changed_at && self.is_current(*called)
-        })
+        self.have_kept_their_results(noted)
+            && noted.calls.keys().all(|called| self.is_current(*called))
     }
 
     pub(super) fn is_platform(&self, owner: Owner) -> bool {

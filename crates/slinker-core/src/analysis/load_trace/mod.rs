@@ -556,7 +556,10 @@ impl<'a, P: PackageProvider> Tracer<'a, P> {
 
     fn is_evaluation_current(&mut self, id: EvaluationId) -> bool {
         let evaluation = &self.evaluations[id.0];
-        if evaluation.checked_in == 0 || !self.environments.are_unchanged(&evaluation.noted) {
+        if evaluation.checked_in == 0
+            || !self.have_kept_their_results(&evaluation.noted)
+            || !self.environments.are_unchanged(&evaluation.noted)
+        {
             return false;
         }
         if evaluation.checked_in == self.pass {

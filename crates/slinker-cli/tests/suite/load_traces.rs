@@ -192,6 +192,24 @@ fn a_recursion_and_a_growing_value_are_traced_to_their_end() {
 
 #[cfg(feature = "profile")]
 #[test]
+fn a_function_that_calls_itself_inside_an_argument_is_traced_to_its_end() {
+    let shorten =
+        "shorten <- function(x) if (nchar(x) > 3) shorten(substr(x, 2, nchar(x)))[1] else x";
+    let given = "Sys.getenv('SLINKER_TRACE', 'abcde')";
+    assert_accepted(shorten, &format!("state$seen <- shorten({given})"), "'cde'");
+    assert_accepted(
+        "",
+        &format!("state$seen <- gsub('a', 'b', {given})"),
+        "'bbcde'",
+    );
+    assert_blocks(
+        "end <- function(x) if (nchar(x) > 3) end(substr(x, 2, nchar(x)))[1] else loud()",
+        &format!("end({given})"),
+        RUNS_CAT,
+    );
+}
+
+#[test]
 fn a_function_is_traced_once_for_each_set_of_inputs() {
     let functions = format!(
         "{}wrap <- function(x) keep(x)\nkeep <- function(x) state$seen <- x\n",
