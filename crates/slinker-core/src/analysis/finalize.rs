@@ -6,7 +6,7 @@ use super::relocation::{AccessedValue, PendingRelocation};
 use super::state::AnalyzerState;
 use crate::analysis::Need;
 use crate::analysis::need::LifecycleHook;
-use crate::analysis::{Diagnostic, NodeKind, RejectCode};
+use crate::analysis::{Diagnostic, RejectCode};
 use crate::ir::CodeIr;
 use crate::ir::GenericId;
 use crate::ir::NamespaceActivationIr;

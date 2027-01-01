@@ -219,7 +219,7 @@ impl<'data> Image<'data> {
                 let bytes = segment
                     .data(endian, data)
                     .map_err(|()| "a segment lies outside the library".to_owned())?;
-                let address: u64 = segment.vmaddr(endian).into();
+                let address: u64 = segment.vmaddr(endian);
                 segments.push((address, bytes));
                 areas.push(Area {
                     address,
