@@ -4,7 +4,7 @@ use super::dynamic_names::{CreatedName, CreatorOperation, NameCreator};
 use super::load_classes::S3Method;
 use super::need::WorkKey;
 use super::parse_cache::ParseState;
-use super::reflection::{ImportRecordsOf, LinkedRead, ProcessObservation};
+use super::reflection::{ImportRecordsOf, LinkedRead, ProcessObservation, WritePastNamespaces};
 use super::resolution::{BindingTarget, OpenReason, ReferenceUse, Resolution};
 use super::s3::{CallableId, callable_target};
 use super::s4::FunctionUse;
@@ -1699,6 +1699,27 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 ),
                 Some(effect.span.in_source(source_id)),
             ),
+            Resolution::Static(BindingTarget::Base)
+            | Resolution::OpenDynamic(OpenReason::Unresolved(_)) => {
+                let span = effect.span.in_source(source_id);
+                let observation = |operation| ProcessObservation {
+                    node: from,
+                    package,
+                    binding: binding.to_owned(),
+                    operation,
+                    span: span.clone(),
+                };
+                let mut reflection = self.reflection.lock();
+                reflection
+                    .process_observations
+                    .push(observation("<<-".to_owned()));
+                reflection.writes_past_namespaces.push(WritePastNamespaces {
+                    name: target.as_str().into(),
+                    observation: observation(format!(
+                        "superassignment target `{target}` is also a binding of a Linked package"
+                    )),
+                });
+            }
             _ => self.diagnostic(
                 from,
                 package,

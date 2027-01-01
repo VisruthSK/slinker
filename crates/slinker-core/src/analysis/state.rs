@@ -291,6 +291,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 self.settle_skipped_values();
                 let program = self.settled_program();
                 self.settle_linked_reads(&program);
+                self.settle_writes_past_namespaces(&program)?;
                 self.settle_package_questions(&program)?;
                 return self.settle_loaded_queries(&program);
             }
