@@ -858,7 +858,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
             }
             "[[<-" | "$<-" => {
                 let key = if values.len() == 3 { second } else { None };
-                self.replace_element(name, &first, key.as_ref(), &last)?
+                self.replace_element(&first, key.as_ref(), &last)?
             }
             "[<-" => self.replace_subset(&first, &last)?,
             "class<-" | "oldClass<-" | ".class<-" => self.with_attribute(&first, "class", &last),
@@ -1415,7 +1415,6 @@ impl<P: PackageProvider> Tracer<'_, P> {
 
     fn replace_element(
         &mut self,
-        operation: &str,
         object: &Value,
         key: Option<&Value>,
         value: &Value,
@@ -1444,12 +1443,12 @@ impl<P: PackageProvider> Tracer<'_, P> {
                     match &names {
                         Some(names) => {
                             for name in names {
-                                self.assign_with(operation, *environment, name, value)?;
+                                self.assign_with("<-", *environment, name, value)?;
                             }
                         }
                         None => {
                             self.assign_by_name(
-                                operation,
+                                "<-",
                                 &key.cloned().unwrap_or_else(Value::unknown),
                                 value,
                                 &part.clone().into(),

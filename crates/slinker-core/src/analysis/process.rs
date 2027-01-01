@@ -2,7 +2,7 @@ use super::arguments::looks_up_functions;
 use super::dynamic_names::{CreatedName, CreatorOperation, NameCreator};
 use super::need::WorkKey;
 use super::parse_cache::ParseState;
-use super::reflection::{ImportRecordsOf, LinkedRead, ProcessObservation};
+use super::reflection::{ImportRecordsOf, LinkedRead, ProcessObservation, WritePastNamespaces};
 use super::resolution::{BindingTarget, OpenReason, ReferenceUse, Resolution};
 use super::s3::{CallableId, callable_target};
 use super::s4::FunctionUse;
@@ -954,16 +954,16 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     call.qualification.is_some()
                         && call.callee.as_str() == reference.symbol.as_str()
                 });
+            let text = self.access_text(site, expression, reference)?;
             self.namespace_access(
-                site.source,
-                site.node,
-                site.package,
+                site,
                 reference,
                 if direct {
                     ReferenceUse::Recorded
                 } else {
                     ReferenceUse::Unrecorded
                 },
+                text,
             )?;
             let platform_value = match reference.package.as_str() {
                 "base" => Some(BindingTarget::Base),
@@ -1009,6 +1009,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
         expression: &ParsedExpression,
     ) -> Result<()> {
         let _span = profile::span(Probe::ProcessCalls);
+        self.observe_environments(site, expression)?;
         for call in &expression.calls {
             if !self.guards_active(site, &call.guards, &call.span.in_source(site.source))? {
                 continue;
@@ -1453,6 +1454,23 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 ),
                 Some(effect.span.in_source(source_id)),
             ),
+            Resolution::Static(BindingTarget::Base)
+            | Resolution::OpenDynamic(OpenReason::Unresolved(_)) => {
+                let span = effect.span.in_source(source_id);
+                let observation = |operation| ProcessObservation {
+                    node: from,
+                    package,
+                    binding: binding.to_owned(),
+                    operation,
+                    span: span.clone(),
+                };
+                self.reflection.lock().writes_past_namespaces.push(WritePastNamespaces {
+                    name: target.as_str().into(),
+                    observation: observation(format!(
+                        "superassignment target `{target}` is also a binding of a Linked package"
+                    )),
+                });
+            }
             _ => self.diagnostic(
                 from,
                 package,

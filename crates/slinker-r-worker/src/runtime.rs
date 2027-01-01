@@ -364,11 +364,11 @@ impl WorkerRuntime {
         super::scan::passive_dataset(value.sexp).coded(WorkerErrorCode::BindingForce)
     }
 
-    pub(super) fn dispatch_generics(
+    pub(super) fn observe_callable(
         &mut self,
         package: Option<&protocol::PackageSpec>,
         name: &str,
-    ) -> OperationResult<slinker_core::package::DispatchObservation> {
+    ) -> OperationResult<slinker_core::package::CallableObservation> {
         let environment = match package {
             Some(package) => {
                 let context = self
@@ -378,7 +378,7 @@ impl WorkerRuntime {
                     .coded(WorkerErrorCode::BindingForce)?
                     .is_some()
                 {
-                    return Ok(slinker_core::package::DispatchObservation::UnknownDispatch);
+                    return Ok(slinker_core::package::CallableObservation::unknown());
                 }
                 field(&context.image, "image_env").coded(WorkerErrorCode::PackageMetadata)?
             }
@@ -390,12 +390,12 @@ impl WorkerRuntime {
                 format!("installed image has no binding {name}"),
             ));
         }
-        let result = harp::RFunction::new("", ".slinker_dispatch_generics")
+        let result = harp::RFunction::new("", ".slinker_observe_callable")
             .add(environment)
             .add(name)
             .call()
             .coded(WorkerErrorCode::BindingForce)?;
-        crate::dispatch::observation(&result).coded(WorkerErrorCode::BindingForce)
+        crate::dispatch::callable(&result).coded(WorkerErrorCode::BindingForce)
     }
 
     fn binding_value(
@@ -601,13 +601,13 @@ impl WorkerRuntime {
                 request_id,
                 issues: self.inspect_dataset(&package, &name)?,
             },
-            WorkerRequest::DispatchGenerics {
+            WorkerRequest::ObserveCallable {
                 request_id,
                 package,
                 name,
-            } => WorkerResponse::DispatchGenerics {
+            } => WorkerResponse::ObserveCallable {
                 request_id,
-                observation: self.dispatch_generics(package.as_ref(), name.as_str())?,
+                observation: self.observe_callable(package.as_ref(), name.as_str())?,
             },
             WorkerRequest::SerializePayloads {
                 request_id,

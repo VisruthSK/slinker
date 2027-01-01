@@ -784,8 +784,71 @@ invisible(loadNamespace("tools", lib.loc = R.home("library")))
   as.function(list(expression), envir = environment)
 }
 
-.slinker_dispatch_generics <- function(environment, name) {
-  .slinker_callable_dispatch(get(name, envir = environment, inherits = FALSE))
+.slinker_receivers_of_dots <- function(code) {
+  if (!is.call(code) || !"..." %in% all.names(code, functions = FALSE)) {
+    return(character())
+  }
+  is_internal <- identical(code[[1L]], quote(.Internal))
+  if (is_internal) {
+    code <- code[[2L]]
+  }
+  callee <- code[[1L]]
+  parts <- as.list(code)[-1L]
+  receives <- any(vapply(parts, identical, logical(1L), quote(...)))
+  if (is.call(callee)) {
+    parts <- c(callee, parts)
+  }
+  c(
+    if (receives) if (is.name(callee) && !is_internal) as.character(callee) else "",
+    unlist(lapply(parts, .slinker_receivers_of_dots))
+  )
+}
+
+.slinker_exposes_arguments <- function(value, checked = new.env()) {
+  if (!is.function(value)) {
+    return(FALSE)
+  }
+  if (is.primitive(value)) {
+    dispatch <- .slinker_callable_dispatch(value)
+    return(!dispatch$known || length(dispatch$generics) > 0L)
+  }
+  defaults <- Filter(is.call, as.list(formals(value)))
+  code <- as.call(c(quote(`{`), unname(defaults), list(body(value))))
+  readers <- c(
+    "NextMethod", "UseMethod", "match.call", "standardGeneric", "substitute", "sys.call"
+  )
+  if (any(readers %in% all.names(code))) {
+    return(TRUE)
+  }
+  if (!"..." %in% names(formals(value))) {
+    return(FALSE)
+  }
+  if (!"..." %in% all.names(code, functions = FALSE)) {
+    return(TRUE)
+  }
+  variables <- c(names(formals(value)), all.names(code, functions = FALSE))
+  for (receiver in unique(.slinker_receivers_of_dots(code))) {
+    if (!nzchar(receiver) || receiver %in% variables) {
+      return(TRUE)
+    }
+    if (!is.null(checked[[receiver]])) {
+      next
+    }
+    checked[[receiver]] <- TRUE
+    found <- get0(receiver, envir = environment(value), mode = "function")
+    if (is.null(found) || .slinker_exposes_arguments(found, checked)) {
+      return(TRUE)
+    }
+  }
+  FALSE
+}
+
+.slinker_observe_callable <- function(environment, name) {
+  value <- get(name, envir = environment, inherits = FALSE)
+  list(
+    dispatch = .slinker_callable_dispatch(value),
+    exposes_arguments = .slinker_exposes_arguments(value)
+  )
 }
 
 .slinker_data_objects <- function(root, objects) {

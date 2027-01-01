@@ -2298,6 +2298,13 @@ impl<P: PackageProvider> Tracer<'_, P> {
             self.report_about(&environment, Finding::UnknownCode("rm()".into()));
         }
         for environment in environments.unwrap_or_default() {
+            match self.environments.get(environment).place {
+                Place::Global | Place::Base => self.report(Finding::Effect("rm".into())),
+                Place::Outside => self.report(Finding::UnknownCode(
+                    "rm() in an unknown environment".into(),
+                )),
+                _ => {}
+            }
             if removes_any_name {
                 match self.names_bound_in(environment) {
                     Some(names) => {

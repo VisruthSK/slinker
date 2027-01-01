@@ -193,3 +193,80 @@ fn an_enclosing_namespace_only_has_proven_uses() {
         assert_blocks(&format!("{HELPERS}run <- function() {body}\n"), "namespace");
     }
 }
+
+const COUNTER: &str = r#"
+hidden <- function() 'hidden'
+make <- function() {
+    size <- 4L
+    count <- NULL
+    held <- NULL
+    reset <- function() {
+        count <<- 0L
+        held <<- vector('list', size)
+    }
+    reset()
+    add <- function(value) {
+        count <<- count + 1L
+        held[[count]] <<- value
+    }
+    get <- function() c(count, unlist(held))
+    clone <- function() {
+        copy <- make()
+        frame <- environment(copy$get)
+        frame$count <- count
+        frame$held <- held
+        copy
+    }
+    list(add = add, get = get, clone = clone)
+}
+"#;
+
+#[test]
+fn an_object_can_copy_its_private_data_into_another() {
+    let fixture = fixture(&format!(
+        "{COUNTER}run <- function() {{ first <- make(); first$add(5); second <- first$clone(); second$add(6); list(first$get(), second$get()) }}\n"
+    ));
+    assert_success(&fixture.build(), "build an object that copies itself");
+    fixture.assert_behavior("stopifnot(identical(linkroot::use(), list(c(1, 5), c(2, 5, 6))))");
+}
+
+#[test]
+fn private_data_that_can_decide_what_runs_must_not_change() {
+    for (variable, body) in [
+        ("held <- NULL", "{ hidden <- held; hidden() }"),
+        ("held <- FALSE", "if (held) hidden()"),
+        ("held <- 'hidden'", "held"),
+        ("start <- 1; held <- start", "{ hidden <- start; hidden() }"),
+    ] {
+        let name = if variable.starts_with("start") {
+            "start"
+        } else {
+            "held"
+        };
+        assert_blocks(
+            &format!(
+                "hidden <- function() 'hidden'\nmake <- function() {{ {variable}; list(get = function() {body}) }}\nrun <- function() {{ made <- make(); frame <- environment(made$get); frame${name} <- function() 'written'; made$get() }}\n"
+            ),
+            "whose value slinker relies on",
+        );
+    }
+}
+
+#[test]
+fn a_replaced_member_is_not_the_one_the_function_returned() {
+    assert_blocks(
+        "make <- function() { count <- 1; list(get = function() count) }\nother <- function() { count <- 9; function() count }\nrun <- function() { made <- make(); made$get <- other(); frame <- environment(made$get); frame$count <- 5; made$get() }\n",
+        "namespace-value target is not established",
+    );
+}
+
+#[test]
+fn a_write_to_a_name_no_package_defines_reaches_the_global_environment() {
+    let fixture = fixture(
+        "run <- function() { slinker_total <<- 7; slinker_items <<- list(); slinker_items$a <<- 3; tryCatch(letters <<- 'x', error = function(e) 'locked') }\n",
+    );
+    assert_success(&fixture.build(), "build writes to new global names");
+    fixture.assert_behavior(
+        "stopifnot(identical(linkroot::use(), 'locked'), identical(get('slinker_total', globalenv()), 7), identical(get('slinker_items', globalenv()), list(a = 3)))",
+    );
+}

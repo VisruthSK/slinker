@@ -631,7 +631,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
                 .is_some_and(|frame| self.frames[frame.0].environment == environment);
         match held.place {
             Place::Global | Place::Base => {
-                self.report(Finding::Effect("assign".into()));
+                self.report(Finding::Effect("<-".into()));
             }
             Place::Outside => {
                 self.report(Finding::UnknownCode(

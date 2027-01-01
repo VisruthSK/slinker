@@ -1,6 +1,6 @@
 use crate::metadata::Priority;
 use crate::package::{
-    CanonicalSyntax, DispatchObservation, DispatchSubject, InstalledPackage, PackageId,
+    CallableObservation, CanonicalSyntax, DispatchSubject, InstalledPackage, PackageId,
     PackageIdentity, PackageImage, PackageIndex, PackageLocation, PackageName, PackageProvider,
     PackageResolver, PackageRole, SyntaxValidation,
 };
@@ -196,13 +196,13 @@ impl<P: PackageProvider> TargetUniverse<P> {
         self.store.evaluate(call)
     }
 
-    pub fn dispatch_generics(&self, callee: DispatchCallee<'_>) -> Result<DispatchObservation> {
+    pub fn observe_callable(&self, callee: DispatchCallee<'_>) -> Result<CallableObservation> {
         match callee {
             DispatchCallee::Base { binding } => self
                 .store
-                .dispatch_generics(DispatchSubject::Base { binding }),
+                .observe_callable(DispatchSubject::Base { binding }),
             DispatchCallee::Package { package, binding } => {
-                self.store.dispatch_generics(DispatchSubject::Installed {
+                self.store.observe_callable(DispatchSubject::Installed {
                     package: &self.entry(package).package,
                     binding,
                 })

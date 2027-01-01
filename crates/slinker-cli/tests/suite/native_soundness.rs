@@ -781,3 +781,46 @@ fn compiled_code_that_only_mentions_a_linked_class_still_builds() {
     using_a_class(MENTIONS_A_PERSON, "uses_class()")
         .compare_calling_r("stopifnot(identical(nativeroot::run(), 6L))");
 }
+
+fn object_rewritten_with_text_from_c(body: &str) -> Fixture {
+    Fixture::with_source(
+        &format!(
+            "hidden <- function(...) 'ran'\ncaller <- function(name) do.call(name, list())\nmake <- function() {{ held <- .Call(C_run, 41L); list(get = function() {body}) }}\nrun <- function() {{ made <- make(); frame <- environment(made$get); frame$held <- .Call(C_run, 41L); made$get() }}\n"
+        ),
+        &routine("", "return Rf_mkString(\"hidden\");"),
+    )
+}
+
+#[test]
+fn text_from_c_written_into_an_object_stays_data() {
+    object_rewritten_with_text_from_c("paste(held, nchar(held))")
+        .compare("stopifnot(identical(nativeroot::run(), 'hidden 6'))", "");
+}
+
+#[test]
+fn text_from_c_written_into_an_object_cannot_name_a_function() {
+    let mut unexpected = Vec::new();
+    for body in [
+        "do.call(held, list())",
+        "do.call(held[[1]], list())",
+        "{ name <- held; do.call(name, list()) }",
+        "caller(held)",
+        "match.fun(held)()",
+        "lapply(1, held)[[1]]",
+        "Reduce(held, 1:2)",
+        "get(held)()",
+        "{ found <- get(held); found() }",
+        "eval(call(held))",
+        "eval(as.call(list(as.name(held))))",
+        "eval(parse(text = paste0(held, '()')))",
+    ] {
+        let fixture = object_rewritten_with_text_from_c(body);
+        let result = fixture.build();
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        if result.status.success() || !stderr.contains("build preflight failed") {
+            unexpected.push(format!("{body}: {stderr}"));
+        }
+        assert!(!fixture.output.exists() || result.status.success());
+    }
+    assert!(unexpected.is_empty(), "{}", unexpected.join("\n"));
+}

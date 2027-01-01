@@ -111,6 +111,20 @@ fn a_load_hook_may_not_change_the_session() {
 }
 
 #[test]
+fn a_load_hook_may_not_call_what_only_the_search_path_provides() {
+    for call in ["runif(1)", "str(1)"] {
+        let result = fixture(call).build();
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        let called = call.trim_end_matches("(1)");
+        assert!(!result.status.success(), "{call} was accepted");
+        assert!(
+            stderr.contains(&format!("slinker cannot follow: `{called}`")),
+            "{call}: {stderr}"
+        );
+    }
+}
+
+#[test]
 fn a_load_hook_may_not_show_an_object() {
     let result = fixture("methods::show(1)").build();
     let stderr = String::from_utf8_lossy(&result.stderr);
@@ -119,6 +133,106 @@ fn a_load_hook_may_not_show_an_object() {
         stderr.contains("slinker cannot follow: `methods::show(1)`"),
         "{stderr}"
     );
+}
+
+#[test]
+fn a_load_hook_may_not_change_the_global_environment_it_holds() {
+    for (effect, operation) in [
+        (
+            "global <- globalenv(); assign('hook', 1, envir = global)",
+            "assign",
+        ),
+        ("global <- globalenv(); global$hook <- 1", "<-"),
+        ("global <- .GlobalEnv; global[['hook']] <- 1", "<-"),
+        ("global <- as.environment(1); global$hook <- 1", "<-"),
+        ("held <- list(e = globalenv()); held$e$hook <- 1", "<-"),
+        ("rm(list = 'hook', envir = globalenv())", "rm"),
+        ("local(hook <- 1, envir = globalenv())", "<-"),
+        ("(function(e) e$hook <- 1)(globalenv())", "<-"),
+        (
+            "name <- tolower('HOOK'); global <- globalenv(); assign(name, 1, envir = global)",
+            "assign",
+        ),
+        (
+            "name <- tolower('HOOK'); global <- globalenv(); global[[name]] <- 1",
+            "<-",
+        ),
+        ("put <- function(e) e$hook <- 1; put(globalenv())", "<-"),
+    ] {
+        assert_blocks(effect, operation);
+    }
+}
+
+#[test]
+fn a_load_hook_may_not_change_the_global_environment_through_a_helper() {
+    for helper in [
+        "put <- function(e) e$hook <- 1\n.onLoad <- function(libname, pkgname) put(globalenv())\n",
+        "put <- function(e = globalenv()) e$hook <- 1\n.onLoad <- function(libname, pkgname) put()\n",
+        "global <- function() globalenv()\n.onLoad <- function(libname, pkgname) { e <- global(); e$hook <- 1 }\n",
+    ] {
+        let fixture = LinkedFixture::new(
+            (
+                "export(run)\n",
+                &format!("{helper}run <- function() NULL\n"),
+            ),
+            (
+                "importFrom(linkdep, run)\nexport(use)\n",
+                "use <- function() run()\n",
+            ),
+        );
+        let result = fixture.build();
+        assert!(!result.status.success(), "{helper} was accepted");
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert!(stderr.contains("Linked load hook runs `<-`"), "{stderr}");
+    }
+}
+
+#[test]
+fn a_load_hook_runs_the_local_function_that_other_code_puts_in_place() {
+    let fixture = LinkedFixture::new(
+        (
+            "export(run)\n",
+            r#"
+seen <- new.env()
+note <- function() seen$x <- "package"
+.onLoad <- function(libname, pkgname) {
+  note <- function() seen$x <- "local"
+  change <- getOption("linkdep.change", function(frame) NULL)
+  change(environment())
+  note()
+}
+run <- function() seen$x
+"#,
+        ),
+        (
+            "importFrom(linkdep, run)\nexport(use)\n",
+            "use <- function() run()\n",
+        ),
+    );
+    assert_success(&fixture.build(), "build a load hook that calls a local");
+    fixture.assert_behavior("stopifnot(identical(linkroot::use(), 'local'))");
+    fixture.assert_generated_behavior(
+        "options(linkdep.change = function(frame) rm('note', envir = frame)); stopifnot(identical(linkroot::use(), 'package'))",
+    );
+    fixture.assert_original_behavior(
+        "options(linkdep.change = function(frame) rm('note', envir = frame)); stopifnot(identical(linkroot::use(), 'package'))",
+    );
+}
+
+#[test]
+fn a_function_that_only_runs_later_may_change_the_global_environment() {
+    let fixture = LinkedFixture::new(
+        (
+            "export(run)\n",
+            "state <- new.env()\n.onLoad <- function(libname, pkgname) state$loaded <- TRUE\nrun <- function() { global <- globalenv(); global$later <- state$loaded; global$later }\n",
+        ),
+        (
+            "importFrom(linkdep, run)\nexport(use)\n",
+            "use <- function() run()\n",
+        ),
+    );
+    assert_success(&fixture.build(), "build a run-time global assignment");
+    fixture.assert_behavior("stopifnot(linkroot::use())");
 }
 
 #[test]

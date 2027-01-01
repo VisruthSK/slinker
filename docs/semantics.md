@@ -28,7 +28,20 @@ Finalization records the foreign namespaces each bundle refers to: Linked ones a
 
 ## Rewritten code
 
-Linked code that names a Linked namespace, including its own (`pkg::f`, `asNamespace("pkg")`, `requireNamespace("pkg")`), is rewritten to the private namespace. A payload closure containing such a site is rebuilt from its rewritten source and replaces the original in its binding before the payload is serialized; the build blocks if the closure sits inside a list or attribute, or if the original is still referenced from anywhere else in a payload. A computed name that resolves to the Linked package itself is a dynamic namespace target.
+Linked code keeps `pkg::f` and `pkg:::f` as written, so errors, function bodies and formula terms show the original text. When a build keeps such a call, every Linked namespace has its own `::` and `:::` in its imports environment. They look in the private runtime first, raise an error for a Linked binding the build removed, and pass every other package to R's `::` and `:::`.
+
+The private operators are found only by code that runs under a Linked namespace, so some calls are rewritten to name the private runtime directly:
+
+- every call in the Root, whose errors and function bodies therefore show the rewritten text;
+- a call written in an argument to an External function or to a function slinker cannot identify;
+- a call written in an argument to a function or operator of base, stats, utils or methods that passes the argument's code on. Functions that dispatch to methods, such as `format()`, `c()`, `length()`, `[` and `+`, do so, and so do `local()`, `with()`, `lapply()` and others. Slinker works this out from the installed R;
+- a call written in an argument to a Linked function that may read the argument's code: it takes `...`, uses `substitute()`, `match.call()`, `sys.call()`, `environment()` or `parent.frame()`, dispatches to methods, calls a function it is given, or calls a function that may read its caller's frame or call. An argument to a function defined inside the calling function counts too;
+- a call to a Linked function that may read its own call: it uses `match.call()` or `sys.call()`, dispatches to methods, or calls such a function;
+- a call in a function whose environment does not lead to a Linked namespace.
+
+A call inside a formula in Linked code keeps its text, because model terms and coefficients take their names from it. A formula carries the environment it was written in, so modeling functions find the private copy there. The rare exception is a function that takes the formula's code and runs it outside the Linked package: it may not find the private copy, and then uses an installed one or fails.
+
+Other code that names a Linked namespace, including its own (`asNamespace("pkg")`, `requireNamespace("pkg")`), is rewritten to the private namespace. A payload closure containing such a site is rebuilt from its rewritten source and replaces the original in its binding before the payload is serialized; the build blocks if the closure sits inside a list or attribute, or if the original is still referenced from anywhere else in a payload. A computed name that resolves to the Linked package itself is a dynamic namespace target.
 
 Static `asNamespace`, `getNamespace`, `loadNamespace`, `requireNamespace`, and `packageVersion` calls on a declared dependency are rewritten: a Linked target to its private namespace, invisible `TRUE`, or its recorded version; an External one stays as written. Naming a package that `DESCRIPTION` does not list in `asNamespace`, `getNamespace`, `loadNamespace` or `requireNamespace` blocks, installed or not, and the message says to add it to `Imports` or `Suggests`. So do `find.package` on a Linked package and arguments the private namespace cannot honor, such as `lib.loc` or `versionCheck`. Duplicate, ambiguous, or unsupported arguments block instead of disappearing in a replacement.
 
@@ -50,7 +63,7 @@ Namespace-producing expressions carry explicit use obligations. Proven `$` and `
 
 `environment(f)` is resolved from where `f` came from, not from its name. If `f` is a package's function, the result is that function's environment, usually its namespace. The same holds when `f` is fetched with `getExportedValue()` or `getFromNamespace()` and both names are string constants. If `f` is returned by a package function that always returns a function it has just created, the result is the environment of that call. Its variables may be read with `$` or `[[`. One may be changed if it is a local variable, not an argument, and the creating function only ever passes it to calls as a plain value, so the change cannot decide which code runs. Every other case blocks, including a function changed through a replacement such as `f(x) <- value`. Setting its class or attributes is allowed. `identical()` may compare a package's namespace with another known namespace or with `topenv()`. It may compare an unknown environment only with an External namespace or base's, because linking cannot change that answer. `topenv()` and `parent.env(environment())` give the function's own namespace under the same rules, and `parent.env(parent.frame())` is unknown. `environment`, `topenv` and `parent.env` block when used as values, except that `lapply()` and similar functions may apply `parent.env`, as in `lapply(sys.frames(), parent.env)`.
 
-`attachNamespace`, `unloadNamespace`, `path.package`, `library.dynam`, `citation`, `vignette`, `help`, and `data(package =)` on a Linked package block. utils functions are recognized when called as `utils::f` or imported from utils.
+`attachNamespace`, `unloadNamespace`, `path.package`, `library.dynam`, `citation`, `vignette`, `help`, and `data(package =)` on a Linked package block. Functions from methods, stats and utils follow the same rules when they are neither imported nor written as `pkg::f`, since R then finds them on the search path. Three of them cannot be redirected there: `packageVersion()`, `packageDescription()` and `getFromNamespace()` block when they name a Linked package or a computed one.
 
 With rlang External, `rlang::is_installed` and `rlang::check_installed` on a declared Linked package answer `TRUE` and return invisibly without consulting the real installation, and `rlang::ns_env`, `ns_imports_env`, and `ns_exports` receive the private namespace; a version requirement on the check blocks.
 
@@ -176,7 +189,26 @@ Repeated predicates do not establish binding or assignment. S3 dispatch can chan
 
 A call skips a value that shares the name of a base function, as R does: after `cat <- NULL`, `cat("x")` runs base `cat()`. This holds for a value stored in the namespace or in a private environment. The call blocks if the package, or anything linked with it, can store something under that name while it runs, through `<<-`, `assign()`, `ns$name <- f` or similar, because it might then be a function. It also blocks if the value is imported from another package. A parameter, loop variable or local variable that may hold a value counts as possibly falling through to the base function.
 
-Analysis indexes the original source without erasing `quote` or `bquote`. Base `eval` and `eval.parent` block because their executable code and environment are not established by the target frontend. A replacement such as `class(x) <- value` counts as assigning `x`. After `rm(name)`, later uses of that local name can reach the namespace again. When `rm` is used as a value or named in a call such as `do.call()`, this holds for every local name it could remove. `rm()` of names computed at run time from the function's own frame blocks, and so do writing or removing a caller's variables through `parent.frame()` and assigning or modifying `.Class` or `.Generic` in a method that calls `NextMethod()`. The supported `evalq` form uses its calling frame; an explicit unproved environment blocks. A locally defined function named `eval` remains an ordinary lexical call. Shadowed control forms block, and dispatchable `&` does not establish a short-circuit guard.
+Analysis indexes the original source without erasing `quote` or `bquote`. Base `eval` and `eval.parent` block because their executable code and environment are not established by the target frontend. A replacement such as `class(x) <- value` counts as assigning `x`. When a local variable has the same name as a function or value the package defines or imports, slinker always keeps that function or value. The local may be removed or changed while the program runs, also through `parent.frame()`, `environment()` or a function the user passes in, and a later use of the name then finds what the original finds. `rm()` of names computed at run time from the function's own frame blocks, and so does assigning or modifying `.Class` or `.Generic` in a method that calls `NextMethod()`. The supported `evalq` form uses its calling frame; an explicit unproved environment blocks. A package may change the variables of a call through `environment(f)` when `f` is a function that call returned, alone or as a named member of a list. The variable must only be passed on untouched, or must only ever be assigned `NULL`, numbers, arithmetic, part of itself or the result of a few base functions such as `vector()`, `rep()` and `.Call()`, and never be run. `<<-` to a name that neither the namespace, its imports nor any Linked package has writes past the namespace, as in R; it blocks if a Linked package has that name. A locally defined function named `eval` remains an ordinary lexical call. Shadowed control forms block, and dispatchable `&` does not establish a short-circuit guard.
+
+`lapply()`, `do.call()`, `match.fun()` and the other functions that accept a function's name block when they get a local variable that slinker sees other code write, because the variable could then hold the name of a function slinker removed. Slinker sees a write through `$<-`, `[[<-`, `assign()`, `delayedAssign()`, `makeActiveBinding()` or `rm()` when it knows both the frame and the name:
+
+- the frame comes from `environment()`, `parent.frame()` or `sys.frame(-1)`, and is followed through local names, lists, base functions, and the arguments and results of functions slinker identifies;
+- the name is a constant, in the write itself or in a call that passes it to the function that writes.
+
+Otherwise slinker assumes that the write does not replace a local function with the name of a function it removed. This covers a computed name, `parent.frame(2)`, and a frame that is stored or given to an External function, a function from the user or one slinker cannot identify. The result can then differ:
+
+```r
+hidden <- function(x) "package"
+run <- function(change) {
+  worker <- function(x) "local"
+  change(environment())
+  lapply(1, worker)[[1]]
+}
+run(function(frame) frame$worker <- "hidden")
+```
+
+The original returns `"package"`. In the generated package, `hidden` was removed as unused, so the call stops with "`pkg::hidden` was removed by slinker because the build never reached it". Replacing `worker` with a function, or removing it, works as in the original. An unknown write to a namespace or to the global environment is not assumed away.
 
 Code the package quotes with `quote()`, `bquote()` or `substitute()`, or names with a constant in `call("name")`, `as.name("name")` or `as.symbol("name")`, keeps the package's functions it names. Names computed at runtime do not, and reaching a dropped function raises an error saying slinker removed it. Quoted `pkg::name` blocks when `pkg` is Linked, because evaluating it would need the original package.
 

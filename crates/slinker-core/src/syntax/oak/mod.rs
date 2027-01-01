@@ -26,17 +26,18 @@ use census::{
     FunctionCall, IfRegion, IndexedNodes, expressions, function_calls, if_regions, node_name,
     node_range, parameter_name, statement_expressions, static_arg_of,
 };
-mod caller_frames;
 mod code;
 mod context;
 mod contradictions;
 mod declarations;
 mod enclosures;
+mod environments;
 mod function_checks;
 mod guards;
 mod local_callers;
 mod namespace;
 mod options;
+mod overwrites;
 mod proofs;
 mod quoted_calls;
 mod removal;
@@ -50,11 +51,11 @@ pub use context::OakParseContext;
 pub(crate) use context::SharedNames;
 pub(crate) use context::{NamespaceImportResolution, NamespaceImports};
 
-use caller_frames::caller_frame_writes;
 use context::SlinkerImportsResolver;
 use contradictions::contradicted_declarations;
 use declarations::{Declarations, callable_name, collect_declarations, sole_positional_argument};
 use enclosures::{FunctionSources, modified_name, replacement_target, returned_calls};
+use environments::Environments;
 use function_checks::mark_checked_functions;
 use guards::{apply_guard_regions, hook_guard_regions, if_guard_regions};
 use namespace::{
@@ -62,6 +63,7 @@ use namespace::{
     namespace_access_facts, shadowed_namespace_operators,
 };
 use options::{collect_option_reads, collect_option_settings};
+use overwrites::LocalValues;
 use proofs::is_base_call;
 use quoted_calls::quoted_local_calls;
 use removal::{Removals, rebound_dispatch_state};
@@ -379,7 +381,14 @@ fn translate_index(
     });
     let removals = Removals::collect(&function_calls, context, index, &expressions, &declarations);
     let live_uses = collect_live_uses(index, context, &declarations, &removals);
-    let values = ValueOrigins::new(root, index);
+    let values = LocalValues::collect(
+        ValueOrigins::new(root, index),
+        &function_calls,
+        context,
+        index,
+        &expressions,
+        &declarations,
+    );
 
     let calls_by_use = function_calls
         .iter()
@@ -471,7 +480,7 @@ fn translate_index(
     issues.extend(shadowed_namespace_operators(context, index, &declarations));
     issues.extend(declarations.issues);
     issues.extend(removals.issues);
-    issues.extend(caller_frame_writes(&expressions, &calls, context));
+    let environments = Environments::collect(&expressions, &calls, context);
     issues.extend(contradicted_declarations(
         index,
         &expressions,
@@ -546,6 +555,8 @@ fn translate_index(
                 returned_calls: returned_calls(context, index, root),
                 namespace_uses,
                 returned_frame,
+                environments,
+                member_calls,
             }],
             issues,
             scope_parents: index
@@ -625,7 +636,7 @@ fn collect_live_uses<'a>(
                 end,
                 scope,
                 use_id,
-                callee_kind: callee_kind(index, scope, use_id),
+                callee_kind: callee_kind_with_shared_names(index, context, name, scope, use_id),
                 phase,
             };
             if live_use.callee_kind == CalleeKind::DefinitelyLexical
@@ -639,6 +650,12 @@ fn collect_live_uses<'a>(
     live_uses
 }
 
+fn is_function_local(index: &SemanticIndex, name: &str, scope: ScopeId) -> bool {
+    index
+        .resolve(name, scope)
+        .is_some_and(|(owner, ..)| index.scope(owner).parent().is_some())
+}
+
 fn callee_kind(index: &SemanticIndex, scope: ScopeId, use_id: UseId) -> CalleeKind {
     if index.use_is_bound(scope, use_id) {
         CalleeKind::DefinitelyLexical
@@ -646,6 +663,23 @@ fn callee_kind(index: &SemanticIndex, scope: ScopeId, use_id: UseId) -> CalleeKi
         CalleeKind::ConditionalFallthrough
     } else {
         CalleeKind::DefinitelyExternal
+    }
+}
+
+fn callee_kind_with_shared_names(
+    index: &SemanticIndex,
+    context: &OakParseContext,
+    name: &str,
+    scope: ScopeId,
+    use_id: UseId,
+) -> CalleeKind {
+    match callee_kind(index, scope, use_id) {
+        CalleeKind::DefinitelyLexical
+            if is_function_local(index, name, scope) && !context.resolves_to_base(name) =>
+        {
+            CalleeKind::ConditionalFallthrough
+        }
+        kind => kind,
     }
 }
 
@@ -662,7 +696,7 @@ fn is_return_keyword(
 }
 
 fn name_references(
-    values: &ValueOrigins<'_>,
+    values: &LocalValues<'_>,
     index: &SemanticIndex,
     calls_by_use: &CallsByUse<'_>,
     live_uses: &[LiveUse<'_>],
@@ -736,7 +770,7 @@ fn collect_replacement_values(expressions: &[AnyRExpression]) -> Vec<Replacement
 }
 
 fn lexical_calls(
-    values: &ValueOrigins<'_>,
+    values: &LocalValues<'_>,
     index: &SemanticIndex,
     calls_by_use: &CallsByUse<'_>,
     live_uses: &[LiveUse<'_>],
@@ -769,7 +803,7 @@ type CallsByUse<'a> = FxHashMap<(ScopeId, UseId), &'a RCall>;
 
 #[derive(Clone, Copy)]
 struct Translation<'a> {
-    values: &'a ValueOrigins<'a>,
+    values: &'a LocalValues<'a>,
     root: &'a RRoot,
     nodes: &'a IndexedNodes<'a>,
     index: &'a SemanticIndex,
@@ -802,7 +836,7 @@ fn syntax_call_facts(
             continue;
         }
         let (callee, callee_range) = syntax_callee(index, call.scope, use_id);
-        let callee_kind = callee_kind(index, call.scope, use_id);
+        let callee_kind = callee_kind_with_shared_names(index, context, callee, call.scope, use_id);
         let phase = phase_for_scope(index, call.scope);
         let reference = match callee_kind {
             CalleeKind::DefinitelyLexical => None,
@@ -1172,7 +1206,7 @@ fn resource_arguments(arguments: &[CallArgument]) -> Option<ResourceArguments> {
 }
 
 fn call_arguments(
-    values: &ValueOrigins<'_>,
+    values: &LocalValues<'_>,
     index: &SemanticIndex,
     scope: ScopeId,
     call: &RCall,

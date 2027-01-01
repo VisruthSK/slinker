@@ -1,7 +1,8 @@
 use super::census::{FunctionCall, argument_name, static_arg_of};
 use super::context::OakParseContext;
-use super::declarations::{Declarations, callable_name, declaration_call, literal_strings};
+use super::declarations::{Declarations, callable_name, declaration_call};
 use super::enclosures::modified_name;
+use super::environments::literal_names;
 use super::{
     LiveUse, ast_span, callee_kind, fetches_functions_by_name, syntax_callee, text_offset,
 };
@@ -35,7 +36,14 @@ impl Removals {
     ) -> Self {
         let mut removals = Self {
             literal: Vec::new(),
-            indirect: indirect_removals(calls, context, index, expressions, declarations),
+            indirect: scopes_naming_a_function(
+                is_removal,
+                calls,
+                context,
+                index,
+                expressions,
+                declarations,
+            ),
             issues: Vec::new(),
         };
         let captures_a_frame = calls.iter().any(|call| {
@@ -199,14 +207,18 @@ fn environment_frame(value: &AnyRExpression) -> RemovalFrame {
     }
 }
 
-fn indirect_removals(
+fn is_removal(name: &str) -> bool {
+    matches!(name, "rm" | "remove")
+}
+
+pub(super) fn scopes_naming_a_function(
+    is_wanted: fn(&str) -> bool,
     calls: &[FunctionCall],
     context: &OakParseContext,
     index: &SemanticIndex,
     expressions: &[AnyRExpression],
     declarations: &Declarations,
 ) -> Vec<ScopeId> {
-    let is_removal = |name: &str| matches!(name, "rm" | "remove");
     let called = calls
         .iter()
         .filter_map(|call| Some((call.scope, call.use_id?)))
@@ -218,7 +230,7 @@ fn indirect_removals(
             .iter()
             .filter(move |(use_id, use_site)| {
                 let name = index.symbols(scope).symbol(use_site.symbol()).name();
-                is_removal(name)
+                is_wanted(name)
                     && context.resolves_to_base(name)
                     && callee_kind(index, scope, *use_id) != CalleeKind::DefinitelyLexical
                     && !called.contains(&(scope, *use_id))
@@ -232,7 +244,7 @@ fn indirect_removals(
         };
         let is_callee = access.syntax().parent().and_then(RCall::cast).is_some();
         let callable = callable_name(expression)?;
-        (!is_callee && is_removal(callable.name.as_str())).then(|| {
+        (!is_callee && is_wanted(callable.name.as_str())).then(|| {
             index
                 .scope_at(access.syntax().text_trimmed_range().start())
                 .0
@@ -240,18 +252,18 @@ fn indirect_removals(
     });
     let fetched = calls.iter().filter_map(|call| {
         let arguments = call.node.arguments().ok()?;
-        let names_a_removal = arguments
+        let names_the_function = arguments
             .items()
             .iter()
             .filter_map(|argument| static_arg_of(&argument.ok()?.value()?))
-            .any(|value| matches!(value, StaticArg::String(name) if is_removal(&name)));
-        (names_a_removal && fetches_functions_by_name(&callee_name(call, index)?))
+            .any(|value| matches!(value, StaticArg::String(name) if is_wanted(&name)));
+        (names_the_function && fetches_functions_by_name(&callee_name(call, index)?))
             .then_some(call.scope)
     });
     passed.chain(qualified).chain(fetched).collect()
 }
 
-fn callee_name(call: &FunctionCall, index: &SemanticIndex) -> Option<String> {
+pub(super) fn callee_name(call: &FunctionCall, index: &SemanticIndex) -> Option<String> {
     match call.use_id {
         Some(use_id) => Some(syntax_callee(index, call.scope, use_id).0.to_owned()),
         None => callable_name(&call.node.function().ok()?)
@@ -277,7 +289,7 @@ fn removed_names(call: &RCall) -> RemovedNames {
         };
         let removed = match name.as_deref() {
             Some("envir" | "pos" | "inherits") => continue,
-            Some("list") => listed_names(&value),
+            Some("list") => literal_names(&value),
             _ => match static_arg_of(&value) {
                 Some(StaticArg::Symbol(name)) if name.as_str() == "..." => None,
                 Some(StaticArg::Symbol(name) | StaticArg::String(name)) => {
@@ -294,15 +306,7 @@ fn removed_names(call: &RCall) -> RemovedNames {
     names.map_or(RemovedNames::Computed, RemovedNames::Literal)
 }
 
-fn listed_names(value: &AnyRExpression) -> Option<Vec<String>> {
-    match declaration_call(value) {
-        Some((callee, arguments)) if callee == "c" => literal_strings(&arguments),
-        Some(_) => None,
-        None => literal_strings(std::slice::from_ref(value)),
-    }
-}
-
-fn is_current_environment(value: &AnyRExpression) -> bool {
+pub(super) fn is_current_environment(value: &AnyRExpression) -> bool {
     declaration_call(value)
         .is_some_and(|(callee, arguments)| callee == "environment" && arguments.is_empty())
 }

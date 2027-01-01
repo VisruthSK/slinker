@@ -2,10 +2,10 @@ use slinker_core::analysis::{
     EdgeKind, ExplanationDag, GraphEdgeReasonExport, Linker, NodeKind, RejectCode,
 };
 use slinker_core::package::{
-    BindingImage, BindingName, BindingOrigin, BindingRepresentation, CanonicalSyntax,
-    ClosureSource, ConstantCall, DatasetName, Digest, DispatchObservation, DispatchSubject,
-    EmbeddedClosureSource, Evaluation, ExportMap, GenericName, ImportBinding, ImportSpec,
-    InstalledPackage, LifecycleMetadata, NativeComponent, NativeFacts, NativeLibrary,
+    BindingImage, BindingName, BindingOrigin, BindingRepresentation, CallableObservation,
+    CanonicalSyntax, ClosureSource, ConstantCall, DatasetName, Digest, DispatchObservation,
+    DispatchSubject, EmbeddedClosureSource, Evaluation, ExportMap, GenericName, ImportBinding,
+    ImportSpec, InstalledPackage, LifecycleMetadata, NativeComponent, NativeFacts, NativeLibrary,
     NativeRegistration, NativeRoutineSummary, NativeSafety, NativeSymbolBinding, ObjectImage,
     ObjectIssue, ObjectKind, PackageData, PackageIdentity, PackageImage, PackageIndex,
     PackageLocation, PackageProvider, PackageResolver, PrivateBindingImage,
@@ -214,16 +214,18 @@ impl PackageProvider for FakeProvider {
             .ok_or_else(|| Error::Analysis(format!("missing fake image {}", package.identity.name)))
     }
 
-    fn dispatch_generics(&self, subject: DispatchSubject<'_>) -> Result<DispatchObservation> {
+    fn observe_callable(&self, subject: DispatchSubject<'_>) -> Result<CallableObservation> {
         let key = match subject {
             DispatchSubject::Base { binding } => (None, binding.to_owned()),
             DispatchSubject::Installed { package, binding } => {
                 (Some(package.identity.name.to_string()), binding.to_owned())
             }
         };
-        Ok(DispatchObservation::from_generics(
-            self.dispatch.get(&key).cloned().unwrap_or_default(),
-        ))
+        let generics = self.dispatch.get(&key).cloned().unwrap_or_default();
+        Ok(CallableObservation {
+            exposes_arguments: !generics.is_empty(),
+            dispatch: DispatchObservation::from_generics(generics),
+        })
     }
 
     fn base_binding(&self, name: &str) -> Result<Arc<ObjectImage>> {
@@ -4629,17 +4631,30 @@ fn captured_activation_superassignment_does_not_require_package_binding() {
 }
 
 #[test]
-fn uncaptured_superassignment_remains_environment_mutation_blocker() {
-    let root = package(
-        "root",
-        &[("outer", Some("outer <- function() { function() x <<- 1 }"))],
-    );
-    let plan = analyze_images(vec![root]);
+fn a_write_past_the_namespace_blocks_only_when_a_linked_package_has_the_name() {
+    let plan = |other: &str| {
+        let root = package(
+            "root",
+            &[(
+                "outer",
+                Some("outer <- function() { dep::run(); function() x <<- 1 }"),
+            )],
+        );
+        let dep = PackageFixture::new(
+            "dep",
+            &[
+                ("run", Some("run <- function() 1")),
+                (other, Some("function() 1")),
+            ],
+        )
+        .exports(export("run"))
+        .build();
+        analyze_images(vec![root, dep])
+    };
 
-    assert!(plan.blockers().iter().any(|diagnostic| {
-        diagnostic.binding.as_deref() == Some("outer")
-            && diagnostic.code == RejectCode::EnvironmentMutation
-            && diagnostic.message.contains("`x`")
+    assert!(plan("y").blockers().is_empty());
+    assert!(plan("x").blockers().iter().any(|diagnostic| {
+        diagnostic.binding.as_deref() == Some("outer") && diagnostic.message.contains("`x`")
     }));
 }
 

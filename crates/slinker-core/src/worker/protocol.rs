@@ -1,7 +1,7 @@
 use crate::ir::ObjectStep;
 use crate::package::{
-    BindingImage, BindingName, ConstantCall, DataSetId, DataStorage, DatasetName, Digest,
-    DispatchObservation, EnvironmentLabel, Evaluation, ExportMap, ImportSpec, NativeComponent,
+    BindingImage, BindingName, CallableObservation, ConstantCall, DataSetId, DataStorage,
+    DatasetName, Digest, EnvironmentLabel, Evaluation, ExportMap, ImportSpec, NativeComponent,
     ObjectIssue, PackageName, PrivateEnvironmentImage, S3Registration, S4Directives,
 };
 use crate::{Target, TargetEnvironment};
@@ -189,7 +189,7 @@ pub enum WorkerRequest {
         package: Option<PackageSpec>,
         names: Vec<BindingName>,
     },
-    DispatchGenerics {
+    ObserveCallable {
         request_id: u64,
         package: Option<PackageSpec>,
         name: BindingName,
@@ -262,9 +262,9 @@ pub enum WorkerResponse {
         request_id: u64,
         bindings: Vec<WorkerBinding>,
     },
-    DispatchGenerics {
+    ObserveCallable {
         request_id: u64,
-        observation: DispatchObservation,
+        observation: CallableObservation,
     },
     DataLibrary {
         request_id: u64,
@@ -306,7 +306,7 @@ impl WorkerResponse {
             | Self::PackageIndex { request_id, .. }
             | Self::Binding { request_id, .. }
             | Self::Bindings { request_id, .. }
-            | Self::DispatchGenerics { request_id, .. }
+            | Self::ObserveCallable { request_id, .. }
             | Self::DataLibrary { request_id, .. }
             | Self::DatasetInspection { request_id, .. }
             | Self::Payloads { request_id, .. }
@@ -326,7 +326,7 @@ impl WorkerRequest {
             | Self::DataLibrary { package, .. } => vec![package],
             Self::Binding { package, .. }
             | Self::BindingBatch { package, .. }
-            | Self::DispatchGenerics { package, .. } => package.iter().collect(),
+            | Self::ObserveCallable { package, .. } => package.iter().collect(),
             Self::RegisterImages { packages, .. } => packages.iter().collect(),
             Self::SerializePayloads {
                 namespaces,
@@ -350,7 +350,7 @@ impl WorkerRequest {
             | Self::Binding { request_id, .. }
             | Self::BindingBatch { request_id, .. }
             | Self::InspectDataset { request_id, .. }
-            | Self::DispatchGenerics { request_id, .. }
+            | Self::ObserveCallable { request_id, .. }
             | Self::DataLibrary { request_id, .. }
             | Self::SerializePayloads { request_id, .. }
             | Self::Evaluate { request_id, .. }

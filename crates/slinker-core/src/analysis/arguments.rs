@@ -138,7 +138,9 @@ pub(super) fn reflective_name_formals(
     }
 }
 
-fn matched_function_formals(callee: &str) -> Option<(&'static [&'static str], &'static str)> {
+pub(super) fn matched_function_formals(
+    callee: &str,
+) -> Option<(&'static [&'static str], &'static str)> {
     match callee {
         "lapply" | "sapply" | "vapply" => Some((&["X", "FUN"], "FUN")),
         "eapply" => Some((&["env", "FUN"], "FUN")),
@@ -275,6 +277,7 @@ pub(super) fn affects_or_reads_the_session(package: &str, name: &str) -> bool {
                         | "attach"
                         | "detach"
                         | "file.create"
+                        | "file.info"
                         | "file.mtime"
                         | "removeTaskCallback"
                         | "sample"
@@ -337,10 +340,25 @@ pub(super) fn affects_or_reads_the_session(package: &str, name: &str) -> bool {
         ),
         "utils" => matches!(
             name,
-            "str" | "timestamp" | "txtProgressBar" | "write.csv" | "write.csv2" | "write.table"
+            "fileSnapshot"
+                | "str"
+                | "timestamp"
+                | "txtProgressBar"
+                | "write.csv"
+                | "write.csv2"
+                | "write.table"
         ),
         _ => false,
     }
+}
+
+pub(super) fn attached_provider(name: &str) -> Option<&'static str> {
+    ["methods", "stats", "utils"].into_iter().find(|package| {
+        affects_or_reads_the_session(package, name)
+            || has_call_rules(package, name)
+            || takes_a_package_name(package, name)
+            || queries_the_library_or_session(package, name)
+    })
 }
 
 pub(super) fn takes_a_package_name(package: &str, name: &str) -> bool {

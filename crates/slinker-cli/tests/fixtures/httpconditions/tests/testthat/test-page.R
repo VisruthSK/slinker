@@ -20,3 +20,7 @@ test_that("a page escapes text, keeps the footer and lists headers", {
 test_that("a page without headers says so", {
   expect_match(http_error_page(httr_response(502)), "<p>No headers.</p>\n<hr>", fixed = TRUE)
 })
+
+test_that("a template without data uses the variables of its caller", {
+  expect_identical(http_status_line(httr_response(404)), "404 Not Found")
+})

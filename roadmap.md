@@ -40,8 +40,6 @@ The first release can support a narrow subset of R. It has no CRAN coverage quot
   and packages that start child R processes.
 - [Leave out code for other platforms](briefs/platform-erasure.md). A Windows build does not need
   the code and dependencies that only Unix uses.
-- [Keep the original text of rewritten calls](briefs/rewritten-calls.md) in errors and
-  function bodies.
 - [Link scripts](briefs/scripts.md). Turn one R script into a slinked script and a package
   holding its dependencies.
 - [Scale the CRAN farm](briefs/cran-slink-coverage-farm.md#scheduling-and-reuse),

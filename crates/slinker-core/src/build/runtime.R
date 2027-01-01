@@ -1,6 +1,7 @@
 namespaces <- new.env(hash = TRUE, parent = emptyenv())
 functions <- list()
 tables <- list()
+kept_accesses <- list()
 .slinker_unregister <- function() {
   for (key in names(namespaces)) {
     if (identical(.Internal(getRegisteredNamespace(key)), namespaces[[key]])) {
@@ -25,9 +26,39 @@ tables <- list()
     )
   }
 }
+.slinker_operator <- function(operator) {
+  original <- get(operator, envir = baseenv())
+  function(pkg, name) {
+    package <- as.character(substitute(pkg))
+    binding <- as.character(substitute(name))
+    kept <- kept_accesses[[operator]][[package]][[binding]]
+    if (!is.null(kept)) {
+      return(kept())
+    }
+    key <- paste0(.slinker_root_package, ":", package)
+    if (exists(key, envir = namespaces, inherits = FALSE)) {
+      .slinker_removed(package, binding)
+    }
+    do.call(original, list(as.name(package), as.name(binding)))
+  }
+}
+.slinker_removed <- function(package, binding) {
+  stop(
+    sprintf(
+      "`%s::%s` was removed by slinker because the build never reached it",
+      package,
+      binding
+    ),
+    call. = FALSE
+  )
+}
 .slinker_new_namespace <- function(key, name, version) {
   imports <- new.env(parent = .BaseNamespaceEnv, hash = TRUE)
   attr(imports, "name") <- paste0("imports:", name)
+  if (length(kept_accesses)) {
+    assign("::", .slinker_operator("::"), envir = imports)
+    assign(":::", .slinker_operator(":::"), envir = imports)
+  }
   namespace <- new.env(parent = imports, hash = TRUE)
   info <- new.env(hash = TRUE, parent = baseenv())
   namespace$.__NAMESPACE__. <- info
@@ -197,14 +228,7 @@ tables <- list()
   makeActiveBinding(
     name,
     function(value) {
-      stop(
-        sprintf(
-          "`%s::%s` was removed by slinker because the build never reached it",
-          package,
-          binding
-        ),
-        call. = FALSE
-      )
+      .slinker_removed(package, binding)
     },
     envir
   )
