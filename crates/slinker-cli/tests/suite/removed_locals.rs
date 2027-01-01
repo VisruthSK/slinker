@@ -491,7 +491,6 @@ fn a_helper_that_writes_its_callers_namespace_blocks() {
         "put <- function(n, v) assign(n, v, envir = parent.env(parent.frame()))",
         "put <- function(n, v) assign(n, v, envir = topenv(parent.frame()))",
         "put <- function(n, v) assign(n, v, pos = parent.env(parent.frame()))",
-        "put <- function(n, v) assign(n, v, envir = parent.frame(), inherits = TRUE)",
         "put <- function(n, v) { space <- parent.env(parent.frame()); space[[n]] <- v }",
         "put <- function(n, v) { frame <- parent.frame(); space <- topenv(frame); space$worker <- v }",
         "put <- function(n, v, space = parent.env(parent.frame())) assign(n, v, envir = space)",
@@ -535,4 +534,28 @@ fn a_helper_that_writes_its_callers_namespace_blocks() {
         }
     }
     assert!(accepted.is_empty(), "accepted:\n{}", accepted.join("\n"));
+}
+
+#[test]
+fn an_assignment_that_climbs_to_the_callers_locked_namespace_fails_as_in_the_original() {
+    let put = "put <- function(n, v) assign(n, v, envir = parent.frame(), inherits = TRUE)";
+    for name in [
+        "'worker'",
+        "paste0('wor', 'ker')",
+        "'spare'",
+        "paste0('spa', 're')",
+    ] {
+        let fixture = fixture(&format!(
+            "hidden <- function() 'new'\nworker <- function() 'old'\nspare <- function() 'unused'\n{put}\nrun <- function() {{ put({name}, 'hidden'); do.call(worker, list()) }}\n"
+        ));
+        assert_success(&fixture.build(), name);
+        fixture.assert_behavior(
+            "stopifnot(identical(tryCatch(linkroot::use(), error = function(e) 'error'), 'error'), !exists('worker', globalenv()), !exists('spare', globalenv()))",
+        );
+    }
+    let hook = fixture(&format!(
+        "hidden <- function() 'new'\nworker <- function() 'old'\n{put}\n.onLoad <- function(libname, pkgname) put('worker', 'hidden')\nrun <- function() do.call(worker, list())\n"
+    ));
+    assert!(!hook.build().status.success());
+    assert!(!hook.output().exists());
 }
