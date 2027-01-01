@@ -761,6 +761,12 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     .prove_mutation(call.span.in_source(observation.source));
             }
             let target = self.namespace_target(observation)?;
+            if observation.only_describes_errors
+                && matches!(target, NamespaceTarget::Unproved)
+                && !matches!(action, NamespaceAction::Write(_))
+            {
+                continue;
+            }
             if let (NamespaceTarget::Package(package), NamespaceAction::Write(Some(name))) =
                 (&target, &action)
             {

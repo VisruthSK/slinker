@@ -21,8 +21,8 @@ use crate::package::{
 use crate::profile::{self, Counter, Probe};
 use crate::syntax::{
     ActiveBindingDef, CallSite, FunctionSource, NameRefKind, NamespaceInfoReceiver,
-    ParsedExpression, ParsedRFile, SemanticIssueKind, SourceId, SourceKey, Span, StaticArg,
-    StaticEnvironment, SyntaxEffect, SyntaxEffectKind, TextRange,
+    ParsedExpression, ParsedRFile, QuotedName, SemanticIssueKind, SourceId, SourceKey, Span,
+    StaticArg, StaticEnvironment, SyntaxEffect, SyntaxEffectKind, TextRange,
 };
 use crate::{Error, Result};
 use std::sync::Arc;
@@ -608,6 +608,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
 
     pub(super) fn process_facts(&self, site: ParsedSite<'_>, parsed: &ParsedRFile) -> Result<()> {
         self.report_semantic_issues(site, parsed);
+        self.record_glue_parameters(site, parsed);
         for expression in &parsed.expressions {
             self.register_active_bindings(site, expression)?;
             self.register_stored_functions(site, expression)?;
@@ -634,7 +635,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     span: Some(write.in_source(site.source)),
                 });
             }
-            self.process_quoted_names(site, expression)?;
+            self.retain_quoted_names(site, &expression.quoted_names)?;
             for resource in &expression.resource_refs {
                 if !self.guards_active(
                     site,
@@ -647,7 +648,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
             }
             self.process_calls(site, parsed, expression)?;
             self.process_declared_callable_calls(site, parsed, expression)?;
-            self.process_namespace_info_reads(site, expression);
+            self.process_namespace_info_reads(site, parsed, expression);
             self.process_namespace_uses(site, parsed, expression);
             self.process_effects(site, expression)?;
         }
@@ -702,12 +703,12 @@ impl<P: PackageProvider> AnalyzerState<P> {
         Ok(())
     }
 
-    fn process_quoted_names(
+    pub(super) fn retain_quoted_names(
         &self,
         site: ParsedSite<'_>,
-        expression: &ParsedExpression,
+        names: &[QuotedName],
     ) -> Result<()> {
-        for quoted in &expression.quoted_names {
+        for quoted in names {
             let span = quoted.span.in_source(site.source);
             let Some(name) = &quoted.package else {
                 self.retain_mentioned_name(site, &quoted.name, &span)?;
@@ -1289,9 +1290,17 @@ impl<P: PackageProvider> AnalyzerState<P> {
         Ok(())
     }
 
-    fn process_namespace_info_reads(&self, site: ParsedSite<'_>, expression: &ParsedExpression) {
+    fn process_namespace_info_reads(
+        &self,
+        site: ParsedSite<'_>,
+        parsed: &ParsedRFile,
+        expression: &ParsedExpression,
+    ) {
         for read in &expression.namespace_info_reads {
-            if reproduces_namespace_info(read.field.as_deref()) {
+            if reproduces_namespace_info(read.field.as_deref())
+                || read.receiver == NamespaceInfoReceiver::Computed
+                    && parsed.only_describes_errors(read.span)
+            {
                 continue;
             }
             if reads_import_records(read.field.as_deref()) {
@@ -1368,6 +1377,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     environment: site.lexical_environment.clone(),
                     usage: usage.clone(),
                     declared_names,
+                    only_describes_errors: parsed.only_describes_errors(usage.span),
                 },
             );
         }
@@ -1477,7 +1487,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
         Ok(Some(source))
     }
 
-    fn source_node(&self, id: PackageId, key: &SourceKey) -> NodeId {
+    pub(super) fn source_node(&self, id: PackageId, key: &SourceKey) -> NodeId {
         match key {
             SourceKey::Binding(binding) => self.need_node(&Need::Binding {
                 package: id,

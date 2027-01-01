@@ -70,6 +70,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
         self.settle_member_calls()?;
         self.settle_environments()?;
         self.finalize_function_arguments()?;
+        self.finalize_glue_texts()?;
         self.finalize_private_options();
         self.finalize_process_observations()?;
         let root = self.root;

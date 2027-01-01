@@ -44,6 +44,7 @@ pub(super) struct NamespaceUseObservation {
     pub(super) environment: EnvironmentLabel,
     pub(super) usage: NamespaceUse,
     pub(super) declared_names: Option<Vec<PackageName>>,
+    pub(super) only_describes_errors: bool,
 }
 
 pub(super) struct LoadedQuery {

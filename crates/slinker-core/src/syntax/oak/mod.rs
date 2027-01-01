@@ -32,6 +32,7 @@ mod declarations;
 mod enclosures;
 mod environments;
 mod function_checks;
+mod glue_text;
 mod guards;
 mod local_callers;
 mod namespace;
@@ -51,10 +52,16 @@ pub(crate) use context::{NamespaceImportResolution, NamespaceImports};
 
 use context::SlinkerImportsResolver;
 use contradictions::contradicted_declarations;
-use declarations::{Declarations, callable_name, collect_declarations, sole_positional_argument};
+use declarations::{
+    Declarations, callable_name, collect_declarations, error_message_code, sole_positional_argument,
+};
 use enclosures::{FunctionSources, modified_name, replacement_target, returned_calls};
 use environments::Environments;
 use function_checks::mark_checked_functions;
+pub(crate) use glue_text::{
+    TextEnvironment, TextPiece, TextPlace, TextSource, glue_code, local_names, text_environment,
+    text_pieces,
+};
 use guards::{apply_guard_regions, hook_guard_regions, if_guard_regions};
 use namespace::{
     collect_active_bindings, collect_member_calls, collect_namespace_info_reads,
@@ -521,6 +528,7 @@ fn translate_index(
         &expressions,
         &if_regions,
         &fixed_names,
+        &declarations.declarations,
         &mut calls,
     );
     let defaults = defaults(root);
@@ -563,6 +571,7 @@ fn translate_index(
                 .scope_ids()
                 .map(|scope| index.scope(scope).parent().map(lexical_scope))
                 .collect(),
+            error_message_code: error_message_code(index, &declarations.declarations),
             declarations: exact(declarations.declarations),
         },
     })
