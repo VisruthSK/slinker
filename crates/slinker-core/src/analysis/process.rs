@@ -21,8 +21,8 @@ use crate::package::{
 use crate::profile::{self, Counter, Probe};
 use crate::syntax::{
     ActiveBindingDef, CallSite, FunctionSource, NameRefKind, NamespaceInfoReceiver,
-    NamespaceUseKind, ParsedExpression, ParsedRFile, SemanticIssueKind, SourceId, SourceKey, Span,
-    StaticArg, StaticEnvironment, SyntaxEffect, SyntaxEffectKind, TextRange,
+    NamespaceUseKind, ParsedExpression, ParsedRFile, QuotedName, SemanticIssueKind, SourceId,
+    SourceKey, Span, StaticArg, StaticEnvironment, SyntaxEffect, SyntaxEffectKind, TextRange,
 };
 use crate::{Error, Result};
 use std::sync::Arc;
@@ -634,7 +634,8 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     span: Some(write.in_source(site.source)),
                 });
             }
-            self.process_quoted_names(site, expression)?;
+            self.retain_quoted_names(site, &expression.quoted_names)?;
+            self.process_glue_texts(site, expression)?;
             for resource in &expression.resource_refs {
                 if !self.guards_active(
                     site,
@@ -702,12 +703,12 @@ impl<P: PackageProvider> AnalyzerState<P> {
         Ok(())
     }
 
-    fn process_quoted_names(
+    pub(super) fn retain_quoted_names(
         &self,
         site: ParsedSite<'_>,
-        expression: &ParsedExpression,
+        names: &[QuotedName],
     ) -> Result<()> {
-        for quoted in &expression.quoted_names {
+        for quoted in names {
             let span = quoted.span.in_source(site.source);
             let Some(name) = &quoted.package else {
                 self.retain_mentioned_name(site, &quoted.name, &span)?;

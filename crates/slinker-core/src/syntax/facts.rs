@@ -26,6 +26,12 @@ pub struct QuotedName {
     pub span: TextRange,
 }
 
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct TextWithBraces {
+    pub text: Atom,
+    pub span: TextRange,
+}
+
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EvalPhase {
     Materialization,
@@ -399,6 +405,7 @@ pub struct ParsedExpression {
     pub fixed_names: FixedNames,
     pub references: Vec<NameRef>,
     pub quoted_names: Vec<QuotedName>,
+    pub texts_with_braces: Vec<TextWithBraces>,
     pub quoted_local_calls: Vec<TextRange>,
     pub package_refs: Vec<PackageRef>,
     pub resource_refs: Vec<ResourceRef>,
@@ -429,6 +436,7 @@ impl ParsedExpression {
         Self {
             references: split(&mut self.references, |fact| within(fact.span)),
             quoted_names: split(&mut self.quoted_names, |fact| within(fact.span)),
+            texts_with_braces: split(&mut self.texts_with_braces, |fact| within(fact.span)),
             quoted_local_calls: split(&mut self.quoted_local_calls, |fact| within(*fact)),
             package_refs: split(&mut self.package_refs, |fact| within(fact.span)),
             resource_refs: split(&mut self.resource_refs, |fact| within(fact.span)),
@@ -674,6 +682,8 @@ pub enum DeclaredDomain {
     Callables(BTreeSet<CallableName>),
     MemberNames(LexicalBindingId),
     ErrorMessagesOnly,
+    EvaluatedIn(LexicalBindingId),
+    EvaluatedAsGlueIn(LexicalBindingId),
 }
 
 #[derive(
@@ -720,6 +730,17 @@ impl ParsedRFile {
             .map(|declaration| &declaration.domain)
     }
 
+    pub fn is_evaluated_in(
+        &self,
+        code: &LexicalBindingId,
+        environment: &LexicalBindingId,
+        use_scope: LexicalScopeId,
+    ) -> bool {
+        self.visible_domains(code, use_scope).any(
+            |domain| matches!(domain, DeclaredDomain::EvaluatedIn(declared) if declared == environment),
+        )
+    }
+
     pub fn class_domain_for(
         &self,
         binding: &LexicalBindingId,
@@ -731,7 +752,9 @@ impl ParsedRFile {
                 DeclaredDomain::Strings(_)
                 | DeclaredDomain::Callables(_)
                 | DeclaredDomain::MemberNames(_)
-                | DeclaredDomain::ErrorMessagesOnly => None,
+                | DeclaredDomain::ErrorMessagesOnly
+                | DeclaredDomain::EvaluatedIn(_)
+                | DeclaredDomain::EvaluatedAsGlueIn(_) => None,
             })
             .reduce(|domain, classes| {
                 domain
@@ -752,7 +775,9 @@ impl ParsedRFile {
                 DeclaredDomain::Classes(_)
                 | DeclaredDomain::Callables(_)
                 | DeclaredDomain::MemberNames(_)
-                | DeclaredDomain::ErrorMessagesOnly => None,
+                | DeclaredDomain::ErrorMessagesOnly
+                | DeclaredDomain::EvaluatedIn(_)
+                | DeclaredDomain::EvaluatedAsGlueIn(_) => None,
             })
             .reduce(|domain, strings| domain.intersection(&strings).cloned().collect())
     }
@@ -768,7 +793,9 @@ impl ParsedRFile {
                 DeclaredDomain::Classes(_)
                 | DeclaredDomain::Strings(_)
                 | DeclaredDomain::MemberNames(_)
-                | DeclaredDomain::ErrorMessagesOnly => None,
+                | DeclaredDomain::ErrorMessagesOnly
+                | DeclaredDomain::EvaluatedIn(_)
+                | DeclaredDomain::EvaluatedAsGlueIn(_) => None,
             })
             .reduce(|domain, callables| domain.intersection(&callables).cloned().collect())
     }

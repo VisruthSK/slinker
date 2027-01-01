@@ -32,6 +32,7 @@ mod declarations;
 mod enclosures;
 mod environments;
 mod function_checks;
+mod glue_text;
 mod guards;
 mod local_callers;
 mod namespace;
@@ -50,11 +51,15 @@ pub(crate) use context::SharedNames;
 pub(crate) use context::{NamespaceImportResolution, NamespaceImports};
 
 use context::SlinkerImportsResolver;
-use contradictions::{contradicted_declarations, error_message_code};
-use declarations::{Declarations, callable_name, collect_declarations, sole_positional_argument};
+use contradictions::contradicted_declarations;
+use declarations::{
+    Declarations, callable_name, collect_declarations, error_message_code, sole_positional_argument,
+};
 use enclosures::{FunctionSources, modified_name, replacement_target, returned_calls};
 use environments::Environments;
 use function_checks::mark_checked_functions;
+pub(crate) use glue_text::names_in_glue_text;
+use glue_text::texts_with_braces;
 use guards::{apply_guard_regions, hook_guard_regions, if_guard_regions};
 use namespace::{
     collect_active_bindings, collect_member_calls, collect_namespace_info_reads,
@@ -460,6 +465,7 @@ fn translate_index(
     );
     drop(effects_span);
     let quoted_names = quoted_names(index, &declarations);
+    let texts_with_braces = texts_with_braces(&expressions, &declarations);
     let quoted_local_calls = quoted_local_calls(index, &expressions, &quoted_names);
 
     let parameters = statement_expressions(&root.statements())
@@ -483,7 +489,6 @@ fn translate_index(
     issues.extend(contradicted_declarations(
         index,
         &expressions,
-        &values,
         &declarations.declarations,
     ));
     issues.extend(rebound_dispatch_state(index, &expressions, &function_calls));
@@ -541,6 +546,7 @@ fn translate_index(
                 fixed_names,
                 references: exact(references),
                 quoted_names,
+                texts_with_braces,
                 quoted_local_calls,
                 package_refs: exact(package_refs),
                 resource_refs: exact(resource_refs),

@@ -40,7 +40,7 @@ pub(super) fn mark_checked_functions(
         }
     }
     let searches = checks.library_searches_after_unloaded(fixed_names);
-    let members = checks.members_declared_as_functions(expressions, fixed_names, declarations);
+    let members = checks.members_declared_as_functions(expressions, declarations);
     let found = checks.found;
     for argument in calls.arguments_mut() {
         let Some(span) = argument.span else {
@@ -267,7 +267,6 @@ impl<'a> Checks<'a> {
     fn members_declared_as_functions(
         &self,
         expressions: &[AnyRExpression],
-        fixed_names: &FixedNames,
         declarations: &[BindingDeclaration],
     ) -> Vec<TextRange> {
         expressions
@@ -302,10 +301,7 @@ impl<'a> Checks<'a> {
                                         == DeclaredDomain::MemberNames(object.clone())
                             })
                         });
-                is_declared
-                    && self.is_base_syntax("[[", expression)
-                    && fixed_names.contains(&object.name)
-                    && fixed_names.contains(&name.name)
+                is_declared && self.is_base_syntax("[[", expression)
             })
             .map(node_range)
             .collect()

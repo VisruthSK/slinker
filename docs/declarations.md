@@ -11,6 +11,8 @@ f <- function(x) {
 }
 ```
 
+Slinker trusts every well-formed declaration. It does not check that the promise holds, and a wrong one can change what the generated package does. Declare only what the code itself cannot show, and only what is true for every call. A declaration covers what it says and nothing more.
+
 ## `s3()`
 
 `s3("a", "b")` is one exact class vector; `one_of()` lists alternatives; classes are literal strings. The declaration applies to the binding throughout the function wherever it appears, and nested functions that capture the binding may narrow it but never widen it. Assigning the binding again after the declaration, or changing its class, blocks. Changing its elements or names does not, unless a declared class is an implicit one such as `integer`, where changing elements blocks. When every call of an S3 generic passes a declared class, only the matching methods and `.default` are retained.
@@ -34,7 +36,7 @@ run <- function(app, type, args) {
 }
 ```
 
-`do.call`, `lapply` and the other functions that also accept a function's name then take `app[[type]]` as a function. Only `names(x)` is accepted, and it cannot be combined with other alternatives. The declaration blocks if `app` or `type` changes after it, or if the code shows that the chosen member is text or another constant.
+`do.call`, `lapply` and the other functions that also accept a function's name then take `app[[type]]` as a function. Only `names(x)` is accepted, and it cannot be combined with other alternatives.
 
 ## `used_only_in_error_messages()`
 
@@ -51,10 +53,37 @@ In that function, slinker accepts `sys.function()` with a frame, `loadedNamespac
 
 The text can differ from the original. A Linked package has a private namespace name in the generated package, and removed functions are missing, so code that reads the backtrace can see the difference.
 
-The declaration blocks if the function runs, evaluates or changes what it finds there.
+## `evaluated_in()`
+
+`expr = evaluated_in(envir)` declares that the code in `expr` is only evaluated in `envir`, a variable of the same function:
+
+```r
+run <- function(text, envir) {
+  expr <- parse(text = text)
+  declare(slinker(expr = evaluated_in(envir)))
+  eval(expr, envir)
+}
+```
+
+Slinker then accepts `eval(expr, envir)`. When the declared binding holds text, it also accepts `eval(parse(text = expr), envir)`. Any other `eval()` still blocks.
+
+The declaration does not say what the code names. Slinker does not see those names, so it does not keep the functions behind them, and code that calls a removed function fails with an error saying slinker removed it.
+
+## `evaluated_as_glue_in()`
+
+`message = evaluated_as_glue_in(.envir)` declares that the `{}` parts of the text in `message` are evaluated in `.envir`:
+
+```r
+inform <- function(message, .envir = parent.frame()) {
+  declare(slinker(message = evaluated_as_glue_in(.envir)))
+  show(glue_text(message, .envir))
+}
+```
+
+Where the package or a Linked package calls `inform()` with literal text, slinker reads the code between the braces and keeps the functions it names. `{pkg::name}` blocks when `pkg` is Linked. Text built at run time is not read. `...` can be declared this way too.
 
 ## Rules
 
-A binding takes one kind of declaration: `s3()`, `strings()`, `callables()`, `one_of(names())`, or `used_only_in_error_messages()`.
+A binding takes one kind of declaration: `s3()`, `strings()`, `callables()`, `one_of(names())`, `used_only_in_error_messages()`, `evaluated_in()`, or `evaluated_as_glue_in()`.
 
-Declarations are contracts, not heuristics; a malformed one is an `InvalidDeclaration` blocker. Everything inside `declare()` is inert for analysis.
+A malformed declaration is an `InvalidDeclaration` blocker. Everything inside `declare()` is inert for analysis.

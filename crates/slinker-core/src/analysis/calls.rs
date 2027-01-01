@@ -7,6 +7,7 @@ use super::arguments::{
     takes_a_function, takes_a_package_name,
 };
 use super::caller_frames::CallTarget;
+use super::declared_code::evaluates_declared_code;
 use super::discovery::Discovered;
 use super::dynamic_names::{CreatedName, CreatorOperation, NameCreator};
 use super::invocation::{FunctionObligation, HeldFunction};
@@ -1364,6 +1365,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 package: current,
                 binding: binding.into(),
             })?,
+            "eval" if evaluates_declared_code(parsed, expression, call) => {}
             "eval" | "eval.parent" => self.diagnostic(
                 from, current, Some(binding), RejectCode::SemanticAmbiguity,
                 format!("{}() executable code and environment are not established by the target frontend", call.callee),

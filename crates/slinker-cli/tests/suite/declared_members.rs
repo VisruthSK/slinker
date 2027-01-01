@@ -51,40 +51,6 @@ fn an_undeclared_member_name_blocks() {
 }
 
 #[test]
-fn a_member_name_that_changes_after_its_declaration_blocks() {
-    for change in [
-        "type <- 'size'",
-        "app <- list(first = 'hidden')",
-        "app$first <- 'hidden'",
-        "app[['first']] <- 'hidden'",
-        "(function() app$first <<- 'hidden')()",
-    ] {
-        assert_blocks(
-            &format!(
-                "run <- function(type) {{ app <- make(); declare(slinker(type = one_of(names(app)))); {change}; do.call(app[[type]], list('a')) }}"
-            ),
-            "changes after declare()",
-        );
-    }
-}
-
-#[test]
-fn a_member_name_that_picks_a_constant_contradicts_its_declaration() {
-    for values in [
-        "app <- list(first = 'hidden')",
-        "app <- make(); type <- 'first'; app$first <- 'hidden'",
-        "type <- 'first'; app <- list(first = 'hidden', second = label)",
-    ] {
-        assert_blocks(
-            &format!(
-                "run <- function(type) {{ {values}; declare(slinker(type = one_of(names(app)))); do.call(app[[type]], list('a')) }}"
-            ),
-            "the code stores something else there",
-        );
-    }
-}
-
-#[test]
 fn a_malformed_member_name_declaration_blocks() {
     for value in [
         "names(app)",

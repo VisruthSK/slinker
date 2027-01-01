@@ -5,6 +5,7 @@ mod caller_frames;
 mod calls;
 pub(crate) mod data_scripts;
 mod dataset;
+mod declared_code;
 mod dependencies;
 pub mod diagnostic;
 mod discovery;
