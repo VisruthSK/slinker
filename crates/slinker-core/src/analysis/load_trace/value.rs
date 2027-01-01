@@ -475,7 +475,7 @@ impl DispatchClasses {
     }
 
     fn add(&self, parts: &mut Vec<Part>, part: &Part) {
-        if parts.contains(part) {
+        if parts.contains(part) || self.is_covered(parts, part) {
             return;
         }
         match part {
@@ -525,6 +525,20 @@ impl DispatchClasses {
             }
             _ => parts.push(part.clone()),
         }
+    }
+
+    fn is_covered(&self, parts: &[Part], part: &Part) -> bool {
+        let Some(classes) = parts.iter().find_map(|known| match known {
+            Part::Inert(classes) => Some(classes),
+            _ => None,
+        }) else {
+            return false;
+        };
+        let mut is_subset = true;
+        let is_inert = self.visit_classes_of_part(part, &mut |held| {
+            is_subset &= self.among_these(held).all(|class| classes.contains(class));
+        });
+        is_inert && is_subset
     }
 
     fn join_objects(&self, left: &Object, right: &Object) -> Object {
@@ -601,20 +615,14 @@ impl DispatchClasses {
     }
 
     fn widen(&self, mut value: Value) -> Value {
-        if let Some(Part::Inert(classes)) = value
+        if let Some(inert) = value
             .parts
             .iter()
             .find(|part| matches!(part, Part::Inert(_)))
+            .cloned()
         {
-            let classes = classes.clone();
             value.parts.retain(|part| {
-                matches!(part, Part::Inert(_)) || {
-                    let mut is_subset = true;
-                    let is_inert = self.visit_classes_of_part(part, &mut |held| {
-                        is_subset &= self.among_these(held).all(|class| classes.contains(class));
-                    });
-                    !(is_inert && is_subset)
-                }
+                *part == inert || !self.is_covered(std::slice::from_ref(&inert), part)
             });
         }
         let is_simple = |part: &Part| {
@@ -808,4 +816,159 @@ fn depth(value: &Value) -> usize {
         })
         .max()
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::environment::{Environments, Place};
+    use super::*;
+    use crate::syntax::{SourceId, Span};
+
+    fn domain() -> DispatchClasses {
+        DispatchClasses::from(BTreeSet::from([ClassName::new("a"), ClassName::new("b")]))
+    }
+
+    fn inert(classes: &[&str]) -> Value {
+        let classes = classes.iter().map(|class| ClassName::new(*class));
+        Part::Inert(classes.collect::<BTreeSet<_>>().into()).into()
+    }
+
+    fn function(attributes: Value, environment: EnvironmentId) -> Value {
+        Part::Function(Arc::new(Closure {
+            code: Arc::new(FunctionCode {
+                parameters: Vec::new(),
+                body: Code::Null,
+                span: Span::new(SourceId(0), 0, 1),
+            }),
+            environment,
+            label: "f".into(),
+            classes: Vec::new(),
+            attributes,
+        }))
+        .into()
+    }
+
+    fn simple_values() -> Vec<Value> {
+        let mut environments = Environments::default();
+        let global = environments.at(Place::Global, None);
+        vec![
+            Value::impossible(),
+            Value::unknown(),
+            Value {
+                parts: Vec::new(),
+                beyond: Beyond::AnythingForGood,
+            },
+            Value::null(),
+            Value::logical(true),
+            Value::either(),
+            Value::strings((0..3).map(|n| n.to_string().into())),
+            Value::plain(),
+            Value::unfollowed(),
+            inert(&[]),
+            inert(&["a"]),
+            inert(&["a", "b"]),
+            Part::Code(Code::Null).into(),
+            Part::AnyCode.into(),
+            Part::Installed(Owner::Base, "c".into()).into(),
+            global.into(),
+            function(Value::impossible(), global),
+            function(Value::logical(true), global),
+        ]
+    }
+
+    fn values_holding(held: &[Value]) -> Vec<Value> {
+        let class = |class: &str| vec![ClassName::new(class)];
+        let mut values = Vec::new();
+        for (at, one) in held.iter().enumerate() {
+            let other = &held[(at * 7 + 3) % held.len()];
+            let element = |name: Option<&str>, value: &Value| (name.map(Atom::from), value.clone());
+            let contents = match at % 5 {
+                0 => Contents::Ordered(vec![element(Some("x"), one)]),
+                1 => Contents::Ordered(vec![element(Some("x"), one), element(Some("x"), other)]),
+                2 => Contents::Ordered(vec![element(None, one), element(Some("y"), other)]),
+                3 => Contents::Mixed {
+                    fields: BTreeMap::from([("y".into(), one.clone())]),
+                    rest: other.clone(),
+                },
+                _ => Contents::Unlisted(one.clone()),
+            };
+            let classes = match at % 3 {
+                0 => Vec::new(),
+                1 => class("a"),
+                _ => class("unused"),
+            };
+            values.push(
+                Object {
+                    classes: classes.clone(),
+                    contents,
+                    attributes: if at % 4 == 0 {
+                        other.clone()
+                    } else {
+                        Value::impossible()
+                    },
+                }
+                .into(),
+            );
+        }
+        values
+    }
+
+    fn assert_absorbs(domain: &DispatchClasses, joined: &Value, part: &Value) {
+        let again = domain.join(joined, part);
+        assert!(
+            again == *joined,
+            "joining\n{part:?}\ninto\n{joined:?}\nagain gave\n{again:?}"
+        );
+    }
+
+    #[test]
+    fn a_join_absorbs_everything_joined_before() {
+        let domain = domain();
+        let mut values = simple_values();
+        let held = values_holding(&values);
+        let deeper = values_holding(&held);
+        values.extend(held);
+        values.extend(deeper.into_iter().step_by(2));
+        for one in &values {
+            for other in &values {
+                let both = domain.join(one, other);
+                assert_absorbs(&domain, &both, one);
+                assert_absorbs(&domain, &both, other);
+                for third in &values {
+                    let all = domain.join(&both, third);
+                    assert_absorbs(&domain, &all, one);
+                    assert_absorbs(&domain, &all, other);
+                    assert_absorbs(&domain, &all, third);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn joining_ever_more_values_reaches_an_end() {
+        let domain = domain();
+        let simple = simple_values();
+        let mut joined = Value::impossible();
+        let mut changes = 0;
+        for round in 0..400 {
+            let constant = Value::string(round.to_string());
+            let deep = values_holding(&[simple[round % simple.len()].clone(), constant.clone()]);
+            for value in
+                deep.into_iter()
+                    .chain([constant])
+                    .chain([Object::list(Contents::Ordered(vec![(
+                        Some(round.to_string().into()),
+                        joined.clone(),
+                    )]))
+                    .into()])
+            {
+                let more = domain.join(&joined, &value);
+                assert_absorbs(&domain, &more, &value);
+                assert_absorbs(&domain, &more, &joined);
+                changes += usize::from(more != joined);
+                joined = more;
+            }
+        }
+        assert!(changes < 200, "{changes} changes");
+    }
 }
