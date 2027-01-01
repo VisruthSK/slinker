@@ -173,6 +173,18 @@ impl<P: PackageProvider> Tracer<'_, P> {
             cleans_up: self.cleanups > 0,
             kept: Kept::Everything,
         });
+        self.notice_findings(self.log.len() - 1);
+    }
+
+    pub(super) fn notice_findings(&mut self, mark: usize) {
+        if self
+            .attempt
+            .is_some_and(|attempt| attempt.doubts == 0 && !attempt.is_unclean)
+            && self.found_since(mark)
+            && let Some(attempt) = &mut self.attempt
+        {
+            attempt.is_unclean = true;
+        }
     }
 
     pub(super) fn log_finding(&mut self, finding: Finding, is_unlisted: bool) {
@@ -568,7 +580,10 @@ impl<'t, 'a, P: PackageProvider> Walk<'t, 'a, P> {
         let mut route = context.route.clone();
         let finding = match (finding, context.platform_from) {
             (Finding::UnknownFunction(_) | Finding::UnknownCode(_), Some(position)) => {
-                let called = route[position].clone();
+                let called = match &span {
+                    Some(span) => self.tracer.text_of_call(span),
+                    None => route[position].clone(),
+                };
                 route.truncate(position);
                 Finding::UnknownFunction(called)
             }

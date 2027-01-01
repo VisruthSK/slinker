@@ -173,6 +173,13 @@ pub struct NativeComponent {
     pub symbols: Vec<NativeSymbolBinding>,
     pub library: NativeLibrary,
     pub safety: NativeSafety,
+    pub fixed_results: BTreeMap<SymbolName, FixedObject>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
+pub enum FixedObject {
+    MissingArgument,
+    Null,
 }
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]

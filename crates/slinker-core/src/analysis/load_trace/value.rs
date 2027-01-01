@@ -83,6 +83,13 @@ impl Value {
         }
     }
 
+    pub(super) fn known_parts(&self) -> Self {
+        Self {
+            parts: self.parts.clone(),
+            unknown: false,
+        }
+    }
+
     pub(super) fn plain() -> Self {
         Part::Plain.into()
     }

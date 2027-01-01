@@ -1,6 +1,8 @@
 use super::call::{Matched, Site, all_names};
 use super::dispatch::{Fallback, Generic};
-use super::environment::{Argument, Content, Current, EnvironmentId, FrameId, Openness, Place};
+use super::environment::{
+    Argument, Content, Current, EnvironmentId, FrameId, Missing, Openness, Place,
+};
 use super::stored::constant_code;
 use super::value::{Closure, Contents, Object, Owner, Part, Truth, Value};
 use super::{Finding, Traced, Tracer};
@@ -39,6 +41,9 @@ impl<P: PackageProvider> Tracer<'_, P> {
     }
 
     fn variable(&mut self, name: &Atom, environment: EnvironmentId) -> Traced<Value> {
+        if name.is_empty() {
+            return Ok(Value::impossible());
+        }
         if let Some(position) = name
             .strip_prefix("..")
             .and_then(|digits| digits.parse::<usize>().ok())
@@ -71,6 +76,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
         let running = self.site_running.replace(call.span.clone());
         let result = self.evaluate_call_here(call, environment);
         self.site_running = running;
+        self.stop_if_unclean()?;
         result
     }
 
@@ -223,7 +229,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
             }
             "quote" => match operand(0) {
                 Some(code) => quoted(code),
-                None => Value::unknown(),
+                None => quoted(&Code::Name("".into())),
             },
             "declare" => Value::null(),
             "~" => Object {
@@ -342,13 +348,14 @@ impl<P: PackageProvider> Tracer<'_, P> {
     fn evaluate_branch(&mut self, code: &Code, environment: EnvironmentId) -> Traced<Value> {
         let mark = self.log.len();
         let exits = (self.exits, self.exits_elsewhere);
-        let value = self.evaluate(code, environment)?;
+        let value = self.in_doubt(|tracer| tracer.evaluate(code, environment))?;
         if value.is_impossible()
             && (self.exits, self.exits_elsewhere) == exits
             && self.handlers == 0
         {
             self.mark_failed(mark);
         }
+        self.notice_findings(mark);
         Ok(value)
     }
 
@@ -422,7 +429,6 @@ impl<P: PackageProvider> Tracer<'_, P> {
         let Some(id) = self.frame_of(environment) else {
             return Value::either();
         };
-        let frame = &self.frames[id.0];
         if name == "..." {
             let dots = self.dots(environment);
             let any_number = dots
@@ -434,22 +440,88 @@ impl<P: PackageProvider> Tracer<'_, P> {
                 Value::logical(dots.is_empty())
             };
         }
-        if !frame.given_names.contains(name) {
-            return Value::logical(true);
+        let missing = self.missing_in(id, name, true, &mut BTreeSet::new());
+        match missing {
+            Missing::Always => Value::logical(true),
+            Missing::Never => Value::logical(false),
+            Missing::Sometimes => Value::either(),
         }
-        let binding = self.environments.get(frame.environment).bindings.get(name);
-        let passes_a_name = binding.is_none_or(|binding| {
-            binding
-                .promises
-                .iter()
-                .any(|promise| matches!(promise.code, Code::Name(_)))
-                || binding.slots.iter().any(|slot| slot.marks.is_a_name)
-        });
-        if passes_a_name || frame.omitted.contains(name) {
-            Value::either()
-        } else {
-            Value::logical(false)
+    }
+
+    pub(super) fn missing_under(
+        &self,
+        name: &Atom,
+        environment: EnvironmentId,
+        seen: &mut BTreeSet<(FrameId, Atom)>,
+    ) -> Missing {
+        match self.environments.get(environment).place {
+            Place::Frame(frame)
+                if !name.starts_with("..") && seen.insert((frame, name.clone())) =>
+            {
+                self.missing_in(frame, name, false, seen)
+            }
+            _ => Missing::Sometimes,
         }
+    }
+
+    fn missing_in(
+        &self,
+        id: FrameId,
+        name: &Atom,
+        counts_defaults: bool,
+        seen: &mut BTreeSet<(FrameId, Atom)>,
+    ) -> Missing {
+        let environment = self.frames[id.0].environment;
+        let current = self.environments.current_value(environment, name);
+        let held = match current {
+            Some(_) => self.environments.get(environment),
+            None => self.environments.get_with_bindings(environment),
+        };
+        let may_be_the_empty_symbol = |value: &Value| {
+            value.may_be_anything()
+                || value.parts().iter().any(|part| match part {
+                    Part::AnyCode => true,
+                    Part::Code(Code::Name(name)) => name.is_empty(),
+                    _ => false,
+                })
+        };
+        let once_assigned = |value: &Value| {
+            if may_be_the_empty_symbol(value) {
+                Missing::Sometimes
+            } else {
+                Missing::Never
+            }
+        };
+        if let Some(Current::Value(value)) = &current {
+            return once_assigned(value);
+        }
+        let holds_more =
+            held.openness == Openness::MayHoldAnything || !held.under_unknown_names.is_impossible();
+        let Some(binding) = held.bindings.get(name).filter(|_| !holds_more).cloned() else {
+            return Missing::Sometimes;
+        };
+        let mut ways = Vec::new();
+        if current.is_none() && !binding.value.is_same_as(&binding.argument) {
+            ways.push(once_assigned(&binding.value));
+        }
+        if binding.may_be_missing {
+            ways.push(Missing::Always);
+        }
+        if !binding.argument.is_impossible() {
+            ways.push(Missing::Never);
+        }
+        ways.extend(binding.slots.iter().map(|slot| slot.marks.missing));
+        for promise in &binding.promises {
+            let is_default = promise.environment == environment && promise.frame == Some(id);
+            ways.push(match &promise.code {
+                _ if is_default && counts_defaults => Missing::Always,
+                Code::Name(name) => self.missing_under(name, promise.environment, seen),
+                _ => Missing::Never,
+            });
+        }
+        ways.into_iter()
+            .reduce(Missing::or)
+            .unwrap_or(Missing::Sometimes)
     }
 
     fn record_on_exit(&mut self, call: &CodeCall, environment: EnvironmentId) {

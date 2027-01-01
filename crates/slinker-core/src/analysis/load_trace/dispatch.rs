@@ -287,6 +287,7 @@ struct Found {
     remaining: Vec<ClassName>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Fallback {
     Primitive(Atom),
     DefaultMethod,
@@ -297,6 +298,23 @@ pub(super) struct Generic<'a> {
     pub(super) owner: Owner,
     pub(super) fallback: Fallback,
     pub(super) position: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum Passing {
+    One,
+    AnyNumber,
+    Nothing,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(super) struct OnUnknownObject {
+    pub(super) generic: Atom,
+    pub(super) owner: Owner,
+    fallback: Fallback,
+    position: usize,
+    arguments: Vec<(Option<Atom>, Passing)>,
+    pub(super) scope: EnvironmentId,
 }
 
 fn implicit_classes(value: &KnownValue) -> Vec<ClassName> {
@@ -554,20 +572,117 @@ impl<P: PackageProvider> Tracer<'_, P> {
         if !object.may_be_anything() {
             return self.dispatch_on(generic, object, arguments, caller, site);
         }
-        let called = (generic.owner, Atom::from(generic.name));
-        if self.cover == Cover::None && self.unfollowable_generics.contains(&called) {
-            return self.unknown_call(arguments, site);
+        let known = object.known_parts();
+        let mut is_inert = self.domain.inert_classes(&known).is_some();
+        for (position, argument) in arguments.iter().enumerate() {
+            if position != generic.position && argument.content != Content::Empty {
+                let value = self.argument_value(argument)?;
+                is_inert &= value.may_be_anything() || self.domain.inert_classes(&value).is_some();
+            }
+        }
+        if is_inert && let Some(scope) = self.scope_of_methods(generic.name, caller) {
+            let dispatch = OnUnknownObject {
+                generic: generic.name.into(),
+                owner: generic.owner,
+                fallback: generic.fallback.clone(),
+                position: generic.position,
+                arguments: arguments
+                    .iter()
+                    .map(|argument| {
+                        let passing = match argument.content {
+                            Content::AnyNumberOf(_) => Passing::AnyNumber,
+                            Content::Empty => Passing::Nothing,
+                            _ => Passing::One,
+                        };
+                        (argument.name.clone(), passing)
+                    })
+                    .collect(),
+                scope,
+            };
+            let Some(value) = self.followed_on_unknown(&dispatch, site)? else {
+                return self.unknown_call(arguments, site);
+            };
+            if known.is_impossible() {
+                return Ok(value);
+            }
+            let of_known = self.dispatch_on(generic, &known, arguments, caller, site)?;
+            return Ok(self.domain.join(&value, &of_known));
         }
         let followed = self.followed_cleanly(|tracer| {
             tracer.dispatch_on(generic, object, arguments, caller, site)
         })?;
         match followed {
             Some(value) => Ok(value),
-            None => {
-                self.unfollowable_generics.insert(called);
-                self.unknown_call(arguments, site)
-            }
+            None => self.unknown_call(arguments, site),
         }
+    }
+
+    fn scope_of_methods(&mut self, generic: &str, caller: EnvironmentId) -> Option<EnvironmentId> {
+        let prefix = format!("{generic}.");
+        let defines_a_method = self
+            .environments
+            .ancestors(caller)
+            .map(|environment| self.environments.get(environment))
+            .take_while(|environment| {
+                matches!(environment.place, Place::Frame(_) | Place::Created(..))
+            })
+            .any(|environment| {
+                environment
+                    .bindings
+                    .keys()
+                    .any(|name| name.starts_with(&prefix))
+            });
+        (!defines_a_method).then(|| self.namespace(self.owner_of(caller)))
+    }
+
+    fn followed_on_unknown(
+        &mut self,
+        dispatch: &OnUnknownObject,
+        site: &Site,
+    ) -> Traced<Option<Value>> {
+        if self.unfollowable.contains(dispatch) {
+            return Ok(None);
+        }
+        let cover = std::mem::replace(&mut self.cover, Cover::None);
+        let followed = self.followed_cleanly(|tracer| tracer.call_on_unknown(dispatch, site));
+        self.cover = cover;
+        let followed = followed?;
+        if followed.is_none() {
+            self.unfollowable.insert(dispatch.clone());
+        }
+        Ok(followed)
+    }
+
+    pub(super) fn run_on_unknown(
+        &mut self,
+        dispatch: &OnUnknownObject,
+        environment: EnvironmentId,
+        site: &Site,
+    ) -> Traced<Value> {
+        let arguments = dispatch
+            .arguments
+            .iter()
+            .map(|(name, passing)| Argument {
+                name: name.clone(),
+                content: match passing {
+                    Passing::One => Content::Known(Value::unknown()),
+                    Passing::AnyNumber => Content::AnyNumberOf(Value::unknown()),
+                    Passing::Nothing => Content::Empty,
+                },
+            })
+            .collect::<Vec<_>>();
+        self.dispatch_on(
+            &Generic {
+                name: &dispatch.generic,
+                owner: dispatch.owner,
+                fallback: dispatch.fallback.clone(),
+                position: dispatch.position,
+            },
+            &Value::unknown(),
+            &arguments,
+            environment,
+            site,
+        )
     }
 
     fn dispatch_on(
@@ -743,8 +858,11 @@ impl<P: PackageProvider> Tracer<'_, P> {
         };
         let mut result = Value::impossible();
         for caller in callers {
-            let next =
-                self.next_methods(&generic, &classes, &dispatched, &arguments, caller, site)?;
+            let next = if dispatched.remaining.is_none() {
+                self.dispatch(&generic, &Value::unknown(), &arguments, caller, site)?
+            } else {
+                self.next_methods(&generic, &classes, &dispatched, &arguments, caller, site)?
+            };
             result = self.domain.join(&result, &next);
         }
         Ok(result)

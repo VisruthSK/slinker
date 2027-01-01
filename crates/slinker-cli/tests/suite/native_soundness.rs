@@ -824,3 +824,47 @@ fn text_from_c_written_into_an_object_cannot_name_a_function() {
     }
     assert!(unexpected.is_empty(), "{}", unexpected.join("\n"));
 }
+
+#[test]
+fn a_default_from_compiled_code_rules_out_a_branch_two_functions_down() {
+    let code = |hook: &str| {
+        format!(
+            r"
+            missing_value <- function() .Call(C_run)
+            is_absent <- function(x) missing(x) || identical(x, quote(expr = ))
+            tell <- function(subclass) cat(subclass)
+            check <- function(subclass) if (!is_absent(subclass)) tell(subclass)
+            signal <- function(subclass = missing_value()) check(subclass)
+            .onLoad <- function(libname, pkgname) {{ {hook}; invisible() }}
+            run <- function() {{ signal(); 1L }}
+            "
+        )
+    };
+    let source = |result: &str| {
+        format!(
+            "#include <R.h>\n#include <Rinternals.h>\n#include <R_ext/Rdynload.h>\nSEXP run(void) {{ return {result}; }}\nstatic const R_CallMethodDef methods[] = {{{{\"run\", (DL_FUNC)&run, 0}}, {{NULL, NULL, 0}}}};\nvoid R_init_nativedep(DllInfo *dll) {{\n    R_registerRoutines(dll, NULL, methods, NULL, NULL);\n    R_useDynamicSymbols(dll, FALSE);\n}}\n"
+        )
+    };
+    Fixture::with_source(&code("signal()"), &source("R_MissingArg")).compare(
+        "stopifnot(identical(capture.output(nativeroot::run()), '[1] 1'))",
+        "",
+    );
+    for (hook, result) in [
+        ("signal('loud')", "R_MissingArg"),
+        ("signal()", "R_GlobalEnv"),
+        ("signal()", "R_NilValue"),
+    ] {
+        let fixture = Fixture::with_source(&code(hook), &source(result));
+        let output = fixture.build();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !output.status.success(),
+            "{hook} with {result} was accepted"
+        );
+        assert!(
+            stderr.contains("Linked load hook runs"),
+            "{hook} with {result}: {stderr}"
+        );
+        assert!(!fixture.output.exists());
+    }
+}

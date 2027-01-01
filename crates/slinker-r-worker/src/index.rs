@@ -217,6 +217,7 @@ fn dynlibs(context: &RObject, namespace: &RObject) -> InspectionResult<Vec<Nativ
                     .collect(),
                 library: native_library(&compiled)?,
                 safety: NativeSafety::Unproven(Vec::new()),
+                fixed_results: BTreeMap::new(),
             })
         })
         .collect()

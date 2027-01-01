@@ -1,6 +1,7 @@
+use super::dispatch::OnUnknownObject;
 use super::environment::{
-    Argument, Content, Current, EnvironmentId, Flow, FrameId, Marks, Moment, Noted, Openness,
-    Place, Promise, Slot,
+    Argument, Content, Current, EnvironmentId, Flow, FrameId, Marks, Missing, Moment, Noted,
+    Openness, Place, Promise, Slot,
 };
 use super::log::{Entry, Given, Summary};
 use super::value::{Closure, Contents, Owner, Part, Value};
@@ -47,6 +48,7 @@ impl Site {
 pub(super) enum Callee {
     Installed(Owner, BindingName),
     Closure(Arc<FunctionCode>, EnvironmentId),
+    OnUnknown(OnUnknownObject),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -111,6 +113,21 @@ pub(super) struct Frame {
     changed_at: Moment,
     checked_in: usize,
     outdated_in: usize,
+}
+
+#[derive(Clone, Copy)]
+enum Running<'a> {
+    Function(&'a FunctionCode),
+    OnUnknown(&'a OnUnknownObject, &'a Site),
+}
+
+impl<'a> Running<'a> {
+    fn parameters(self) -> &'a [CodeParameter] {
+        match self {
+            Self::Function(code) => &code.parameters,
+            Self::OnUnknown(..) => &[],
+        }
+    }
 }
 
 pub(super) struct Matched {
@@ -338,18 +355,22 @@ impl<P: PackageProvider> Tracer<'_, P> {
             .unwrap_or(Owner::Base)
     }
 
-    pub(super) fn unknown_call(&mut self, arguments: &[Argument], site: &Site) -> Traced<Value> {
-        let text = site
-            .span
-            .as_ref()
-            .and_then(|span| self.sources.text(span))
-            .map(|text| text.split_whitespace().collect::<Vec<_>>().join(" "))
-            .unwrap_or_default();
-        let shown = text
+    pub(super) fn text_of_call(&self, span: &Span) -> Atom {
+        const SHOWN: usize = 60;
+        let text = self.sources.text(span).unwrap_or_default();
+        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let end = text
             .char_indices()
-            .nth(60)
+            .nth(SHOWN)
             .map_or(text.len(), |(end, _)| end);
-        self.report(Finding::UnknownFunction(text[..shown].into()));
+        text[..end].into()
+    }
+
+    pub(super) fn unknown_call(&mut self, arguments: &[Argument], site: &Site) -> Traced<Value> {
+        let called = site.span.as_ref().map(|span| self.text_of_call(span));
+        self.report(Finding::UnknownFunction(
+            called.unwrap_or_else(|| "".into()),
+        ));
         if !self.follows_unknown_calls() {
             return Ok(Value::unfollowed());
         }
@@ -541,7 +562,14 @@ impl<P: PackageProvider> Tracer<'_, P> {
                     }
                     match self.frame_at.get(&key) {
                         Some(known) => *known,
-                        None => self.new_frame(key.clone(), owner, closure, site),
+                        None => self.new_frame(
+                            key.clone(),
+                            owner,
+                            closure.label.clone(),
+                            closure.environment,
+                            Some(&closure.code),
+                            site,
+                        ),
                     }
                 }
             }
@@ -568,7 +596,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
                 },
             })
             .collect::<Vec<_>>();
-        self.receive(id, closure, passed, &given);
+        self.receive(id, &closure.code.parameters, passed, &given);
         if let Some(dispatched) = dispatched {
             self.record_dispatch(id, dispatched);
         }
@@ -585,7 +613,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
             self.frames[id.0].above = self.frame;
             self.frames[id.0].site = site.clone();
             loop {
-                self.run_frame(id, closure, cover)?;
+                self.run_frame(id, Running::Function(&closure.code), cover)?;
                 if self.has_settled(id) {
                     break;
                 }
@@ -595,13 +623,8 @@ impl<P: PackageProvider> Tracer<'_, P> {
                 self.frame_at.entry(key).or_insert(id);
             }
         }
-        let noted = std::mem::take(&mut self.frames[id.0].noted);
-        self.environments.note_current_values_of(&noted);
-        self.frames[id.0].noted = noted;
-        self.environments
-            .note_call(id, self.frames[id.0].changed_at);
         let sources = given.len();
-        self.log_call(id, site.span.clone(), given);
+        let value = self.finished(id, site, given);
         if matches!(
             self.frames[id.0].arguments.as_deref(),
             Some([Argument {
@@ -613,32 +636,34 @@ impl<P: PackageProvider> Tracer<'_, P> {
                 self.log_use(id, position);
             }
         }
-        Ok(self.frames[id.0].returned.clone())
+        Ok(value)
     }
 
     fn new_frame(
         &mut self,
         key: FrameKey,
         owner: Owner,
-        closure: &Closure,
+        label: Atom,
+        parent: EnvironmentId,
+        code: Option<&FunctionCode>,
         site: &Site,
     ) -> FrameId {
         let id = FrameId(self.frames.len());
-        let environment = self
-            .environments
-            .at(Place::Frame(id), Some(closure.environment));
+        let environment = self.environments.at(Place::Frame(id), Some(parent));
+        let parameters = code.map_or(&[][..], |code| &code.parameters);
         let mut shared = BTreeSet::new();
-        names_kept_by_inner_code(&closure.code.body, &mut shared);
-        for parameter in &closure.code.parameters {
-            if let Some(default) = &parameter.default {
-                names_kept_by_inner_code(default, &mut shared);
-            }
+        for kept in code.map(|code| &code.body).into_iter().chain(
+            parameters
+                .iter()
+                .filter_map(|parameter| parameter.default.as_ref()),
+        ) {
+            names_kept_by_inner_code(kept, &mut shared);
         }
         self.environments.get_mut(environment).shared = shared;
         self.frames.push(Frame {
             callee: key.callee.clone(),
             owner,
-            label: closure.label.clone(),
+            label,
             environment,
             callers: Vec::new(),
             shows_callers: false,
@@ -653,11 +678,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
             assigned_before: BTreeSet::new(),
             on_exit: Vec::new(),
             dispatched: None,
-            first_parameter: closure
-                .code
-                .parameters
-                .first()
-                .map(|parameter| parameter.name.clone()),
+            first_parameter: parameters.first().map(|parameter| parameter.name.clone()),
             is_active: false,
             was_reentered: false,
             marks: Marks::default(),
@@ -678,7 +699,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
     fn receive(
         &mut self,
         id: FrameId,
-        closure: &Closure,
+        parameters: &[CodeParameter],
         passed: Vec<Argument>,
         given: &[Option<Given>],
     ) {
@@ -708,7 +729,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
         if self.frames[id.0].arguments.as_ref() == Some(&merged) {
             return;
         }
-        self.bind(id, &closure.code.parameters, &merged);
+        self.bind(id, parameters, &merged);
         self.frames[id.0].arguments = Some(merged);
         self.environments.change(environment);
     }
@@ -810,13 +831,62 @@ impl<P: PackageProvider> Tracer<'_, P> {
         }
     }
 
-    fn run_frame(&mut self, id: FrameId, closure: &Closure, cover: Cover) -> Traced<()> {
+    pub(super) fn call_on_unknown(
+        &mut self,
+        dispatch: &OnUnknownObject,
+        site: &Site,
+    ) -> Traced<Value> {
+        let key = FrameKey {
+            callee: Callee::OnUnknown(dispatch.clone()),
+            inputs: Inputs::Any,
+            dispatched: None,
+            cover: Cover::None,
+            is_certain: false,
+            caller: None,
+        };
+        let id = match self.frame_at.get(&key) {
+            Some(known) => *known,
+            None => self.new_frame(
+                key,
+                dispatch.owner,
+                dispatch.generic.clone(),
+                dispatch.scope,
+                None,
+                site,
+            ),
+        };
+        if self.may_reuse(id) {
+            self.count_marks(self.frames[id.0].marks);
+            self.frames[id.0].was_reentered |= self.frames[id.0].is_active;
+        } else {
+            self.frames[id.0].above = self.frame;
+            self.frames[id.0].site = site.clone();
+            loop {
+                self.run_frame(id, Running::OnUnknown(dispatch, site), Cover::None)?;
+                if self.has_settled(id) {
+                    break;
+                }
+            }
+        }
+        Ok(self.finished(id, site, Vec::new()))
+    }
+
+    fn finished(&mut self, id: FrameId, site: &Site, given: Vec<Option<Given>>) -> Value {
+        let noted = std::mem::take(&mut self.frames[id.0].noted);
+        self.environments.note_current_values_of(&noted);
+        self.frames[id.0].noted = noted;
+        self.environments
+            .note_call(id, self.frames[id.0].changed_at);
+        self.log_call(id, site.span.clone(), given);
+        self.frames[id.0].returned.clone()
+    }
+
+    fn run_frame(&mut self, id: FrameId, running: Running<'_>, cover: Cover) -> Traced<()> {
         self.runs += 1;
         let environment = self.frames[id.0].environment;
         let shared = &self.environments.get_mut(environment).shared;
-        let current = closure
-            .code
-            .parameters
+        let current = running
+            .parameters()
             .iter()
             .filter(|parameter| !shared.contains(&parameter.name))
             .map(|parameter| (parameter.name.clone(), Current::Argument))
@@ -848,14 +918,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
         let above = self.frame.replace(id);
         let site = self.site_running.take();
         self.stack.push(id);
-        let value = self.evaluate(&closure.code.body, environment)?;
-        if !value.is_impossible() {
-            self.leave_frame(id, &value);
-        }
-        self.cleanups += 1;
-        for code in self.frames[id.0].on_exit.clone() {
-            self.evaluate(&code, environment)?;
-        }
+        let ran = self.run_body(id, running, environment);
         self.stack.pop();
         self.site_running = site;
         self.frame = above;
@@ -867,10 +930,18 @@ impl<P: PackageProvider> Tracer<'_, P> {
         let marks = Marks {
             leaves_elsewhere: self.exits_elsewhere != exits.1,
             names_outside_classes: self.outside_classes_named != named,
-            is_a_name: false,
+            missing: Missing::Never,
         };
         self.exits = exits.0;
         let mut noted = self.environments.end_noting(outer_noted);
+        if let Err(stop) = ran {
+            let frame = &mut self.frames[id.0];
+            frame.is_active = false;
+            frame.checked_in = 0;
+            self.environments
+                .end_run(environment, frame.assigned_before.clone(), false);
+            return Err(stop);
+        }
         noted.settle_own(environment);
         let mut summary = self.summarize(&log);
         let frame = &mut self.frames[id.0];
@@ -896,6 +967,28 @@ impl<P: PackageProvider> Tracer<'_, P> {
         }
         self.environments
             .end_run(environment, assigned, assigns_otherwise);
+        Ok(())
+    }
+
+    fn run_body(
+        &mut self,
+        id: FrameId,
+        running: Running<'_>,
+        environment: EnvironmentId,
+    ) -> Traced<()> {
+        let value = match running {
+            Running::Function(code) => self.evaluate(&code.body, environment)?,
+            Running::OnUnknown(dispatch, site) => {
+                self.run_on_unknown(dispatch, environment, site)?
+            }
+        };
+        if !value.is_impossible() {
+            self.leave_frame(id, &value);
+        }
+        self.cleanups += 1;
+        for code in self.frames[id.0].on_exit.clone() {
+            self.evaluate(&code, environment)?;
+        }
         Ok(())
     }
 
@@ -1084,6 +1177,9 @@ impl<P: PackageProvider> Tracer<'_, P> {
 
     fn passed_by_do_call(&self, value: &Value, environment: EnvironmentId) -> Content {
         match value.parts() {
+            [Part::Code(Code::Name(name))] if !value.may_be_anything() && name.is_empty() => {
+                Content::Empty
+            }
             [Part::Code(code)] if !value.may_be_anything() => Content::Waiting(Arc::new(Promise {
                 code: code.clone(),
                 environment,

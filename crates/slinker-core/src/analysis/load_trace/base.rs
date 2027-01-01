@@ -3,11 +3,11 @@ use super::dispatch::{Fallback, Generic, dispatches_internally};
 use super::environment::{Argument, Content, EnvironmentId, Openness, Place, Promise};
 use super::evaluate::quoted;
 use super::value::{Contents, Object, Owner, Part, Truth, Value};
-use super::{Cover, Finding, Traced, Tracer};
+use super::{Attempt, Cover, Finding, Stop, Traced, Tracer};
 use crate::analysis::arguments::affects_or_reads_the_session;
 use crate::package::{
     Atom, BaseFunctionKind, BindingName, ClassName, ConstantArgument, ConstantCall, Evaluation,
-    KnownValue, NativeSafety, PackageId, PackageProvider, StoredValue, ValueData,
+    FixedObject, KnownValue, NativeSafety, PackageId, PackageProvider, StoredValue, ValueData,
 };
 use crate::syntax::code::{Code, CodeArgument, CodeCall};
 use std::collections::BTreeSet;
@@ -101,6 +101,7 @@ const ALWAYS_SHOWS_OUTPUT: [&str; 6] = [
 const APPLIED_ONE_BY_ONE: usize = 8;
 
 enum Routine {
+    Returns(FixedObject),
     Proven(Compiled),
     InUnprovenLibrary(PackageId),
     Unknown,
@@ -201,11 +202,14 @@ impl<P: PackageProvider> Tracer<'_, P> {
         };
         let mark = self.log.len();
         let named = self.outside_classes_named;
-        let value = self.follow(owner, name, arguments, caller, site, dispatched)?;
+        let value = self
+            .in_doubt(|tracer| tracer.follow(owner, name, arguments, caller, site, dispatched))?;
         if !self.found_since(mark) || self.outside_classes_named != named {
+            self.notice_findings(mark);
             return Ok(value);
         }
         self.withdraw_doubts(mark);
+        self.notice_findings(mark);
         Ok(summary)
     }
 
@@ -217,12 +221,64 @@ impl<P: PackageProvider> Tracer<'_, P> {
             return follow(self).map(Some);
         }
         let mark = self.log.len();
-        let value = follow(self)?;
-        if self.found_since(mark) {
-            self.withdraw_findings(mark);
-            return Ok(None);
+        let flows = self
+            .stack
+            .iter()
+            .map(|frame| self.frames[frame.0].environment)
+            .map(|environment| (environment, self.environments.flow_version(environment)))
+            .collect::<Vec<_>>();
+        let (handlers, cleanups) = (self.handlers, self.cleanups);
+        let alternatives = self.alternatives;
+        let exits = (self.exits, self.exits_elsewhere);
+        let named = self.outside_classes_named;
+        let outer = self.attempt.replace(Attempt::default());
+        let followed = follow(self);
+        self.attempt = outer;
+        match followed {
+            Err(Stop::Unclean) => {
+                self.log.truncate(mark);
+                (self.handlers, self.cleanups) = (handlers, cleanups);
+                self.alternatives = alternatives;
+                (self.exits, self.exits_elsewhere) = exits;
+                self.outside_classes_named = named;
+                self.dispatching = None;
+                for (environment, version) in flows {
+                    if self.environments.flow_version(environment) != version {
+                        self.environments.forget_flow(environment);
+                    }
+                }
+                Ok(None)
+            }
+            Err(stop) => Err(stop),
+            Ok(_) if self.found_since(mark) => {
+                self.withdraw_findings(mark);
+                Ok(None)
+            }
+            Ok(value) => Ok(Some(value)),
         }
-        Ok(Some(value))
+    }
+
+    pub(super) fn in_doubt(
+        &mut self,
+        follow: impl FnOnce(&mut Self) -> Traced<Value>,
+    ) -> Traced<Value> {
+        if let Some(attempt) = &mut self.attempt {
+            attempt.doubts += 1;
+        }
+        let value = follow(self)?;
+        if let Some(attempt) = &mut self.attempt {
+            attempt.doubts -= 1;
+        }
+        Ok(value)
+    }
+
+    pub(super) fn stop_if_unclean(&self) -> Traced<()> {
+        match self.attempt {
+            Some(Attempt {
+                is_unclean: true, ..
+            }) => Err(Stop::Unclean),
+            _ => Ok(()),
+        }
     }
 
     fn follow(
@@ -679,6 +735,12 @@ impl<P: PackageProvider> Tracer<'_, P> {
             Some(routine) if !has_package => self.routine_called(package, routine)?,
             _ => Routine::Unknown,
         };
+        if let Routine::Returns(object) = routine {
+            return Ok(match object {
+                FixedObject::MissingArgument => quoted(&Code::Name("".into())),
+                FixedObject::Null => Value::null(),
+            });
+        }
         let Routine::Proven(facts) = routine else {
             self.report(match routine {
                 Routine::InUnprovenLibrary(package) => {
@@ -759,6 +821,9 @@ impl<P: PackageProvider> Tracer<'_, P> {
                     .is_some_and(|routines| routines.names().contains(symbol.as_str()))
         });
         Ok(match (holders.next(), holders.next()) {
+            (Some(component), None) if component.fixed_results.contains_key(symbol.as_str()) => {
+                Routine::Returns(component.fixed_results[symbol.as_str()])
+            }
             (Some(component), None) => match &component.safety {
                 NativeSafety::Safe(facts) => Routine::Proven(Compiled {
                     session_effects: facts.session_effects.clone(),
@@ -1330,6 +1395,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
                 attributes: Value::impossible(),
             }))
             .into(),
+            Callee::OnUnknown(_) => Value::unknown(),
         }
     }
 
@@ -1359,7 +1425,14 @@ impl<P: PackageProvider> Tracer<'_, P> {
         found
     }
 
+    fn is_on_unknown(&self, frame: super::environment::FrameId) -> bool {
+        matches!(self.frames[frame.0].callee, Callee::OnUnknown(_))
+    }
+
     fn any_frame(&mut self) -> Value {
+        if self.stack.iter().any(|frame| self.is_on_unknown(*frame)) {
+            return Value::unknown();
+        }
         let mut running = self.stack.iter().copied().collect::<BTreeSet<_>>();
         let mut unvisited = running.iter().copied().collect::<Vec<_>>();
         while let Some(frame) = unvisited.pop() {
@@ -1399,6 +1472,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
             let mut callers = BTreeSet::new();
             for environment in environments {
                 match self.frame_of(environment) {
+                    Some(frame) if self.is_on_unknown(frame) => return Value::unknown(),
                     Some(frame) => callers.extend(self.callers_of(frame)),
                     None => {
                         callers.insert(self.global());
@@ -1406,6 +1480,13 @@ impl<P: PackageProvider> Tracer<'_, P> {
                 }
             }
             environments = callers;
+        }
+        let shows_a_stand_in = environments.iter().any(|environment| {
+            self.frame_of(*environment)
+                .is_some_and(|frame| self.is_on_unknown(frame))
+        });
+        if shows_a_stand_in {
+            return Value::unknown();
         }
         self.domain
             .join_all(environments.into_iter().map(Value::from))
@@ -1929,6 +2010,9 @@ impl<P: PackageProvider> Tracer<'_, P> {
             (Part::Installed(left_owner, left), Part::Installed(right_owner, right)) => {
                 ((left_owner, left) == (right_owner, right)).then_some(true)
             }
+            (Part::Code(Code::Name(left)), Part::Code(Code::Name(right))) => Some(left == right),
+            (Part::Code(Code::Name(_)), Part::Constant(_))
+            | (Part::Constant(_), Part::Code(Code::Name(_))) => Some(false),
             (Part::Function(_) | Part::Installed(..), Part::Constant(_) | Part::Plain)
             | (Part::Constant(_) | Part::Plain, Part::Function(_) | Part::Installed(..)) => {
                 Some(false)

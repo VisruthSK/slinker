@@ -16,7 +16,7 @@ use crate::package::{
 use crate::syntax::code::Code;
 use crate::syntax::{SourceKey, Sources, Span};
 use call::{Frame, FrameKey};
-use environment::{Argument, Environments, FrameId, Marks, Moment, Noted, Promise, Slot};
+use environment::{Argument, Environments, FrameId, Marks, Missing, Moment, Noted, Promise, Slot};
 use log::{Entry, EvaluationId, Summary};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
@@ -36,6 +36,13 @@ type Traced<T> = std::result::Result<T, Stop>;
 enum Stop {
     Failed(crate::Error),
     Restart,
+    Unclean,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct Attempt {
+    doubts: usize,
+    is_unclean: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -170,7 +177,7 @@ struct Tracer<'a, P: PackageProvider> {
     code: HashMap<(Owner, SourceKey, Atom), Option<Code>>,
     private_environments: HashMap<(PackageId, EnvironmentLabel), Arc<PrivateEnvironmentImage>>,
     looks_up_names: HashMap<(Owner, BindingName), bool>,
-    unfollowable_generics: HashSet<(Owner, Atom)>,
+    unfollowable: HashSet<dispatch::OnUnknownObject>,
     options: BTreeMap<Atom, Value>,
     any_option_may_be_set: bool,
     frames: Vec<Frame>,
@@ -195,6 +202,7 @@ struct Tracer<'a, P: PackageProvider> {
     alternatives: usize,
     exits_elsewhere: usize,
     outside_classes_named: usize,
+    attempt: Option<Attempt>,
 }
 
 impl<P: PackageProvider + Sync> AnalyzerState<P> {
@@ -234,6 +242,11 @@ impl<P: PackageProvider + Sync> AnalyzerState<P> {
             match tracer.settle_hooks(hooks) {
                 Ok(()) => return Ok(tracer.finish()),
                 Err(Stop::Failed(error)) => return Err(error),
+                Err(Stop::Unclean) => {
+                    return Err(crate::Error::Analysis(
+                        "the load trace gave up outside an attempt".into(),
+                    ));
+                }
                 Err(Stop::Restart) => {
                     classes = tracer.domain.0;
                     packages = tracer.found_packages;
@@ -277,7 +290,7 @@ impl<'a, P: PackageProvider> Tracer<'a, P> {
             code: HashMap::new(),
             private_environments: HashMap::new(),
             looks_up_names: HashMap::new(),
-            unfollowable_generics: HashSet::new(),
+            unfollowable: HashSet::new(),
             options: BTreeMap::new(),
             any_option_may_be_set: false,
             frames: Vec::new(),
@@ -302,6 +315,7 @@ impl<'a, P: PackageProvider> Tracer<'a, P> {
             alternatives: 0,
             exits_elsewhere: 0,
             outside_classes_named: 0,
+            attempt: None,
         })
     }
 
@@ -443,19 +457,24 @@ impl<'a, P: PackageProvider> Tracer<'a, P> {
         }
         if !self.is_evaluation_current(id) {
             self.evaluations[id.0].is_running = true;
-            loop {
-                self.evaluations[id.0].was_used_early = false;
-                let grew = self.evaluate_promise(id, promise)?;
-                if !(grew && self.evaluations[id.0].was_used_early) {
-                    break;
-                }
-            }
+            let settled = self.settle_evaluation(id, promise);
             self.evaluations[id.0].is_running = false;
+            settled?;
         }
         let noted = std::mem::take(&mut self.evaluations[id.0].noted);
         self.environments.note_all(&noted);
         self.evaluations[id.0].noted = noted;
         Ok(id)
+    }
+
+    fn settle_evaluation(&mut self, id: EvaluationId, promise: &Promise) -> Traced<()> {
+        loop {
+            self.evaluations[id.0].was_used_early = false;
+            let grew = self.evaluate_promise(id, promise)?;
+            if !(grew && self.evaluations[id.0].was_used_early) {
+                return Ok(());
+            }
+        }
     }
 
     fn is_evaluation_current(&mut self, id: EvaluationId) -> bool {
@@ -495,11 +514,16 @@ impl<'a, P: PackageProvider> Tracer<'a, P> {
         let cleanups = std::mem::take(&mut self.cleanups);
         let exits = (self.exits, self.exits_elsewhere);
         let named = self.outside_classes_named;
-        let value = self.evaluate(&promise.code, promise.environment)?;
+        let value = self.in_doubt(|tracer| tracer.evaluate(&promise.code, promise.environment));
         let marks = Marks {
             leaves_elsewhere: (self.exits, self.exits_elsewhere) != exits,
             names_outside_classes: self.outside_classes_named != named,
-            is_a_name: matches!(promise.code, Code::Name(_)),
+            missing: match &promise.code {
+                Code::Name(name) => {
+                    self.missing_under(name, promise.environment, &mut BTreeSet::new())
+                }
+                _ => Missing::Never,
+            },
         };
         (self.exits, self.exits_elsewhere) = exits;
         self.outside_classes_named = named;
@@ -513,6 +537,13 @@ impl<'a, P: PackageProvider> Tracer<'a, P> {
         if let Some(flow) = &mut self.environments.get_mut(promise.environment).flow {
             flow.promises_running -= 1;
         }
+        let value = match value {
+            Ok(value) => value,
+            Err(stop) => {
+                self.evaluations[id.0].checked_in = 0;
+                return Err(stop);
+            }
+        };
         let summary = self.summarize(&log);
         let evaluation = &mut self.evaluations[id.0];
         let value = self.domain.join(&evaluation.value, &value);

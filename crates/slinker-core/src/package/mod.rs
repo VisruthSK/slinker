@@ -20,7 +20,7 @@ pub use image::{
     ObjectKind, PackageImage, PrivateBindingImage, PrivateEnvironmentImage, UnsupportedObject,
 };
 pub use index::{
-    BindingNames, DataStorage, ExportMap, GenericSpec, ImportBinding, ImportSpec,
+    BindingNames, DataStorage, ExportMap, FixedObject, GenericSpec, ImportBinding, ImportSpec,
     LifecycleMetadata, NameLookup, NativeComponent, NativeFacts, NativeInterface, NativeLibrary,
     NativeObstacle, NativeRegistration, NativeRoutine, NativeRoutineSummary, NativeRoutines,
     NativeSafety, NativeSymbolBinding, PackageData, PackageIndex, S3Registration, S4Directives,

@@ -474,6 +474,10 @@ impl PackageStore {
         self.native_summaries.apply(&mut index);
         let mut components = std::mem::take(&mut index.dynlibs);
         for component in &mut components {
+            if let NativeLibrary::Loaded { library, .. } = &component.library {
+                component.fixed_results =
+                    crate::native::fixed_results(&package.location.root.join(library.as_str()));
+            }
             if matches!(component.safety, NativeSafety::Unproven(_))
                 && let NativeLibrary::Loaded { library, .. } = &component.library
             {

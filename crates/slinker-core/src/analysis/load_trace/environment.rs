@@ -53,10 +53,24 @@ pub(super) struct Slot {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(super) enum Missing {
+    #[default]
+    Never,
+    Always,
+    Sometimes,
+}
+
+impl Missing {
+    pub(super) fn or(self, other: Self) -> Self {
+        if self == other { self } else { Self::Sometimes }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(super) struct Marks {
     pub(super) leaves_elsewhere: bool,
     pub(super) names_outside_classes: bool,
-    pub(super) is_a_name: bool,
+    pub(super) missing: Missing,
 }
 
 impl Marks {
@@ -64,7 +78,7 @@ impl Marks {
         Self {
             leaves_elsewhere: self.leaves_elsewhere || other.leaves_elsewhere,
             names_outside_classes: self.names_outside_classes || other.names_outside_classes,
-            is_a_name: self.is_a_name || other.is_a_name,
+            missing: self.missing.or(other.missing),
         }
     }
 }
@@ -647,6 +661,19 @@ impl Environments {
         if let (Some(flow), Some(mut current)) = (&mut environment.flow, state.current) {
             current.retain(|name, _| !environment.shared.contains(name));
             flow.current = current;
+        }
+    }
+
+    pub(super) fn flow_version(&self, id: EnvironmentId) -> Option<u64> {
+        self.all[id.0].flow.as_ref().map(|flow| flow.version)
+    }
+
+    pub(super) fn forget_flow(&mut self, id: EnvironmentId) {
+        let environment = &mut self.all[id.0];
+        environment.assigned.clear();
+        if let Some(flow) = &mut environment.flow {
+            flow.current.clear();
+            flow.version += 1;
         }
     }
 

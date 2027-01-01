@@ -902,10 +902,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
                 })
                 .into()
             }
-            "levels" | "dim" | "dimnames" => {
-                let held = self.any_attribute(&first);
-                self.domain.join(&held, &Value::null())
-            }
+            "levels" | "dim" | "dimnames" => self.attribute_of(&first, name),
             "c" => self.combined(arguments)?,
             "unlist" => {
                 let held = self.everything_in(&first)?;

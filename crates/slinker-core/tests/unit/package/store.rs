@@ -154,6 +154,7 @@ fn package_index() -> PackageIndex {
             symbols: Vec::new(),
             library: NativeLibrary::Missing,
             safety: NativeSafety::Unproven(Vec::new()),
+            fixed_results: BTreeMap::new(),
         }],
         lifecycle: LifecycleMetadata::default(),
         binding_names: BindingNames::default(),

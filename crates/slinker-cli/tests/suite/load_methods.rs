@@ -166,10 +166,14 @@ fn a_function_given_by_name_runs_the_method() {
 #[test]
 fn a_value_from_another_package_runs_the_method_only_with_its_class() {
     assert_accepts("", "sapply(utils::head(list(1)), identity)");
-    assert_blocks_with(
+    assert_accepts(
         "",
         "sapply(utils::head(structure(list(1), class = 'noisy')), identity)",
-        "through .onLoad > head > head.default",
+    );
+    assert_blocks_with(
+        "",
+        "sapply(stats::setNames(structure(list(1), class = 'noisy'), 'a'), identity)",
+        "through .onLoad > sapply > as.list > as.list.noisy",
     );
 }
 
