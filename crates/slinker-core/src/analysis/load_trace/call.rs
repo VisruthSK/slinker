@@ -1,16 +1,18 @@
 use super::environment::{
-    Argument, Content, Current, EnvironmentId, Flow, FrameId, Openness, Place, Promise,
+    Argument, Content, Current, EnvironmentId, Flow, FrameId, Marks, Moment, Noted, Openness,
+    Place, Promise, Slot,
 };
+use super::log::{Entry, Given, Summary};
 use super::value::{Closure, Contents, Owner, Part, Value};
-use super::{Cover, Finding, GIVEN_UP_CALLS, Limited, Logged, Stop, TRACED_CALLS, Traced, Tracer};
-use crate::package::{Atom, BindingName, ClassName, KnownValue, PackageId, PackageProvider};
+use super::{Cover, Finding, Traced, Tracer};
+use crate::package::{Atom, BindingName, ClassName, PackageId, PackageProvider};
 use crate::syntax::Span;
 use crate::syntax::code::{Code, CodeArgument, CodeCall, CodeParameter, FunctionCode};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 const SEPARATE_RECURSIONS: usize = 2;
-const ROUTE_CONTEXT: usize = 3;
+const DISTINCT_INPUTS: usize = 64;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) struct Site {
@@ -48,25 +50,30 @@ pub(super) enum Callee {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-enum Shape {
+enum Fact {
+    Value(Value, Marks),
+    AnyNumberOf(Value),
+    Code(Arc<Promise>),
+    Empty,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum Inputs {
+    Exactly(Vec<(Option<Atom>, Fact)>),
     Any,
-    Constant(Arc<KnownValue>),
-    Plain,
-    Function(Callee),
-    Environment(EnvironmentId),
-    Classes(Vec<ClassName>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) struct FrameKey {
     callee: Callee,
-    arguments: Vec<(Option<Atom>, Vec<Shape>)>,
-    site: Site,
-    context: Vec<(Callee, Site)>,
-    below_itself: usize,
+    inputs: Inputs,
+    dispatched: Option<Dispatched>,
+    cover: Cover,
+    is_certain: bool,
+    caller: Option<EnvironmentId>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) struct Dispatched {
     pub(super) generic: Atom,
     pub(super) owner: Owner,
@@ -79,26 +86,31 @@ pub(super) struct Frame {
     pub(super) owner: Owner,
     pub(super) label: Atom,
     pub(super) environment: EnvironmentId,
-    pub(super) callers: Vec<EnvironmentId>,
-    pub(super) above: Option<FrameId>,
-    pub(super) called_at: Option<Span>,
-    pub(super) site: Site,
-    pub(super) arguments: Vec<Argument>,
-    pub(super) given: BTreeSet<Atom>,
+    callers: Vec<EnvironmentId>,
+    shows_callers: bool,
+    above: Option<FrameId>,
+    site: Site,
+    arguments: Option<Vec<Argument>>,
     pub(super) omitted: BTreeSet<Atom>,
-    pub(super) returned: Value,
-    pub(super) assigned_at_exits: Option<BTreeSet<Atom>>,
+    pub(super) given: Vec<Summary>,
+    pub(super) given_names: BTreeSet<Atom>,
+    returned: Value,
+    assigned_at_exits: Option<BTreeSet<Atom>>,
+    assigned_before: BTreeSet<Atom>,
     pub(super) on_exit: Vec<Code>,
     pub(super) dispatched: Option<Dispatched>,
     pub(super) first_parameter: Option<Atom>,
-    pub(super) was_merged: bool,
-    pub(super) pass: usize,
-    pub(super) is_active: bool,
-    leaves_elsewhere: bool,
-    names_outside_classes: bool,
-    ran_with_handlers: bool,
+    is_active: bool,
+    was_reentered: bool,
+    marks: Marks,
     pub(super) cover: Cover,
-    versions: Vec<(EnvironmentId, u64)>,
+    pub(super) log: Vec<Entry>,
+    pub(super) summary: Summary,
+    noted: Noted,
+    started_at: Moment,
+    changed_at: Moment,
+    checked_in: usize,
+    outdated_in: usize,
 }
 
 pub(super) struct Matched {
@@ -183,6 +195,10 @@ impl<P: PackageProvider> Tracer<'_, P> {
     pub(super) fn argument_value(&mut self, argument: &Argument) -> Traced<Value> {
         match &argument.content {
             Content::Waiting(promise) => self.force(promise),
+            Content::Passed(slot, value) => {
+                self.use_slot(*slot);
+                Ok(value.clone())
+            }
             Content::Known(value) | Content::AnyNumberOf(value) => Ok(value.clone()),
             Content::Empty => Ok(Value::impossible()),
         }
@@ -382,7 +398,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
                         }
                         self.environments
                             .open(environment, Openness::MayHoldAnything);
-                        let environment = self.environments.get(environment);
+                        let environment = self.environments.get_with_bindings(environment);
                         let held = environment
                             .bindings
                             .values()
@@ -417,58 +433,48 @@ impl<P: PackageProvider> Tracer<'_, P> {
         Ok(())
     }
 
-    fn shape(&self, content: &Content) -> Vec<Shape> {
-        let Content::Known(value) = content else {
-            return vec![Shape::Any];
-        };
-        if value.may_be_anything() {
-            return vec![Shape::Any];
-        }
-        let shapes = value
-            .parts()
-            .iter()
-            .map(|part| match part {
-                Part::Constant(value) => Some(Shape::Constant(Arc::clone(value))),
-                Part::Plain | Part::Unfollowed => Some(Shape::Plain),
-                Part::Function(closure) => Some(Shape::Function(Callee::Closure(
-                    Arc::clone(&closure.code),
-                    closure.environment,
-                ))),
-                Part::Installed(owner, name) => {
-                    Some(Shape::Function(Callee::Installed(*owner, name.clone())))
-                }
-                Part::Environment(environment) => Some(Shape::Environment(*environment)),
-                Part::Object(object) if !object.classes.is_empty() => {
-                    Some(Shape::Classes(object.classes.clone()))
-                }
-                Part::Object(_)
-                | Part::Inert(_)
-                | Part::RoutineAddress(_)
-                | Part::Code(_)
-                | Part::AnyCode => None,
-            })
-            .collect::<Option<Vec<_>>>();
-        shapes.unwrap_or_else(|| vec![Shape::Any])
+    pub(super) fn callers_of(&mut self, id: FrameId) -> Vec<EnvironmentId> {
+        let frame = &mut self.frames[id.0];
+        frame.shows_callers = true;
+        self.told_apart_by_caller.insert(frame.callee.clone());
+        let _ = self.environments.get(frame.environment);
+        frame.callers.clone()
     }
 
-    fn context(&self) -> Vec<(Callee, Site)> {
-        std::iter::successors(self.frame, |frame| self.frames[frame.0].above)
-            .take(ROUTE_CONTEXT)
-            .map(|frame| {
-                let frame = &self.frames[frame.0];
-                (frame.callee.clone(), frame.site.clone())
-            })
-            .collect()
+    pub(super) fn passed_to(&self, id: FrameId) -> &[Argument] {
+        let frame = &self.frames[id.0];
+        let _ = self.environments.get(frame.environment);
+        frame.arguments.as_deref().unwrap_or_default()
     }
 
     fn active_calls(&self, callee: &Callee, site: &Site) -> Vec<FrameId> {
         let is_base = matches!(callee, Callee::Installed(Owner::Base, _));
-        std::iter::successors(self.frame, |frame| self.frames[frame.0].above)
+        self.stack
+            .iter()
+            .rev()
+            .copied()
             .filter(|frame| {
                 let frame = &self.frames[frame.0];
                 frame.callee == *callee && (!is_base || frame.site == *site)
             })
             .collect()
+    }
+
+    fn inspects_arguments(&mut self, function: &FunctionCode) -> bool {
+        if let Some(known) = self.inspects_arguments.get(&function.span) {
+            return *known;
+        }
+        let mut names = BTreeSet::new();
+        all_names(&function.body, &mut names);
+        for parameter in &function.parameters {
+            if let Some(default) = &parameter.default {
+                all_names(default, &mut names);
+            }
+        }
+        let inspects = names.contains("substitute");
+        self.inspects_arguments
+            .insert(function.span.clone(), inspects);
+        inspects
     }
 
     #[expect(clippy::too_many_arguments)]
@@ -482,127 +488,319 @@ impl<P: PackageProvider> Tracer<'_, P> {
         site: &Site,
         dispatched: Option<Dispatched>,
     ) -> Traced<Value> {
-        let above = self.frame;
-        let active = self.active_calls(callee, site);
-        let repeated = active
-            .iter()
-            .copied()
-            .find(|frame| self.frames[frame.0].arguments == arguments);
-        let id = match repeated.or_else(|| {
-            (active.len() >= SEPARATE_RECURSIONS)
-                .then(|| active.first().copied())
-                .flatten()
-        }) {
-            Some(active) => active,
+        let inspects_arguments = self.inspects_arguments(&closure.code);
+        let mut facts = Vec::new();
+        let mut given = Vec::new();
+        for argument in arguments {
+            let (fact, source) = match &argument.content {
+                Content::Waiting(promise)
+                    if !inspects_arguments && may_run_early(&promise.code) =>
+                {
+                    self.alternatives += 1;
+                    let id = self.evaluated(promise)?;
+                    self.alternatives -= 1;
+                    let evaluated = &self.evaluations[id.0];
+                    (
+                        Fact::Value(evaluated.value.clone(), evaluated.marks),
+                        Some(Given::Evaluated(id)),
+                    )
+                }
+                Content::Waiting(promise) => (Fact::Code(Arc::clone(promise)), None),
+                Content::Passed(slot, value) => (
+                    Fact::Value(value.clone(), slot.marks),
+                    Some(Given::PassedOn(*slot)),
+                ),
+                Content::Known(value) => (Fact::Value(value.clone(), Marks::default()), None),
+                Content::AnyNumberOf(value) => (Fact::AnyNumberOf(value.clone()), None),
+                Content::Empty => (Fact::Empty, None),
+            };
+            facts.push((argument.name.clone(), fact));
+            given.push(source);
+        }
+        let cover = self.cover_of(callee);
+        let mut key = FrameKey {
+            callee: callee.clone(),
+            inputs: Inputs::Exactly(facts.clone()),
+            dispatched: dispatched.clone(),
+            cover,
+            is_certain: cover != Cover::None && (self.alternatives == 0 || cover != self.cover),
+            caller: self.told_apart_by_caller.contains(callee).then_some(caller),
+        };
+        let id = match self.frame_at.get(&key) {
+            Some(known) => *known,
             None => {
-                let key = FrameKey {
-                    callee: callee.clone(),
-                    arguments: arguments
-                        .iter()
-                        .map(|argument| (argument.name.clone(), self.shape(&argument.content)))
-                        .collect(),
-                    site: site.clone(),
-                    context: self.context(),
-                    below_itself: active.len(),
-                };
-                match self.frame_at.get(&key) {
-                    Some(known) => *known,
-                    None => {
-                        let id = FrameId(self.frames.len());
-                        let environment = self
-                            .environments
-                            .at(Place::Frame(id), Some(closure.environment));
-                        self.frames.push(Frame {
-                            callee: callee.clone(),
-                            owner,
-                            label: closure.label.clone(),
-                            environment,
-                            callers: Vec::new(),
-                            above,
-                            called_at: site.span.clone(),
-                            site: site.clone(),
-                            arguments: arguments.to_vec(),
-                            given: BTreeSet::new(),
-                            omitted: BTreeSet::new(),
-                            returned: Value::impossible(),
-                            assigned_at_exits: None,
-                            on_exit: Vec::new(),
-                            dispatched: None,
-                            first_parameter: closure
-                                .code
-                                .parameters
-                                .first()
-                                .map(|parameter| parameter.name.clone()),
-                            was_merged: false,
-                            pass: 0,
-                            is_active: false,
-                            leaves_elsewhere: false,
-                            names_outside_classes: false,
-                            ran_with_handlers: false,
-                            cover: Cover::None,
-                            versions: Vec::new(),
-                        });
-                        self.frame_at.insert(key, id);
-                        if self.frames.len() - self.given_up > TRACED_CALLS
-                            || self.given_up > GIVEN_UP_CALLS
-                        {
-                            self.frame = Some(id);
-                            return Err(Stop::TooLong {
-                                route: self.route(),
-                            });
-                        }
-                        id
+                let active = self.active_calls(callee, site);
+                let variants = self.variants.get(callee).copied().unwrap_or_default();
+                if active.len() >= SEPARATE_RECURSIONS {
+                    active[0]
+                } else {
+                    if variants >= DISTINCT_INPUTS {
+                        key.inputs = Inputs::Any;
+                        key.dispatched = None;
+                        key.caller = None;
+                    }
+                    match self.frame_at.get(&key) {
+                        Some(known) => *known,
+                        None => self.new_frame(key.clone(), owner, closure, site),
                     }
                 }
             }
         };
-        if !self.frames[id.0].is_active {
-            let is_below_itself = std::iter::successors(above, |frame| self.frames[frame.0].above)
-                .any(|frame| frame == id);
-            if !is_below_itself {
-                self.frames[id.0].above = above;
-            }
-        }
-        if !self.frames[id.0].callers.contains(&caller) {
-            self.changed |= !self.frames[id.0].callers.is_empty();
-            self.frames[id.0].callers.push(caller);
-        }
+        let passed = facts
+            .into_iter()
+            .zip(&given)
+            .enumerate()
+            .map(|(position, ((name, fact), given))| Argument {
+                name,
+                content: match (fact, given) {
+                    (Fact::Value(value, marks), Some(_)) => Content::Passed(
+                        Slot {
+                            frame: id,
+                            position,
+                            marks,
+                        },
+                        value,
+                    ),
+                    (Fact::Value(value, _), None) => Content::Known(value),
+                    (Fact::AnyNumberOf(value), _) => Content::AnyNumberOf(value),
+                    (Fact::Code(promise), _) => Content::Waiting(promise),
+                    (Fact::Empty, _) => Content::Empty,
+                },
+            })
+            .collect::<Vec<_>>();
+        self.receive(id, closure, passed, &given);
         if let Some(dispatched) = dispatched {
             self.record_dispatch(id, dispatched);
         }
-        self.bind(id, &closure.code.parameters, arguments);
-        let enclosing = self.flowing_enclosures(id);
-        let may_reuse = {
-            let frame = &self.frames[id.0];
-            frame.pass == self.pass
-                && (frame.is_active
-                    || (frame.ran_with_handlers || self.handlers == 0)
-                        && frame.cover == self.cover_of(callee))
-        };
-        if may_reuse {
-            if self.frames[id.0].leaves_elsewhere {
-                self.exits_elsewhere += 1;
+        if !self.frames[id.0].callers.contains(&caller) {
+            self.frames[id.0].callers.push(caller);
+            if self.frames[id.0].shows_callers && self.frames[id.0].callers.len() > 1 {
+                self.environments.change(self.frames[id.0].environment);
             }
-            self.outside_classes_named += usize::from(self.frames[id.0].names_outside_classes);
-            for (environment, version) in enclosing {
-                let ran_with = self.frames[id.0]
-                    .versions
-                    .iter()
-                    .find(|(known, _)| *known == environment)
-                    .map(|(_, version)| *version);
-                if ran_with != Some(version) {
-                    self.environments.share_all(environment);
+        }
+        if self.may_reuse(id) {
+            self.count_marks(self.frames[id.0].marks);
+            self.frames[id.0].was_reentered |= self.frames[id.0].is_active;
+        } else {
+            self.frames[id.0].above = self.frame;
+            self.frames[id.0].site = site.clone();
+            loop {
+                self.run_frame(id, closure, cover)?;
+                if self.has_settled(id) {
+                    break;
                 }
             }
-            return Ok(self.frames[id.0].returned.clone());
+            if self.told_apart_by_caller.contains(callee) && key.inputs != Inputs::Any {
+                key.caller = Some(caller);
+                self.frame_at.entry(key).or_insert(id);
+            }
         }
-        let is_platform = self.is_platform(owner);
-        if let Some(left) = &mut self.calls_left
-            && (is_platform || left.of == Limited::AllCalls)
+        let noted = std::mem::take(&mut self.frames[id.0].noted);
+        self.environments.note_current_values_of(&noted);
+        self.frames[id.0].noted = noted;
+        self.environments
+            .note_call(id, self.frames[id.0].changed_at);
+        let sources = given.len();
+        self.log_call(id, site.span.clone(), given);
+        if matches!(
+            self.frames[id.0].arguments.as_deref(),
+            Some([Argument {
+                content: Content::AnyNumberOf(_),
+                ..
+            }])
+        ) {
+            for position in 0..sources {
+                self.log_use(id, position);
+            }
+        }
+        Ok(self.frames[id.0].returned.clone())
+    }
+
+    fn new_frame(
+        &mut self,
+        key: FrameKey,
+        owner: Owner,
+        closure: &Closure,
+        site: &Site,
+    ) -> FrameId {
+        let id = FrameId(self.frames.len());
+        let environment = self
+            .environments
+            .at(Place::Frame(id), Some(closure.environment));
+        let mut shared = BTreeSet::new();
+        names_kept_by_inner_code(&closure.code.body, &mut shared);
+        for parameter in &closure.code.parameters {
+            if let Some(default) = &parameter.default {
+                names_kept_by_inner_code(default, &mut shared);
+            }
+        }
+        self.environments.get_mut(environment).shared = shared;
+        self.frames.push(Frame {
+            callee: key.callee.clone(),
+            owner,
+            label: closure.label.clone(),
+            environment,
+            callers: Vec::new(),
+            shows_callers: false,
+            above: self.frame,
+            site: site.clone(),
+            arguments: None,
+            omitted: BTreeSet::new(),
+            given: Vec::new(),
+            given_names: BTreeSet::new(),
+            returned: Value::impossible(),
+            assigned_at_exits: None,
+            assigned_before: BTreeSet::new(),
+            on_exit: Vec::new(),
+            dispatched: None,
+            first_parameter: closure
+                .code
+                .parameters
+                .first()
+                .map(|parameter| parameter.name.clone()),
+            is_active: false,
+            was_reentered: false,
+            marks: Marks::default(),
+            cover: key.cover,
+            log: Vec::new(),
+            summary: Summary::default(),
+            noted: Noted::default(),
+            started_at: 0,
+            changed_at: 0,
+            checked_in: 0,
+            outdated_in: 0,
+        });
+        *self.variants.entry(key.callee.clone()).or_default() += 1;
+        self.frame_at.insert(key, id);
+        id
+    }
+
+    fn receive(
+        &mut self,
+        id: FrameId,
+        closure: &Closure,
+        passed: Vec<Argument>,
+        given: &[Option<Given>],
+    ) {
+        let environment = self.frames[id.0].environment;
+        let summaries = given
+            .iter()
+            .map(|given| given.map(|given| self.summary_of_given(given)))
+            .collect::<Vec<_>>();
+        let known = &mut self.frames[id.0].given;
+        if known.len() < summaries.len() {
+            known.resize(summaries.len(), Summary::default());
+        }
+        let mut finds_more = false;
+        for (known, new) in known.iter_mut().zip(summaries) {
+            let joined = known.or(new.unwrap_or_default());
+            finds_more |= joined != *known;
+            *known = joined;
+        }
+        if finds_more {
+            self.environments.change(environment);
+        }
+        let merged = match &self.frames[id.0].arguments {
+            Some(known) if *known == passed => return,
+            Some(known) => self.joined_arguments(known, &passed),
+            None => passed,
+        };
+        if self.frames[id.0].arguments.as_ref() == Some(&merged) {
+            return;
+        }
+        self.bind(id, &closure.code.parameters, &merged);
+        self.frames[id.0].arguments = Some(merged);
+        self.environments.change(environment);
+    }
+
+    fn joined_arguments(&self, known: &[Argument], new: &[Argument]) -> Vec<Argument> {
+        let held = |argument: &Argument| match &argument.content {
+            Content::Passed(_, value) | Content::Known(value) | Content::AnyNumberOf(value) => {
+                value.clone()
+            }
+            Content::Waiting(_) => Value::unknown(),
+            Content::Empty => Value::impossible(),
+        };
+        let pairs = known
+            .iter()
+            .zip(new)
+            .map(|(known, new)| {
+                let content = match (&known.content, &new.content) {
+                    (known, new) if known == new => known.clone(),
+                    (Content::Passed(left, _), Content::Passed(right, _)) => Content::Passed(
+                        Slot {
+                            marks: left.marks.or(right.marks),
+                            ..*left
+                        },
+                        self.domain.join(&held(known), &held(new)),
+                    ),
+                    (Content::Passed(slot, _), Content::Known(_))
+                    | (Content::Known(_), Content::Passed(slot, _)) => {
+                        Content::Passed(*slot, self.domain.join(&held(known), &held(new)))
+                    }
+                    (Content::Known(_), Content::Known(_)) => {
+                        Content::Known(self.domain.join(&held(known), &held(new)))
+                    }
+                    _ => return None,
+                };
+                (known.name == new.name).then(|| Argument {
+                    name: known.name.clone(),
+                    content,
+                })
+            })
+            .collect::<Option<Vec<_>>>();
+        match pairs {
+            Some(pairs) if known.len() == new.len() => pairs,
+            _ => vec![Argument::any_number_of(
+                self.domain.join_all(known.iter().chain(new).map(held)),
+            )],
+        }
+    }
+
+    fn may_reuse(&mut self, id: FrameId) -> bool {
+        let frame = &self.frames[id.0];
+        frame.is_active || self.is_current(id) && self.has_settled(id)
+    }
+
+    fn has_settled(&self, id: FrameId) -> bool {
+        let frame = &self.frames[id.0];
+        self.environments.are_unchanged(&frame.noted)
+            && frame
+                .noted
+                .calls
+                .get(&id)
+                .is_none_or(|changed_at| *changed_at >= frame.changed_at)
+    }
+
+    fn is_current(&mut self, id: FrameId) -> bool {
+        let frame = &mut self.frames[id.0];
+        if frame.is_active || frame.checked_in == self.pass {
+            return true;
+        }
+        if frame.checked_in == 0
+            || frame.outdated_in == self.pass
+            || frame.started_at < self.everything_changed_at
+            || !self.environments.are_unchanged(&frame.noted)
         {
-            left.count = left.count.checked_sub(1).ok_or(Stop::PlatformTooLong)?;
+            frame.outdated_in = self.pass;
+            return false;
         }
-        self.run_frame(id, closure, enclosing)
+        let checked_in = std::mem::replace(&mut frame.checked_in, self.pass);
+        let noted = std::mem::take(&mut frame.noted);
+        let is_current = self.are_calls_current(&noted);
+        let frame = &mut self.frames[id.0];
+        frame.noted = noted;
+        if !is_current {
+            frame.checked_in = checked_in;
+            frame.outdated_in = self.pass;
+        }
+        is_current
+    }
+
+    pub(super) fn are_calls_current(&mut self, noted: &Noted) -> bool {
+        noted.calls.iter().all(|(called, changed_at)| {
+            self.frames[called.0].changed_at <= *changed_at && self.is_current(*called)
+        })
     }
 
     pub(super) fn is_platform(&self, owner: Owner) -> bool {
@@ -612,94 +810,100 @@ impl<P: PackageProvider> Tracer<'_, P> {
         }
     }
 
-    fn run_frame(
-        &mut self,
-        id: FrameId,
-        closure: &Closure,
-        enclosing: Vec<(EnvironmentId, u64)>,
-    ) -> Traced<Value> {
+    fn run_frame(&mut self, id: FrameId, closure: &Closure, cover: Cover) -> Traced<()> {
+        self.runs += 1;
         let environment = self.frames[id.0].environment;
-        let parameters = &closure.code.parameters;
-        if self.frames[id.0].pass == 0 {
-            let mut shared = BTreeSet::new();
-            names_kept_by_inner_code(&closure.code.body, &mut shared);
-            for parameter in parameters {
-                if let Some(default) = &parameter.default {
-                    names_kept_by_inner_code(default, &mut shared);
-                }
-            }
-            self.environments.get_mut(environment).shared.extend(shared);
-        }
-        {
-            let held = self.environments.get_mut(environment);
-            held.assigned.clear();
-            held.flow = Some(Flow {
-                current: parameters
-                    .iter()
-                    .filter(|parameter| !held.shared.contains(&parameter.name))
-                    .map(|parameter| (parameter.name.clone(), Current::Argument))
-                    .collect(),
+        let shared = &self.environments.get_mut(environment).shared;
+        let current = closure
+            .code
+            .parameters
+            .iter()
+            .filter(|parameter| !shared.contains(&parameter.name))
+            .map(|parameter| (parameter.name.clone(), Current::Argument))
+            .collect();
+        self.environments.start_run(
+            environment,
+            Flow {
+                current,
                 version: 0,
                 promises_running: 0,
-            });
-        }
+            },
+        );
+        let started_at = self.environments.now();
+        let outer_noted = self.environments.begin_noting();
         let frame = &mut self.frames[id.0];
-        frame.versions = enclosing;
-        frame.pass = self.pass;
         frame.is_active = true;
-        frame.ran_with_handlers = self.handlers > 0;
         frame.assigned_at_exits = None;
         frame.on_exit.clear();
-        self.log.push(Logged::Frame(id));
-        let callee = frame.callee.clone();
-        let cover = self.cover_of(&callee);
-        self.frames[id.0].cover = cover;
         let outer_cover = std::mem::replace(&mut self.cover, cover);
         let outer_alternatives = self.alternatives;
         if cover != outer_cover {
             self.alternatives = 0;
         }
-        let elsewhere = self.exits_elsewhere;
+        let outer_log = std::mem::take(&mut self.log);
+        let handlers = std::mem::take(&mut self.handlers);
+        let cleanups = std::mem::take(&mut self.cleanups);
+        let exits = (self.exits, self.exits_elsewhere);
         let named = self.outside_classes_named;
         let above = self.frame.replace(id);
         let site = self.site_running.take();
-        let exits = self.exits;
-        let outcome = self.evaluate(&closure.code.body, environment);
-        let finished = outcome.and_then(|value| {
-            if !value.is_impossible() {
-                self.leave_frame(id, &value);
-            }
-            let cleanups = self.frames[id.0].on_exit.clone();
-            self.cleanups += 1;
-            for code in cleanups {
-                self.evaluate(&code, environment)?;
-            }
-            self.cleanups -= 1;
-            Ok(())
-        });
-        self.exits = exits;
+        self.stack.push(id);
+        let value = self.evaluate(&closure.code.body, environment)?;
+        if !value.is_impossible() {
+            self.leave_frame(id, &value);
+        }
+        self.cleanups += 1;
+        for code in self.frames[id.0].on_exit.clone() {
+            self.evaluate(&code, environment)?;
+        }
+        self.stack.pop();
         self.site_running = site;
         self.frame = above;
+        self.cleanups = cleanups;
+        self.handlers = handlers;
+        let log = std::mem::replace(&mut self.log, outer_log);
         self.cover = outer_cover;
         self.alternatives = outer_alternatives;
-        self.frames[id.0].leaves_elsewhere = self.exits_elsewhere != elsewhere;
-        self.frames[id.0].names_outside_classes = self.outside_classes_named != named;
-        self.frames[id.0].is_active = false;
-        let held = self.environments.get_mut(environment);
-        held.flow = None;
-        held.assigned = self.frames[id.0]
-            .assigned_at_exits
-            .take()
-            .unwrap_or_default();
-        finished?;
-        Ok(self.frames[id.0].returned.clone())
+        let marks = Marks {
+            leaves_elsewhere: self.exits_elsewhere != exits.1,
+            names_outside_classes: self.outside_classes_named != named,
+            is_a_name: false,
+        };
+        self.exits = exits.0;
+        let mut noted = self.environments.end_noting(outer_noted);
+        noted.settle_own(environment);
+        let mut summary = self.summarize(&log);
+        let frame = &mut self.frames[id.0];
+        let mut marks = marks;
+        if frame.was_reentered {
+            marks = marks.or(frame.marks);
+            summary = summary.or(frame.summary);
+        }
+        let differs = marks != frame.marks || summary != frame.summary;
+        frame.marks = marks;
+        frame.summary = summary;
+        frame.log = log;
+        frame.noted = noted;
+        frame.started_at = started_at;
+        frame.checked_in = self.pass;
+        frame.outdated_in = 0;
+        frame.is_active = false;
+        let assigned = frame.assigned_at_exits.take().unwrap_or_default();
+        let assigns_otherwise = assigned != frame.assigned_before;
+        frame.assigned_before.clone_from(&assigned);
+        if differs {
+            frame.changed_at = self.environments.advance();
+        }
+        self.environments
+            .end_run(environment, assigned, assigns_otherwise);
+        Ok(())
     }
 
     pub(super) fn leave_frame(&mut self, id: FrameId, value: &Value) {
         let joined = self.domain.join(&self.frames[id.0].returned, value);
         if !joined.is_same_as(&self.frames[id.0].returned) {
             self.frames[id.0].returned = joined;
-            self.changed = true;
+            self.frames[id.0].changed_at = self.environments.advance();
         }
         let assigned = &self
             .environments
@@ -737,13 +941,9 @@ impl<P: PackageProvider> Tracer<'_, P> {
 
     fn record_dispatch(&mut self, id: FrameId, new: Dispatched) {
         let environment = self.frames[id.0].environment;
-        self.environments
-            .describe_dispatch(&self.domain, environment, &new.generic);
         let merged = match &self.frames[id.0].dispatched {
-            None => {
-                self.frames[id.0].dispatched = Some(new);
-                return;
-            }
+            None => new,
+            Some(known) if *known == new => return,
             Some(known) => Dispatched {
                 generic: known.generic.clone(),
                 owner: known.owner,
@@ -754,24 +954,13 @@ impl<P: PackageProvider> Tracer<'_, P> {
                     .filter(|remaining| Some(remaining) == new.remaining.as_ref()),
             },
         };
-        self.frames[id.0].dispatched = Some(merged);
-    }
-
-    fn flowing_enclosures(&self, id: FrameId) -> Vec<(EnvironmentId, u64)> {
-        let above =
-            std::iter::successors(self.frames[id.0].above, |frame| self.frames[frame.0].above)
-                .map(|frame| self.frames[frame.0].environment);
+        if self.frames[id.0].dispatched.as_ref() == Some(&merged) {
+            return;
+        }
         self.environments
-            .ancestors(self.frames[id.0].environment)
-            .skip(1)
-            .chain(above)
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .filter_map(|environment| {
-                let flow = self.environments.get(environment).flow.as_ref()?;
-                Some((environment, flow.version))
-            })
-            .collect()
+            .describe_dispatch(&self.domain, environment, &merged.generic);
+        self.frames[id.0].dispatched = Some(merged);
+        self.environments.change(environment);
     }
 
     fn bind(&mut self, id: FrameId, parameters: &[CodeParameter], arguments: &[Argument]) {
@@ -786,10 +975,6 @@ impl<P: PackageProvider> Tracer<'_, P> {
             dots.extend(matched.spread.clone().map(Argument::any_number_of));
             self.bind_dots(environment, dots);
         }
-        if self.frames[id.0].arguments != arguments {
-            self.frames[id.0].was_merged = true;
-        }
-        self.frames[id.0].arguments = arguments.to_vec();
         for parameter in parameters {
             let name = &parameter.name;
             if name == "..." {
@@ -802,7 +987,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
             if let Some(argument) = given {
                 self.environments
                     .bind_argument(&self.domain, environment, name, &argument.content);
-                self.frames[id.0].given.insert(name.clone());
+                self.frames[id.0].given_names.insert(name.clone());
                 continue;
             }
             if let Some(spread) = &matched.spread {
@@ -812,7 +997,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
                     name,
                     &Content::Known(spread.clone()),
                 );
-                self.frames[id.0].given.insert(name.clone());
+                self.frames[id.0].given_names.insert(name.clone());
             }
             self.frames[id.0].omitted.insert(name.clone());
             match &parameter.default {
@@ -832,43 +1017,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
     }
 
     fn bind_dots(&mut self, environment: EnvironmentId, dots: Vec<Argument>) {
-        let known = self.environments.get(environment).dots.clone();
-        let merged = match known {
-            None => dots,
-            Some(known) if known == dots => return,
-            Some(known) => {
-                let mut value = Value::impossible();
-                for argument in known.iter().chain(&dots) {
-                    let held = match &argument.content {
-                        Content::Known(value) | Content::AnyNumberOf(value) => value.clone(),
-                        Content::Waiting(promise) => self
-                            .forced_before
-                            .iter()
-                            .filter(|((known, ..), _)| known == promise)
-                            .map(|(_, value)| value.clone())
-                            .fold(Value::impossible(), |joined, value| {
-                                self.domain.join(&joined, &value)
-                            }),
-                        Content::Empty => Value::impossible(),
-                    };
-                    value = self.domain.join(&value, &held);
-                }
-                let waiting = known
-                    .iter()
-                    .chain(&dots)
-                    .any(|argument| matches!(argument.content, Content::Waiting(_)));
-                if waiting {
-                    value = Value::unknown();
-                }
-                let merged = vec![Argument::any_number_of(value)];
-                if known == merged {
-                    return;
-                }
-                self.environments.changed = true;
-                merged
-            }
-        };
-        self.environments.get_mut(environment).dots = Some(merged);
+        self.environments.get_mut(environment).dots = Some(dots);
     }
 
     pub(super) fn list_arguments(
@@ -942,6 +1091,44 @@ impl<P: PackageProvider> Tracer<'_, P> {
             })),
             _ => Content::Known(self.evaluated_later(value.clone())),
         }
+    }
+}
+
+fn may_run_early(code: &Code) -> bool {
+    const CHANGES_THE_CALLER: [&str; 20] = [
+        "<-",
+        "<<-",
+        "=",
+        "->",
+        "assign",
+        "attr<-",
+        "break",
+        "delayedAssign",
+        "eval",
+        "evalq",
+        "for",
+        "makeActiveBinding",
+        "missing",
+        "next",
+        "on.exit",
+        "remove",
+        "return",
+        "rm",
+        "substitute",
+        "sys.function",
+    ];
+    match code {
+        Code::Call(call) => {
+            !matches!(&call.function, Code::Name(name) | Code::Character(Some(name))
+                if CHANGES_THE_CALLER.contains(&name.as_str()))
+                && may_run_early(&call.function)
+                && call
+                    .arguments
+                    .iter()
+                    .filter_map(|argument| argument.value.as_ref())
+                    .all(may_run_early)
+        }
+        _ => true,
     }
 }
 

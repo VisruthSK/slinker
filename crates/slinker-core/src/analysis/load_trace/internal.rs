@@ -691,7 +691,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
     }
 
     pub(super) fn names_bound_in(&self, environment: EnvironmentId) -> Option<BTreeSet<Atom>> {
-        let held = self.environments.get(environment);
+        let held = self.environments.get_with_bindings(environment);
         let mut names = held.bindings.keys().cloned().collect::<BTreeSet<_>>();
         match &held.place {
             Place::Namespace(_) | Place::Base | Place::Outside => return None,
@@ -989,14 +989,13 @@ impl<P: PackageProvider> Tracer<'_, P> {
         let Some(frame) = self.frame_of(caller) else {
             return Value::plain();
         };
-        let arguments = &self.frames[frame.0].arguments;
-        let is_open = self.frames[frame.0].was_merged
-            || arguments.iter().any(|argument| {
-                matches!(
-                    argument.content,
-                    super::environment::Content::AnyNumberOf(_)
-                )
-            });
+        let arguments = self.passed_to(frame);
+        let is_open = arguments.iter().any(|argument| {
+            matches!(
+                argument.content,
+                super::environment::Content::AnyNumberOf(_)
+            )
+        });
         match i32::try_from(arguments.len()) {
             Ok(count) if !is_open => integer(count),
             _ => Value::plain(),

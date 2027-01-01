@@ -712,8 +712,8 @@ impl<P: PackageProvider> Tracer<'_, P> {
             self.report(Finding::UnknownFunction("NextMethod()".into()));
             return Ok(self.unfollowed());
         };
-        let callers = self.frames[id.0].callers.clone();
-        let mut arguments = self.frames[id.0].arguments.clone();
+        let callers = self.callers_of(id);
+        let mut arguments = self.passed_to(id).to_vec();
         for argument in extra {
             let known = argument.name.as_ref().and_then(|name| {
                 arguments
@@ -816,7 +816,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
                             function: functions.clone(),
                         },
                     );
-                    self.changed = true;
+                    self.everything_changed();
                 }
                 if is_new {
                     self.domain.0.insert(class);

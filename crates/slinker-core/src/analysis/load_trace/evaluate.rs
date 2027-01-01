@@ -3,7 +3,7 @@ use super::dispatch::{Fallback, Generic};
 use super::environment::{Argument, Content, Current, EnvironmentId, FrameId, Openness, Place};
 use super::stored::constant_code;
 use super::value::{Closure, Contents, Object, Owner, Part, Truth, Value};
-use super::{Finding, Stop, TRACED_STEPS, Traced, Tracer};
+use super::{Finding, Traced, Tracer};
 use crate::package::{Atom, KnownValue, PackageProvider, ValueData};
 use crate::syntax::code::{Code, CodeArgument, CodeCall};
 use std::collections::{BTreeMap, BTreeSet};
@@ -13,12 +13,6 @@ const SUBSTITUTIONS: usize = 12;
 
 impl<P: PackageProvider> Tracer<'_, P> {
     pub(super) fn evaluate(&mut self, code: &Code, environment: EnvironmentId) -> Traced<Value> {
-        self.steps += 1;
-        if self.steps > TRACED_STEPS {
-            return Err(Stop::TooLong {
-                route: self.route(),
-            });
-        }
         match code {
             Code::Null => Ok(Value::null()),
             Code::Logical(value) => Ok(plain(ValueData::Logical(vec![*value]))),
@@ -353,7 +347,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
             && (self.exits, self.exits_elsewhere) == exits
             && self.handlers == 0
         {
-            self.forget_failed_branch(mark);
+            self.mark_failed(mark);
         }
         Ok(value)
     }
@@ -440,7 +434,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
                 Value::logical(dots.is_empty())
             };
         }
-        if !frame.given.contains(name) {
+        if !frame.given_names.contains(name) {
             return Value::logical(true);
         }
         let binding = self.environments.get(frame.environment).bindings.get(name);
@@ -449,6 +443,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
                 .promises
                 .iter()
                 .any(|promise| matches!(promise.code, Code::Name(_)))
+                || binding.slots.iter().any(|slot| slot.marks.is_a_name)
         });
         if passes_a_name || frame.omitted.contains(name) {
             Value::either()
@@ -572,12 +567,12 @@ impl<P: PackageProvider> Tracer<'_, P> {
             self.leave_frame(id, &value);
             return Ok(Value::impossible());
         };
-        let passed = self.frames[id.0].arguments.clone();
+        let passed = self.passed_to(id).to_vec();
         let object = match matched.given.get("object") {
             Some(object) => self.argument_value(&object.clone())?,
             None => self.dispatched_object(id)?,
         };
-        let callers = self.frames[id.0].callers.clone();
+        let callers = self.callers_of(id);
         let owner = self.owner_of(environment);
         self.exits += 1;
         for caller in callers {
@@ -928,13 +923,16 @@ impl<P: PackageProvider> Tracer<'_, P> {
     }
 
     fn codes_bound_to(&self, environment: EnvironmentId, name: &Atom) -> Option<Vec<Code>> {
-        let held = self.environments.get(environment);
+        let current = self.environments.current_value(environment, name);
+        let held = self.environments.get_with_bindings(environment);
         let Some(binding) = held.bindings.get(name) else {
             return Some(Vec::new());
         };
-        let current = held.flow.as_ref().and_then(|flow| flow.current.get(name));
+        if !binding.slots.is_empty() {
+            return None;
+        }
         let value = match current {
-            Some(Current::Value(value)) => return Some(vec![code_held_by(value)?]),
+            Some(Current::Value(value)) => return Some(vec![code_held_by(&value)?]),
             Some(Current::Argument) => &binding.argument,
             None => &binding.value,
         };

@@ -585,15 +585,15 @@ impl<P: PackageProvider> Tracer<'_, P> {
             Place::Global | Place::Empty | Place::Frame(_) | Place::Created(..) => None,
         };
         let computed = self.run_active_binding(environment, name, &[])?;
-        let held = self.environments.get(environment);
-        if held.openness == Openness::MayHoldAnything {
+        if self.environments.get(environment).openness == Openness::MayHoldAnything {
             return Ok(Some(Value::unknown()));
         }
+        let current = self.environments.current_value(environment, name);
+        let held = match current {
+            Some(_) => self.environments.get(environment),
+            None => self.environments.get_with_bindings(environment),
+        };
         let unnamed = held.under_unknown_names.clone();
-        let current = held
-            .flow
-            .as_ref()
-            .and_then(|flow| flow.current.get(name).cloned());
         let binding = held.bindings.get(name).cloned();
         let value = match (current, binding) {
             (Some(super::environment::Current::Value(value)), _) => Some(value),
@@ -637,6 +637,9 @@ impl<P: PackageProvider> Tracer<'_, P> {
         } else {
             binding.argument.clone()
         };
+        for slot in &binding.slots {
+            self.use_slot(*slot);
+        }
         for promise in &binding.promises {
             let forced = self.force(promise)?;
             value = self.domain.join(&value, &forced);
@@ -651,7 +654,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
         }
         match held.place {
             Place::Frame(_) | Place::Created(..) => {
-                held.assigned.contains(name)
+                self.environments.is_assigned(environment, name)
                     || held
                         .bindings
                         .get(name)
@@ -754,7 +757,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
         match &argument.content {
             Content::Waiting(promise) => Some(promise.code.clone()),
             Content::Known(value) => constant_code(value.sole_constant()?),
-            Content::AnyNumberOf(_) | Content::Empty => None,
+            Content::Passed(..) | Content::AnyNumberOf(_) | Content::Empty => None,
         }
     }
 }

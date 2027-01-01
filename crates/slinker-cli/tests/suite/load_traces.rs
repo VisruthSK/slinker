@@ -158,21 +158,55 @@ fn effects_before_an_uncaught_error_do_not_count_and_cleanup_does() {
     );
 }
 
+fn steps(last: &str) -> String {
+    let steps = (0..8).map(|depth| {
+        let call = format!("step{}(); ", depth + 1);
+        format!("step{depth} <- function() {{ {} }}\n", call.repeat(10))
+    });
+    steps.chain([last.to_owned()]).collect()
+}
+
 #[test]
-fn a_trace_that_gets_too_long_blocks_and_names_its_route() {
-    let functions = (0..8)
-        .map(|depth| {
-            format!(
-                "step{depth} <- function() {{ {calls} }}\n",
-                calls = format!("step{}(); ", depth + 1).repeat(10)
-            )
-        })
-        .collect::<String>();
-    assert_blocks(
-        &format!("{functions}step8 <- function() NULL"),
+fn a_hook_of_many_repeated_calls_is_traced_to_its_end() {
+    assert_accepted(
+        &steps("step8 <- function() state$seen <- 'done'"),
         "step0()",
-        "through .onLoad > step0",
+        "'done'",
     );
+    assert_blocks(
+        &steps("step8 <- function() loud()"),
+        "step0()",
+        "through .onLoad > step0 > step1",
+    );
+}
+
+#[test]
+fn a_recursion_and_a_growing_value_are_traced_to_their_end() {
+    let count = "count <- function(n, text) if (n > 20) state$seen <- nchar(text) else count(n + 1, paste0(text, 'a'))";
+    assert_accepted(count, "count(1, '')", "20L");
+    let grow = "grow <- function() { held <- list(); for (i in 1:30) held <- list(held, i); state$seen <- length(held) }";
+    assert_accepted(grow, "grow()", "2L");
+    let noisy = "count <- function(n) if (n > 20) loud() else count(n + 1)";
+    assert_blocks(noisy, "count(1)", RUNS_CAT);
+}
+
+#[cfg(feature = "profile")]
+#[test]
+fn a_function_is_traced_once_for_each_set_of_inputs() {
+    let functions = format!(
+        "{}wrap <- function(x) keep(x)\nkeep <- function(x) state$seen <- x\n",
+        steps("step8 <- function() NULL\n")
+    );
+    let calls = "wrap('a'); ".repeat(20) + &"wrap('b'); ".repeat(20);
+    let fixture = fixture(&functions, &format!("step0(); {calls}"));
+    let trace = fixture.output().with_extension("json");
+    let result = fixture.build_with_variable("SLINKER_LOAD_TRACE", &trace);
+    assert_success(&result, "the repeated calls");
+    let trace = std::fs::read_to_string(trace).expect("the load trace");
+    let trace: serde_json::Value = serde_json::from_str(&trace).expect("the load trace as JSON");
+    let count = |field: &str| trace[field].as_u64().expect("a count");
+    assert_eq!(count("distinct_inputs"), 14);
+    assert!(count("runs") <= 3 * count("distinct_inputs"), "{trace}");
 }
 
 #[test]

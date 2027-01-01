@@ -15,13 +15,13 @@ pub(super) enum Owner {
     Package(PackageId),
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub(super) struct Value {
     parts: Vec<Part>,
     unknown: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Part {
     Constant(Arc<KnownValue>),
     Code(Code),
@@ -36,14 +36,14 @@ pub(super) enum Part {
     Unfollowed,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) struct Object {
     pub(super) classes: Vec<ClassName>,
     pub(super) contents: Contents,
     pub(super) attributes: Value,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Contents {
     Ordered(Vec<(Option<Atom>, Value)>),
     Mixed {
@@ -53,7 +53,7 @@ pub(super) enum Contents {
     Unlisted(Value),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) struct Closure {
     pub(super) code: Arc<FunctionCode>,
     pub(super) environment: EnvironmentId,

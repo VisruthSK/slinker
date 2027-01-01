@@ -3,7 +3,7 @@ use super::dispatch::{Fallback, Generic, dispatches_internally};
 use super::environment::{Argument, Content, EnvironmentId, Openness, Place, Promise};
 use super::evaluate::quoted;
 use super::value::{Contents, Object, Owner, Part, Truth, Value};
-use super::{CallsLeft, Cover, Finding, Limited, PLATFORM_CALLS, Stop, Traced, Tracer, span_key};
+use super::{Cover, Finding, Traced, Tracer};
 use crate::analysis::arguments::affects_or_reads_the_session;
 use crate::package::{
     Atom, BaseFunctionKind, BindingName, ClassName, ConstantArgument, ConstantCall, Evaluation,
@@ -196,103 +196,33 @@ impl<P: PackageProvider> Tracer<'_, P> {
         } else {
             self.untouched_by_packages(arguments)?
         };
-        let called_at = (name.clone(), self.linked_site().as_ref().map(span_key));
-        if self.too_long.contains(&called_at) {
-            self.argument_values(arguments)?;
-            return self.unknown_call(arguments, site);
-        }
-        if let Some(summary) = summary {
-            let mark = self.log.len();
-            let named = self.outside_classes_named;
-            let followed = self.follow_briefly(owner, name, arguments, caller, site, dispatched)?;
-            let Some(value) = followed else {
-                self.too_long.insert(called_at);
-                return self.unknown_call(arguments, site);
-            };
-            if !self.found_since(mark) || self.outside_classes_named != named {
-                return Ok(value);
-            }
-            self.withdraw_doubts(mark);
-            return Ok(summary);
-        }
-        let followed = self.follow_briefly(owner, name, arguments, caller, site, dispatched)?;
-        if let Some(value) = followed {
+        let Some(summary) = summary else {
+            return self.follow(owner, name, arguments, caller, site, dispatched);
+        };
+        let mark = self.log.len();
+        let named = self.outside_classes_named;
+        let value = self.follow(owner, name, arguments, caller, site, dispatched)?;
+        if !self.found_since(mark) || self.outside_classes_named != named {
             return Ok(value);
         }
-        self.too_long.insert(called_at);
-        self.argument_values(arguments)?;
-        self.unknown_call(arguments, site)
-    }
-
-    fn follow_briefly(
-        &mut self,
-        owner: Owner,
-        name: &BindingName,
-        arguments: &[Argument],
-        caller: EnvironmentId,
-        site: &Site,
-        dispatched: Option<Dispatched>,
-    ) -> Traced<Option<Value>> {
-        self.briefly(Limited::PlatformCalls, |tracer| {
-            tracer.follow(owner, name, arguments, caller, site, dispatched)
-        })
+        self.withdraw_doubts(mark);
+        Ok(summary)
     }
 
     pub(super) fn followed_cleanly(
         &mut self,
         follow: impl FnOnce(&mut Self) -> Traced<Value>,
     ) -> Traced<Option<Value>> {
-        if self.cover != Cover::None || self.calls_left.is_some() {
+        if self.cover != Cover::None {
             return follow(self).map(Some);
         }
         let mark = self.log.len();
-        let followed = self.briefly(Limited::AllCalls, follow)?;
-        if followed.is_some() && !self.found_since(mark) {
-            return Ok(followed);
+        let value = follow(self)?;
+        if self.found_since(mark) {
+            self.withdraw_findings(mark);
+            return Ok(None);
         }
-        self.withdraw_findings(mark);
-        Ok(None)
-    }
-
-    fn briefly(
-        &mut self,
-        limited: Limited,
-        follow: impl FnOnce(&mut Self) -> Traced<Value>,
-    ) -> Traced<Option<Value>> {
-        if self.calls_left.is_some() {
-            return follow(self).map(Some);
-        }
-        self.calls_left = Some(CallsLeft {
-            count: PLATFORM_CALLS,
-            of: limited,
-        });
-        let frames = self.frames.len();
-        let mark = self.log.len();
-        let counts = (
-            self.handlers,
-            self.cleanups,
-            self.alternatives,
-            self.exits,
-            self.exits_elsewhere,
-        );
-        let followed = follow(self);
-        self.calls_left = None;
-        match followed {
-            Err(Stop::PlatformTooLong) => {
-                (
-                    self.handlers,
-                    self.cleanups,
-                    self.alternatives,
-                    self.exits,
-                    self.exits_elsewhere,
-                ) = counts;
-                self.dispatching = None;
-                self.given_up += self.frames.len() - frames;
-                self.forget_failed_branch(mark);
-                Ok(None)
-            }
-            followed => followed.map(Some),
-        }
+        Ok(Some(value))
     }
 
     fn follow(
@@ -891,6 +821,16 @@ impl<P: PackageProvider> Tracer<'_, P> {
             .values()
             .flat_map(|binding| binding.promises.iter().cloned())
             .collect::<Vec<Arc<Promise>>>();
+        let slots = self
+            .environments
+            .get(environment)
+            .bindings
+            .values()
+            .flat_map(|binding| binding.slots.iter().copied())
+            .collect::<BTreeSet<_>>();
+        for slot in slots {
+            self.use_slot(slot);
+        }
         for promise in promises {
             self.force(&promise)?;
         }
@@ -1420,8 +1360,20 @@ impl<P: PackageProvider> Tracer<'_, P> {
     }
 
     fn any_frame(&mut self) -> Value {
-        let running = std::iter::successors(self.frame, |frame| self.frames[frame.0].above)
-            .map(|frame| self.frames[frame.0].environment.into())
+        let mut running = self.stack.iter().copied().collect::<BTreeSet<_>>();
+        let mut unvisited = running.iter().copied().collect::<Vec<_>>();
+        while let Some(frame) = unvisited.pop() {
+            for caller in self.callers_of(frame) {
+                if let Some(above) = self.frame_of(caller)
+                    && running.insert(above)
+                {
+                    unvisited.push(above);
+                }
+            }
+        }
+        let running = running
+            .into_iter()
+            .map(|frame| Value::from(self.frames[frame.0].environment))
             .collect::<Vec<_>>();
         let outside = self.outside().into();
         let global = self.global().into();
@@ -1447,7 +1399,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
             let mut callers = BTreeSet::new();
             for environment in environments {
                 match self.frame_of(environment) {
-                    Some(frame) => callers.extend(self.frames[frame.0].callers.iter().copied()),
+                    Some(frame) => callers.extend(self.callers_of(frame)),
                     None => {
                         callers.insert(self.global());
                     }
@@ -2013,7 +1965,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
         let joined = self.domain.join(&known, value);
         if !joined.is_same_as(&known) {
             self.options.insert(name.clone(), joined);
-            self.changed = true;
+            self.everything_changed();
         }
         Ok(before)
     }
@@ -2075,7 +2027,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
                 self.report(Finding::Effect("options".into()));
                 if !self.any_option_may_be_set {
                     self.any_option_may_be_set = true;
-                    self.changed = true;
+                    self.everything_changed();
                 }
                 return Ok(Value::unknown());
             }

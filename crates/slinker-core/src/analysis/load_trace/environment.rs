@@ -2,6 +2,7 @@ use super::value::{DispatchClasses, Value};
 use crate::package::{Atom, ClassName, EnvironmentLabel, PackageId};
 use crate::syntax::Span;
 use crate::syntax::code::Code;
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
@@ -38,9 +39,34 @@ pub(super) struct Argument {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Content {
     Waiting(Arc<Promise>),
+    Passed(Slot, Value),
     Known(Value),
     AnyNumberOf(Value),
     Empty,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(super) struct Slot {
+    pub(super) frame: FrameId,
+    pub(super) position: usize,
+    pub(super) marks: Marks,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(super) struct Marks {
+    pub(super) leaves_elsewhere: bool,
+    pub(super) names_outside_classes: bool,
+    pub(super) is_a_name: bool,
+}
+
+impl Marks {
+    pub(super) fn or(self, other: Self) -> Self {
+        Self {
+            leaves_elsewhere: self.leaves_elsewhere || other.leaves_elsewhere,
+            names_outside_classes: self.names_outside_classes || other.names_outside_classes,
+            is_a_name: self.is_a_name || other.is_a_name,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -53,6 +79,7 @@ pub(super) struct Promise {
 #[derive(Clone, Debug, Default)]
 pub(super) struct Binding {
     pub(super) promises: Vec<Arc<Promise>>,
+    pub(super) slots: BTreeSet<Slot>,
     pub(super) argument: Value,
     pub(super) value: Value,
     pub(super) computed_by: Value,
@@ -88,6 +115,43 @@ pub(super) struct Environment {
     pub(super) removed: BTreeSet<Atom>,
     pub(super) dots: Option<Vec<Argument>>,
     pub(super) may_change_dispatch: bool,
+    bindings_changed_at: Moment,
+    changed_at: Moment,
+    runs: u64,
+}
+
+pub(super) type Moment = u64;
+
+#[derive(Clone, Copy, Debug)]
+struct Seen {
+    at: Moment,
+    with_current_bindings: bool,
+    during_run: Option<u64>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(super) struct Noted {
+    environments: BTreeMap<EnvironmentId, Seen>,
+    current: BTreeMap<(EnvironmentId, Atom), u64>,
+    assigned: BTreeSet<(EnvironmentId, Atom)>,
+    pub(super) calls: BTreeMap<FrameId, Moment>,
+}
+
+impl Noted {
+    fn see(&mut self, environment: EnvironmentId, seen: Seen) {
+        let known = self.environments.entry(environment).or_insert(seen);
+        known.at = known.at.min(seen.at);
+        known.with_current_bindings |= seen.with_current_bindings;
+        known.during_run = known.during_run.or(seen.during_run);
+    }
+
+    pub(super) fn settle_own(&mut self, environment: EnvironmentId) {
+        if let Some(seen) = self.environments.get_mut(&environment) {
+            seen.during_run = None;
+        }
+        self.current.retain(|(known, _), _| *known != environment);
+        self.assigned.retain(|(known, _)| *known != environment);
+    }
 }
 
 const DISPATCH_VARIABLES: [&str; 6] = [
@@ -103,7 +167,8 @@ const DISPATCH_VARIABLES: [&str; 6] = [
 pub(super) struct Environments {
     all: Vec<Environment>,
     places: HashMap<Place, EnvironmentId>,
-    pub(super) changed: bool,
+    now: Moment,
+    noted: RefCell<Noted>,
 }
 
 impl Argument {
@@ -154,6 +219,9 @@ impl Environments {
             removed: BTreeSet::new(),
             dots: None,
             may_change_dispatch: false,
+            bindings_changed_at: 0,
+            changed_at: 0,
+            runs: 0,
         });
         self.places.insert(place, id);
         id
@@ -164,7 +232,155 @@ impl Environments {
     }
 
     pub(super) fn get(&self, id: EnvironmentId) -> &Environment {
+        let environment = &self.all[id.0];
+        self.see(id, environment.flow.is_none());
+        environment
+    }
+
+    pub(super) fn get_with_bindings(&self, id: EnvironmentId) -> &Environment {
+        self.see(id, true);
         &self.all[id.0]
+    }
+
+    fn see(&self, id: EnvironmentId, with_current_bindings: bool) {
+        let environment = &self.all[id.0];
+        self.noted.borrow_mut().see(
+            id,
+            Seen {
+                at: self.now,
+                with_current_bindings,
+                during_run: environment.flow.is_some().then_some(environment.runs),
+            },
+        );
+    }
+
+    pub(super) fn current_value(&self, id: EnvironmentId, name: &str) -> Option<Current> {
+        let environment = self.get(id);
+        let flow = environment.flow.as_ref()?;
+        let (name, current) = flow.current.get_key_value(name)?;
+        self.noted
+            .borrow_mut()
+            .current
+            .entry((id, name.clone()))
+            .or_insert(flow.version);
+        Some(current.clone())
+    }
+
+    pub(super) fn is_assigned(&self, id: EnvironmentId, name: &str) -> bool {
+        let environment = self.get(id);
+        let Some(name) = environment.assigned.get(name) else {
+            return false;
+        };
+        if environment.flow.is_some() {
+            self.noted.borrow_mut().assigned.insert((id, name.clone()));
+        }
+        true
+    }
+
+    pub(super) fn now(&self) -> Moment {
+        self.now
+    }
+
+    pub(super) fn advance(&mut self) -> Moment {
+        self.now += 1;
+        self.now
+    }
+
+    pub(super) fn change(&mut self, id: EnvironmentId) {
+        let now = self.advance();
+        let environment = &mut self.all[id.0];
+        environment.bindings_changed_at = now;
+        environment.changed_at = now;
+    }
+
+    fn change_bindings(&mut self, id: EnvironmentId, name: &Atom) {
+        let now = self.advance();
+        let environment = &mut self.all[id.0];
+        environment.bindings_changed_at = now;
+        if environment.flow.is_none() || environment.shared.contains(name) {
+            environment.changed_at = now;
+        }
+    }
+
+    pub(super) fn begin_noting(&mut self) -> Noted {
+        std::mem::take(self.noted.get_mut())
+    }
+
+    pub(super) fn end_noting(&mut self, outer: Noted) -> Noted {
+        std::mem::replace(self.noted.get_mut(), outer)
+    }
+
+    pub(super) fn note_call(&mut self, frame: FrameId, changed_at: Moment) {
+        let calls = &mut self.noted.get_mut().calls;
+        let known = calls.entry(frame).or_insert(changed_at);
+        *known = changed_at.min(*known);
+    }
+
+    pub(super) fn note_all(&mut self, noted: &Noted) {
+        let into = self.noted.get_mut();
+        for (environment, seen) in &noted.environments {
+            into.see(*environment, *seen);
+        }
+        for (frame, changed_at) in &noted.calls {
+            let known = into.calls.entry(*frame).or_insert(*changed_at);
+            *known = (*known).min(*changed_at);
+        }
+        for (key, version) in &noted.current {
+            into.current.entry(key.clone()).or_insert(*version);
+        }
+        into.assigned.extend(noted.assigned.iter().cloned());
+    }
+
+    pub(super) fn note_current_values_of(&mut self, noted: &Noted) {
+        for ((id, name), version) in &noted.current {
+            let now = self.all[id.0].flow.as_ref().map(|flow| flow.version);
+            if let Some(now) = now {
+                if now != *version {
+                    self.share(*id, name);
+                }
+                self.noted
+                    .get_mut()
+                    .current
+                    .entry((*id, name.clone()))
+                    .or_insert(now);
+            }
+        }
+        for (id, name) in &noted.assigned {
+            if self.all[id.0].flow.is_some() {
+                self.noted.get_mut().assigned.insert((*id, name.clone()));
+            }
+        }
+    }
+
+    pub(super) fn are_unchanged(&self, noted: &Noted) -> bool {
+        noted.environments.iter().all(|(id, seen)| {
+            let environment = &self.all[id.0];
+            let changed_at = if seen.with_current_bindings {
+                environment.bindings_changed_at
+            } else {
+                environment.changed_at
+            };
+            changed_at <= seen.at && seen.during_run.is_none_or(|run| run == environment.runs)
+        }) && noted.assigned.iter().all(|(id, name)| {
+            let environment = &self.all[id.0];
+            environment.flow.is_none() || environment.assigned.contains(name)
+        })
+    }
+
+    pub(super) fn start_run(&mut self, id: EnvironmentId, flow: Flow) {
+        let environment = &mut self.all[id.0];
+        environment.runs += 1;
+        environment.assigned.clear();
+        environment.flow = Some(flow);
+    }
+
+    pub(super) fn end_run(&mut self, id: EnvironmentId, assigned: BTreeSet<Atom>, changed: bool) {
+        let environment = &mut self.all[id.0];
+        environment.flow = None;
+        environment.assigned = assigned;
+        if changed {
+            self.change(id);
+        }
     }
 
     pub(super) fn get_mut(&mut self, id: EnvironmentId) -> &mut Environment {
@@ -172,14 +388,14 @@ impl Environments {
     }
 
     pub(super) fn ancestors(&self, id: EnvironmentId) -> impl Iterator<Item = EnvironmentId> + '_ {
-        std::iter::successors(Some(id), |id| self.get(*id).parent)
+        std::iter::successors(Some(id), |id| self.all[id.0].parent)
     }
 
     pub(super) fn open(&mut self, id: EnvironmentId, openness: Openness) {
         let environment = &mut self.all[id.0];
         if environment.openness < openness {
             environment.openness = openness;
-            self.changed = true;
+            self.change(id);
         }
     }
 
@@ -192,11 +408,11 @@ impl Environments {
         if let Some(flow) = &mut environment.flow {
             flow.current.remove(name);
         }
-        self.changed = true;
+        self.change(id);
     }
 
     pub(super) fn share_all(&mut self, id: EnvironmentId) {
-        let names = self.get(id).bindings.keys().cloned().collect::<Vec<_>>();
+        let names = self.all[id.0].bindings.keys().cloned().collect::<Vec<_>>();
         for name in names {
             self.share(id, &name);
         }
@@ -243,8 +459,9 @@ impl Environments {
 
     fn change_dispatch(&mut self, id: EnvironmentId) {
         let environment = &mut self.all[id.0];
-        self.changed |= !environment.may_change_dispatch;
-        environment.may_change_dispatch = true;
+        if !std::mem::replace(&mut environment.may_change_dispatch, true) {
+            self.change(id);
+        }
     }
 
     pub(super) fn assign_under_unknown_name(
@@ -259,7 +476,7 @@ impl Environments {
         let joined = domain.join(&environment.under_unknown_names, value);
         if !joined.is_same_as(&environment.under_unknown_names) {
             environment.under_unknown_names = joined;
-            self.changed = true;
+            self.change(id);
         }
     }
 
@@ -296,7 +513,7 @@ impl Environments {
         let joined = domain.join(&binding.value, value);
         if !joined.is_same_as(&binding.value) {
             binding.value = joined;
-            self.changed = true;
+            self.change_bindings(id, name);
         }
     }
 
@@ -317,7 +534,14 @@ impl Environments {
                 let binding = self.all[id.0].bindings.entry(name.clone()).or_default();
                 if !binding.promises.contains(promise) {
                     binding.promises.push(Arc::clone(promise));
-                    self.changed = true;
+                    self.change(id);
+                }
+            }
+            Content::Passed(slot, value) => {
+                self.widen_argument(domain, id, name, value);
+                let binding = self.all[id.0].bindings.entry(name.clone()).or_default();
+                if binding.slots.insert(*slot) {
+                    self.change(id);
                 }
             }
             Content::Known(value) => self.widen_argument(domain, id, name, value),
@@ -341,7 +565,7 @@ impl Environments {
         let joined = domain.join(&binding.argument, value);
         if !joined.is_same_as(&binding.argument) {
             binding.argument = joined;
-            self.changed = true;
+            self.change(id);
         }
     }
 
@@ -349,7 +573,7 @@ impl Environments {
         let binding = self.all[id.0].bindings.entry(name.clone()).or_default();
         if !binding.promises.contains(&promise) {
             binding.promises.push(promise);
-            self.changed = true;
+            self.change(id);
         }
     }
 
@@ -365,7 +589,7 @@ impl Environments {
         let joined = domain.join(&binding.computed_by, function);
         if !joined.is_same_as(&binding.computed_by) {
             binding.computed_by = joined;
-            self.changed = true;
+            self.change(id);
         }
     }
 
@@ -374,7 +598,7 @@ impl Environments {
         let environment = &mut self.all[id.0];
         environment.assigned.remove(name);
         if environment.removed.insert(name.clone()) {
-            self.changed = true;
+            self.change(id);
         }
     }
 
@@ -383,7 +607,7 @@ impl Environments {
         binding.is_argument = true;
         if !binding.may_be_missing {
             binding.may_be_missing = true;
-            self.changed = true;
+            self.change(id);
         }
     }
 
@@ -391,7 +615,7 @@ impl Environments {
         let environment = &mut self.all[id.0];
         if !environment.classes.contains(&classes) {
             environment.classes.push(classes);
-            self.changed = true;
+            self.change(id);
         }
     }
 
@@ -405,7 +629,7 @@ impl Environments {
         let joined = domain.join(&environment.attributes, value);
         if !joined.is_same_as(&environment.attributes) {
             environment.attributes = joined;
-            self.changed = true;
+            self.change(id);
         }
     }
 
