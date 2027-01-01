@@ -943,7 +943,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
     }
 
     fn retain_callee_methods(&self, site: &CalleeSite, owner: &DispatchOwner) -> Result<()> {
-        let observation = self.packages.dispatch_generics(owner.as_callee())?;
+        let observation = self.packages.observe_callable(owner.as_callee())?.dispatch;
         match observation {
             DispatchObservation::NoDispatch => {}
             DispatchObservation::UnknownDispatch => self.s3.lock().open(site.call.clone()),

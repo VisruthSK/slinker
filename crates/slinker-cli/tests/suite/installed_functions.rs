@@ -31,9 +31,22 @@ fn a_default_holding_data_is_kept_exactly() {
 }
 
 #[test]
-fn a_function_with_data_in_a_default_blocks_when_it_must_be_rewritten() {
+fn a_function_with_data_in_a_default_keeps_its_package_calls() {
     let code = format!(
         "helper <- function() 1\nchoose <- function(option, extra) linkdep::helper()\n{DEFAULT_WITH_DATA}"
+    );
+    let fixture = LinkedFixture::new(
+        ("export(choose, helper)\n", &code),
+        root("run <- function() choose()\n"),
+    );
+    assert_success(&fixture.build(), "build");
+    fixture.assert_behavior("stopifnot(identical(linkroot::run(), 1))");
+}
+
+#[test]
+fn a_function_with_data_in_a_default_blocks_when_it_must_be_rewritten() {
+    let code = format!(
+        "helper <- function() 1\nchoose <- function(option, extra) local(linkdep::helper())\n{DEFAULT_WITH_DATA}"
     );
     let fixture = LinkedFixture::new(
         ("export(choose, helper)\n", &code),

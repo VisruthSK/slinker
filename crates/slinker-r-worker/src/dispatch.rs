@@ -1,8 +1,8 @@
 use crate::InspectionResult;
 use harp::{RFunctionExt, RObjectExt};
-use slinker_core::package::{DispatchObservation, GenericName};
+use slinker_core::package::{CallableObservation, DispatchObservation, GenericName};
 
-pub(super) fn observation(value: &harp::RObject) -> InspectionResult<DispatchObservation> {
+fn observation(value: &harp::RObject) -> InspectionResult<DispatchObservation> {
     if bool::try_from(value.elt("known")?)? {
         Ok(DispatchObservation::from_generics(
             Vec::<String>::try_from(&value.elt("generics")?)?
@@ -12,6 +12,13 @@ pub(super) fn observation(value: &harp::RObject) -> InspectionResult<DispatchObs
     } else {
         Ok(DispatchObservation::UnknownDispatch)
     }
+}
+
+pub(super) fn callable(value: &harp::RObject) -> InspectionResult<CallableObservation> {
+    Ok(CallableObservation {
+        dispatch: observation(&value.elt("dispatch")?)?,
+        exposes_arguments: bool::try_from(value.elt("exposes_arguments")?)?,
+    })
 }
 
 pub(super) fn primitive(value: libr::SEXP) -> InspectionResult<DispatchObservation> {

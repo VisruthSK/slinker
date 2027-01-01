@@ -1179,16 +1179,16 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     call.qualification.is_some()
                         && call.callee.as_str() == reference.symbol.as_str()
                 });
+            let text = self.access_text(site, expression, reference)?;
             self.namespace_access(
-                site.source,
-                site.node,
-                site.package,
+                site,
                 reference,
                 if direct {
                     ReferenceUse::Recorded
                 } else {
                     ReferenceUse::Unrecorded
                 },
+                text,
             )?;
             let resolved = match self.program_package(site.package, &reference.package)? {
                 Some(package) if !self.packages.is_external(package) => None,
