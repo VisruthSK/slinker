@@ -3,7 +3,7 @@ use super::invocation::{InvocationModel, OwnFormal};
 use super::s3::{CallableId, callable_target};
 use super::state::{AnalyzerState, ParsedSite};
 use crate::Result;
-use crate::analysis::{Need, NodeId};
+use crate::analysis::Need;
 use crate::package::{Atom, PackageId, PackageProvider};
 use crate::syntax::{
     CallArgument, CallId, CallSite, CalledFunction, CalleeKind, EnvironmentOrigins, FunctionOrigin,

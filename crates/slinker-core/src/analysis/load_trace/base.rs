@@ -308,7 +308,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
                 && self.alternatives == 0
                 && ALWAYS_SHOWS_OUTPUT.contains(&name)
             {
-                self.record(Finding::Contradiction(name.into()));
+                self.log_finding(Finding::Contradiction(name.into()), false);
             }
             self.report(Finding::Effect(name.into()));
         }

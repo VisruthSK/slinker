@@ -94,7 +94,6 @@ impl<P: PackageProvider> AnalyzerState<P> {
         }
         self.finalize_s4()?;
         self.finalize_external_callers()?;
-        self.settle_member_calls()?;
         self.settle_environments()?;
         self.finalize_function_arguments()?;
         let accepted_options = self.finalize_private_options();

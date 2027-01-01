@@ -14,11 +14,9 @@ use crate::package::{
     Atom, BindingName, ClassName, EnvironmentLabel, ObjectImage, PackageId, PrivateEnvironmentImage,
 };
 use crate::syntax::code::Code;
-use crate::syntax::{SourceId, SourceKey, Sources, Span};
+use crate::syntax::{SourceKey, Sources, Span};
 use call::{Frame, FrameKey};
-use environment::{
-    Argument, EnvironmentId, Environments, FrameId, Marks, Moment, Noted, Promise, Slot,
-};
+use environment::{Argument, Environments, FrameId, Marks, Moment, Noted, Promise, Slot};
 use log::{Entry, EvaluationId, Summary};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;

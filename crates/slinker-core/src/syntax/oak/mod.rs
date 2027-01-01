@@ -556,7 +556,6 @@ fn translate_index(
                 namespace_uses,
                 returned_frame,
                 environments,
-                member_calls,
             }],
             issues,
             scope_parents: index

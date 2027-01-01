@@ -417,7 +417,6 @@ pub struct ParsedExpression {
     pub returned_calls: Vec<TextRange>,
     pub returned_frame: Option<ReturnedFrame>,
     pub environments: EnvironmentFlows,
-    pub member_calls: Vec<MemberCall>,
 }
 
 impl ParsedExpression {
