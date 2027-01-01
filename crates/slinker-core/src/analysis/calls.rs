@@ -701,6 +701,12 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     });
                 Ok(())
             }
+            (Some(StaticArg::Symbol(_)) | None, _)
+                if matches!(call.callee.as_str(), "exists" | "get" | "get0" | "mget")
+                    && parsed.only_describes_errors(call.span) =>
+            {
+                Ok(())
+            }
             _ => {
                 self.diagnostic(
                     from,
@@ -1051,10 +1057,11 @@ impl<P: PackageProvider> AnalyzerState<P> {
     fn observe_base_effects(
         &self,
         site: ParsedSite<'_>,
+        parsed: &ParsedRFile,
         expression: &ParsedExpression,
         call: &CallSite,
     ) -> Result<()> {
-        self.block_unreproduced_call(site, expression, call)?;
+        self.block_unreproduced_call(site, parsed, expression, call)?;
         let ParsedSite {
             node: from,
             package: current,
@@ -1274,7 +1281,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 format!("conditionally local callee `{}` can fall through to base; linker-specific effects are path-dependent", call.callee), Some(call.span.in_source(site.source)));
         }
         if matches!(fact.target(), Some(Resolution::Static(BindingTarget::Base))) {
-            self.observe_base_effects(site, expression, call)?;
+            self.observe_base_effects(site, parsed, expression, call)?;
         }
         if matches!(fact.callee(), super::call::ResolvedCallee::Local) {
             self.observe_held_syntax_readers(site, call)?;
@@ -1442,6 +1449,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
             "getNamespaceExports" | "getNamespaceName" | "getNamespaceVersion" => {
                 self.namespace_argument(caller, call, &["ns"], "ns")?;
             }
+            "loadedNamespaces" if parsed.only_describes_errors(call.span) => {}
             "loadedNamespaces" => self.reflection.lock().observe_registry(ProcessObservation {
                 node: from, package: current, binding: binding.into(), operation: call.callee.as_str().into(), span: call.span.in_source(site.source),
             }),
@@ -1503,6 +1511,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
     fn block_unreproduced_call(
         &self,
         site: ParsedSite<'_>,
+        parsed: &ParsedRFile,
         expression: &ParsedExpression,
         call: &CallSite,
     ) -> Result<()> {
@@ -1519,7 +1528,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     ".libPaths() lets Linked code look for packages whose installation is removed",
                 )
             }
-            "sys.function" if call.arg_count() > 0 => (
+            "sys.function" if call.arg_count() > 0 && !parsed.only_describes_errors(call.span) => (
                 RejectCode::SemanticAmbiguity,
                 "sys.function() with a frame argument can call its caller with arguments no visible call passes",
             ),
@@ -1788,6 +1797,9 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 for name in names {
                     self.declared_namespace_name(caller, call, operation, &name)?;
                 }
+                return Ok(());
+            }
+            if parsed.only_describes_errors(call.span) {
                 return Ok(());
             }
             self.diagnostic(

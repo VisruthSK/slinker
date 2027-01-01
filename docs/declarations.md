@@ -36,8 +36,25 @@ run <- function(app, type, args) {
 
 `do.call`, `lapply` and the other functions that also accept a function's name then take `app[[type]]` as a function. Only `names(x)` is accepted, and it cannot be combined with other alternatives. The declaration blocks if `app` or `type` changes after it, or if the code shows that the chosen member is text or another constant.
 
+## `used_only_in_error_messages()`
+
+`frames = used_only_in_error_messages()` declares that what a function finds through `frames` only ends up in an error message or its backtrace:
+
+```r
+describe_call <- function(i) {
+  declare(slinker(i = used_only_in_error_messages()))
+  environmentName(topenv(environment(sys.function(i))))
+}
+```
+
+In that function, slinker accepts `sys.function()` with a frame, `loadedNamespaces()`, computed names in `get()`, `get0()`, `mget()`, `exists()` and `asNamespace()`, and namespaces that slinker cannot identify. The same code still blocks in every other function.
+
+The text can differ from the original. A Linked package has a private namespace name in the generated package, and removed functions are missing, so code that reads the backtrace can see the difference.
+
+The declaration blocks if the function runs, evaluates or changes what it finds there.
+
 ## Rules
 
-A binding takes one kind of declaration: `s3()`, `strings()`, `callables()`, or `one_of(names())`.
+A binding takes one kind of declaration: `s3()`, `strings()`, `callables()`, `one_of(names())`, or `used_only_in_error_messages()`.
 
 Declarations are contracts, not heuristics; a malformed one is an `InvalidDeclaration` blocker. Everything inside `declare()` is inert for analysis.

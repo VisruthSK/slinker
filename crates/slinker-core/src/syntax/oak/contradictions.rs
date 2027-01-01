@@ -4,7 +4,7 @@ use super::enclosures::{
     call_name, modified_name, replaced_object, replacement_target, replacement_value,
 };
 use super::environments::names_with_values;
-use super::overwrites::member_name;
+use super::overwrites::{LocalValues, member_name};
 use super::{ast_span, lexical_binding, lexical_scope, text_offset};
 use crate::syntax::facts::{
     BindingDeclaration, DeclaredDomain, LexicalBindingId, SemanticIssue, SemanticIssueKind,
@@ -18,9 +18,14 @@ use oak_semantic::semantic_index::SemanticIndex;
 pub(super) fn contradicted_declarations(
     index: &SemanticIndex,
     expressions: &[AnyRExpression],
+    values: &LocalValues<'_>,
     declarations: &[BindingDeclaration],
 ) -> Vec<SemanticIssue> {
-    let program = Program { index, expressions };
+    let program = Program {
+        index,
+        expressions,
+        values,
+    };
     let mut issues = Vec::new();
     for declaration in declarations {
         let name = &declaration.binding.name;
@@ -54,6 +59,18 @@ pub(super) fn contradicted_declarations(
                     });
                 }
             }
+            DeclaredDomain::ErrorMessagesOnly => issues.extend(
+                program
+                    .uses_beyond_error_messages(declaration)
+                    .into_iter()
+                    .map(|span| SemanticIssue {
+                        kind: SemanticIssueKind::InvalidDeclaration,
+                        message: format!(
+                            "declare() says that `{name}` is used only in error messages, but this runs or changes what it finds"
+                        ),
+                        span: Some(span),
+                    }),
+            ),
             DeclaredDomain::Strings(_) | DeclaredDomain::Callables(_) => {}
         }
     }
@@ -63,6 +80,57 @@ pub(super) fn contradicted_declarations(
 struct Program<'a> {
     index: &'a SemanticIndex,
     expressions: &'a [AnyRExpression],
+    values: &'a LocalValues<'a>,
+}
+
+const RUNS_OR_CHANGES: &[&str] = &[
+    "Map",
+    "Reduce",
+    "Filter",
+    "assign",
+    "attach",
+    "delayedAssign",
+    "do.call",
+    "eval",
+    "eval.parent",
+    "evalq",
+    "list2env",
+    "local",
+    "makeActiveBinding",
+    "match.fun",
+    "remove",
+    "rm",
+    "source",
+    "sys.source",
+    "with",
+    "within",
+];
+
+const FINDS_FUNCTIONS: &[&str] = &["get", "get0", "mget", "sys.function"];
+
+pub(super) fn error_message_code(
+    index: &SemanticIndex,
+    declarations: &[BindingDeclaration],
+) -> Vec<TextRange> {
+    declarations
+        .iter()
+        .filter(|declaration| declaration.domain == DeclaredDomain::ErrorMessagesOnly)
+        .filter_map(|declaration| declaring_function(index, declaration))
+        .collect()
+}
+
+fn declaring_function(
+    index: &SemanticIndex,
+    declaration: &BindingDeclaration,
+) -> Option<TextRange> {
+    let scope = index
+        .scope_ids()
+        .find(|scope| lexical_scope(*scope) == declaration.declaring_scope)?;
+    let range = index.scope(scope).range();
+    Some(TextRange::new(
+        text_offset(range.start()),
+        text_offset(range.end()),
+    ))
 }
 
 impl Program<'_> {
@@ -139,6 +207,72 @@ impl Program<'_> {
             })
             .map(|(_, value)| value)
             .collect()
+    }
+
+    fn uses_beyond_error_messages(&self, declaration: &BindingDeclaration) -> Vec<TextRange> {
+        let Some(code) = declaring_function(self.index, declaration) else {
+            return Vec::new();
+        };
+        self.expressions
+            .iter()
+            .filter(|expression| code.contains_range(ast_span(*expression)))
+            .filter(|expression| match expression {
+                AnyRExpression::RCall(call) => {
+                    let Ok(callee) = call.function() else {
+                        return false;
+                    };
+                    self.finds_a_function(&callee)
+                        || self.comes_from(&callee, &declaration.binding)
+                        || call_name(call).is_some_and(|name| {
+                            RUNS_OR_CHANGES.contains(&name.as_str())
+                                && call.arguments().is_ok_and(|arguments| {
+                                    arguments.items().iter().any(|argument| {
+                                        argument
+                                            .ok()
+                                            .and_then(|argument| argument.value())
+                                            .is_some_and(|value| {
+                                                self.finds_a_function(&value)
+                                                    || self.comes_from(&value, &declaration.binding)
+                                            })
+                                    })
+                                })
+                        })
+                }
+                _ => replacement_target(expression)
+                    .and_then(|target| replaced_object(&target))
+                    .is_some_and(|object| self.comes_from(&object, &declaration.binding)),
+            })
+            .map(ast_span)
+            .collect()
+    }
+
+    fn finds_a_function(&self, value: &AnyRExpression) -> bool {
+        let finds = |value: &AnyRExpression| {
+            matches!(value, AnyRExpression::RCall(call)
+                if call_name(call).is_some_and(|name| FINDS_FUNCTIONS.contains(&name.as_str())))
+        };
+        finds(value) || self.values.of(value).expressions.iter().any(finds)
+    }
+
+    fn comes_from(&self, value: &AnyRExpression, binding: &LexicalBindingId) -> bool {
+        self.mentions(value, binding)
+            || self
+                .values
+                .of(value)
+                .expressions
+                .iter()
+                .any(|origin| self.mentions(origin, binding))
+    }
+
+    fn mentions(&self, value: &AnyRExpression, binding: &LexicalBindingId) -> bool {
+        value
+            .syntax()
+            .descendants()
+            .filter_map(AnyRExpression::cast)
+            .any(|part| {
+                matches!(part, AnyRExpression::RIdentifier(_))
+                    && node_name(&part).is_some_and(|name| self.names(&part, &name, binding))
+            })
     }
 
     fn stores_no_such_function(&self, name: &LexicalBindingId, object: &LexicalBindingId) -> bool {

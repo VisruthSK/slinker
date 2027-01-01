@@ -21,8 +21,8 @@ use crate::package::{
 use crate::profile::{self, Counter, Probe};
 use crate::syntax::{
     ActiveBindingDef, CallSite, FunctionSource, NameRefKind, NamespaceInfoReceiver,
-    ParsedExpression, ParsedRFile, SemanticIssueKind, SourceId, SourceKey, Span, StaticArg,
-    StaticEnvironment, SyntaxEffect, SyntaxEffectKind, TextRange,
+    NamespaceUseKind, ParsedExpression, ParsedRFile, SemanticIssueKind, SourceId, SourceKey, Span,
+    StaticArg, StaticEnvironment, SyntaxEffect, SyntaxEffectKind, TextRange,
 };
 use crate::{Error, Result};
 use std::sync::Arc;
@@ -647,7 +647,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
             }
             self.process_calls(site, parsed, expression)?;
             self.process_declared_callable_calls(site, parsed, expression)?;
-            self.process_namespace_info_reads(site, expression);
+            self.process_namespace_info_reads(site, parsed, expression);
             self.process_namespace_uses(site, parsed, expression);
             self.process_effects(site, expression)?;
         }
@@ -1289,9 +1289,17 @@ impl<P: PackageProvider> AnalyzerState<P> {
         Ok(())
     }
 
-    fn process_namespace_info_reads(&self, site: ParsedSite<'_>, expression: &ParsedExpression) {
+    fn process_namespace_info_reads(
+        &self,
+        site: ParsedSite<'_>,
+        parsed: &ParsedRFile,
+        expression: &ParsedExpression,
+    ) {
         for read in &expression.namespace_info_reads {
-            if reproduces_namespace_info(read.field.as_deref()) {
+            if reproduces_namespace_info(read.field.as_deref())
+                || read.receiver == NamespaceInfoReceiver::Computed
+                    && parsed.only_describes_errors(read.span)
+            {
                 continue;
             }
             if reads_import_records(read.field.as_deref()) {
@@ -1349,6 +1357,12 @@ impl<P: PackageProvider> AnalyzerState<P> {
         expression: &ParsedExpression,
     ) {
         for usage in &expression.namespace_uses {
+            if usage.target == StaticEnvironment::Unproved
+                && !matches!(usage.operation, NamespaceUseKind::Write(_))
+                && parsed.only_describes_errors(usage.span)
+            {
+                continue;
+            }
             let declared_names = expression
                 .calls
                 .iter()

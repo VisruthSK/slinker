@@ -50,7 +50,7 @@ pub(crate) use context::SharedNames;
 pub(crate) use context::{NamespaceImportResolution, NamespaceImports};
 
 use context::SlinkerImportsResolver;
-use contradictions::contradicted_declarations;
+use contradictions::{contradicted_declarations, error_message_code};
 use declarations::{Declarations, callable_name, collect_declarations, sole_positional_argument};
 use enclosures::{FunctionSources, modified_name, replacement_target, returned_calls};
 use environments::Environments;
@@ -483,6 +483,7 @@ fn translate_index(
     issues.extend(contradicted_declarations(
         index,
         &expressions,
+        &values,
         &declarations.declarations,
     ));
     issues.extend(rebound_dispatch_state(index, &expressions, &function_calls));
@@ -563,6 +564,7 @@ fn translate_index(
                 .scope_ids()
                 .map(|scope| index.scope(scope).parent().map(lexical_scope))
                 .collect(),
+            error_message_code: error_message_code(index, &declarations.declarations),
             declarations: exact(declarations.declarations),
         },
     })

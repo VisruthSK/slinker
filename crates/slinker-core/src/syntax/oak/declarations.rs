@@ -116,7 +116,7 @@ pub(super) fn collect_slinker_declaration(
                     }) =>
                 {
                     format!(
-                        "declarations for `{name}` mix s3(), strings(), callables(), and one_of(names())"
+                        "declarations for `{name}` mix s3(), strings(), callables(), one_of(names()), and used_only_in_error_messages()"
                     )
                 }
                 Some(binding) => {
@@ -132,7 +132,7 @@ pub(super) fn collect_slinker_declaration(
             },
             (None, _) => "slinker() declarations must name the binding they constrain".to_owned(),
             (Some(name), None) => format!(
-                "declaration for `{name}` must be s3(\"class\", ...), one_of(s3(...), ...), or strings(\"value\", ...) with literal strings, callables(pkg::f, g, ...), or one_of(names(x)) with a variable of this function"
+                "declaration for `{name}` must be s3(\"class\", ...), one_of(s3(...), ...), or strings(\"value\", ...) with literal strings, callables(pkg::f, g, ...), one_of(names(x)) with a variable of this function, or used_only_in_error_messages()"
             ),
         };
         collected.issues.push(SemanticIssue {
@@ -154,6 +154,9 @@ pub(super) fn declared_domain(
         return binding_of(&object).map(DeclaredDomain::MemberNames);
     }
     match callee.as_str() {
+        "used_only_in_error_messages" if arguments.is_empty() => {
+            Some(DeclaredDomain::ErrorMessagesOnly)
+        }
         "strings" => literal_strings(&arguments)
             .map(|strings| DeclaredDomain::Strings(strings.into_iter().collect())),
         "s3" | "one_of" => declared_classes(value).map(DeclaredDomain::Classes),

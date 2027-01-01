@@ -635,6 +635,7 @@ pub struct ParsedFacts {
     pub issues: Vec<SemanticIssue>,
     pub scope_parents: Vec<Option<LexicalScopeId>>,
     pub declarations: Vec<BindingDeclaration>,
+    pub error_message_code: Vec<TextRange>,
 }
 
 #[derive(
@@ -672,6 +673,7 @@ pub enum DeclaredDomain {
     Strings(BTreeSet<String>),
     Callables(BTreeSet<CallableName>),
     MemberNames(LexicalBindingId),
+    ErrorMessagesOnly,
 }
 
 #[derive(
@@ -683,6 +685,12 @@ pub struct CallableName {
 }
 
 impl ParsedRFile {
+    pub fn only_describes_errors(&self, span: TextRange) -> bool {
+        self.error_message_code
+            .iter()
+            .any(|code| code.contains_range(span))
+    }
+
     pub fn scope_is_within(&self, scope: LexicalScopeId, ancestor: LexicalScopeId) -> bool {
         let mut current = Some(scope);
         while let Some(candidate) = current {
@@ -722,7 +730,8 @@ impl ParsedRFile {
                 DeclaredDomain::Classes(classes) => Some(classes.clone()),
                 DeclaredDomain::Strings(_)
                 | DeclaredDomain::Callables(_)
-                | DeclaredDomain::MemberNames(_) => None,
+                | DeclaredDomain::MemberNames(_)
+                | DeclaredDomain::ErrorMessagesOnly => None,
             })
             .reduce(|domain, classes| {
                 domain
@@ -742,7 +751,8 @@ impl ParsedRFile {
                 DeclaredDomain::Strings(strings) => Some(strings.clone()),
                 DeclaredDomain::Classes(_)
                 | DeclaredDomain::Callables(_)
-                | DeclaredDomain::MemberNames(_) => None,
+                | DeclaredDomain::MemberNames(_)
+                | DeclaredDomain::ErrorMessagesOnly => None,
             })
             .reduce(|domain, strings| domain.intersection(&strings).cloned().collect())
     }
@@ -757,7 +767,8 @@ impl ParsedRFile {
                 DeclaredDomain::Callables(callables) => Some(callables.clone()),
                 DeclaredDomain::Classes(_)
                 | DeclaredDomain::Strings(_)
-                | DeclaredDomain::MemberNames(_) => None,
+                | DeclaredDomain::MemberNames(_)
+                | DeclaredDomain::ErrorMessagesOnly => None,
             })
             .reduce(|domain, callables| domain.intersection(&callables).cloned().collect())
     }
