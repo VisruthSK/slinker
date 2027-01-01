@@ -1848,7 +1848,7 @@ fn is_applied_to_elements(expression: &ParsedExpression, function: TextRange) ->
     })
 }
 
-fn writes_only_its_environment(call: &CallSite) -> bool {
+pub(super) fn writes_only_its_environment(call: &CallSite) -> bool {
     const FORMALS: &[&str] = &["x", "value", "pos", "envir", "inherits", "immediate"];
     let passes_dots = call.arguments.iter().any(|argument| {
         matches!(&argument.value, Some(StaticArg::Symbol(name)) if name.as_str() == "...")

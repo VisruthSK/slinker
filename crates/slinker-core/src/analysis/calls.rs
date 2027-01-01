@@ -10,6 +10,7 @@ use super::caller_frames::CallTarget;
 use super::discovery::Discovered;
 use super::dynamic_names::{CreatedName, CreatorOperation, NameCreator};
 use super::invocation::{FunctionObligation, HeldFunction};
+use super::process::writes_only_its_environment;
 use super::reflection::{ImportRecordsOf, LinkedRead, ProcessObservation};
 use super::relocation::{NamespaceCall, PendingRelocation, SyntaxObservation};
 use super::resolution::{BindingTarget, OpenReason, ReferenceUse, Resolution};
@@ -1085,6 +1086,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
         }
         if call_affects_or_reads_the_session("base", &call.callee, call)
             || assigns_into_the_global_environment(&expression.calls, call)
+            || call.callee == "assign" && !writes_only_its_environment(call)
         {
             self.reflection
                 .lock()

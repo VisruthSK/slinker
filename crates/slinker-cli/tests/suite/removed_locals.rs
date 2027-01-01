@@ -559,3 +559,74 @@ fn an_assignment_that_climbs_to_the_callers_locked_namespace_fails_as_in_the_ori
     assert!(!hook.build().status.success());
     assert!(!hook.output().exists());
 }
+
+#[test]
+fn a_load_hook_that_replaces_a_function_with_a_name_blocks() {
+    let climbing = "put <- function(n, v) assign(n, v, envir = parent.frame(), inherits = TRUE)\n";
+    let hooks = [
+        ("", "assign('worker', 'hidden', inherits = TRUE)"),
+        (
+            "",
+            "assign('worker', 'hidden', envir = environment(), inherits = TRUE)",
+        ),
+        (
+            "",
+            "assign('worker', 'hidden', envir = new.env(), inherits = TRUE)",
+        ),
+        (
+            "",
+            "do.call(assign, list('worker', 'hidden', envir = environment(), inherits = TRUE))",
+        ),
+        ("", "worker <<- 'hidden'"),
+        ("", "(function() worker <<- 'hidden')()"),
+        ("", "assign('worker', 'hidden', envir = topenv())"),
+        ("", "{ space <- topenv(); space$worker <- 'hidden' }"),
+        (
+            "",
+            "{ space <- parent.env(environment()); space[['worker']] <- 'hidden' }",
+        ),
+        (climbing, "put('worker', 'hidden')"),
+        (climbing, "put(paste0('wor', 'ker'), 'hidden')"),
+        (
+            "store <- function(n, v) assign(n, v, envir = parent.frame(), inherits = TRUE)\nput <- function(n, v) store(n, v)\n",
+            "put('worker', 'hidden')",
+        ),
+        ("put <- function(v) worker <<- v\n", "put('hidden')"),
+        (
+            "store <- function(space, n, v) assign(n, v, envir = space)\nput <- function(n, v) store(parent.env(parent.frame()), n, v)\n",
+            "put('worker', 'hidden')",
+        ),
+        (
+            "store <- function(space, v) space$worker <- v\npass <- function(space, v) store(space, v)\nput <- function(v) pass(topenv(parent.frame()), v)\n",
+            "put('hidden')",
+        ),
+    ];
+    let roots = [
+        ("export(use)\n", "use <- function() linkdep::run()\n"),
+        (
+            "importFrom(linkdep, run)\nexport(use)\n",
+            "use <- function() run()\n",
+        ),
+    ];
+    let mut accepted = Vec::new();
+    for (helpers, hook) in hooks {
+        for root in roots {
+            let fixture = LinkedFixture::new(
+                (
+                    "export(run)\n",
+                    &format!(
+                        "hidden <- function() 'new'\nworker <- function() 'old'\n{helpers}.onLoad <- function(libname, pkgname) {hook}\nrun <- function() do.call(worker, list())\n"
+                    ),
+                ),
+                root,
+            );
+            fixture.assert_original_behavior("stopifnot(identical(linkroot::use(), 'new'))");
+            if fixture.build().status.success() {
+                accepted.push(format!("{helpers}{hook} with {}", root.1));
+            } else {
+                assert!(!fixture.output().exists());
+            }
+        }
+    }
+    assert!(accepted.is_empty(), "accepted:\n{}", accepted.join("\n"));
+}
