@@ -10,6 +10,7 @@ use super::caller_frames::CallTarget;
 use super::discovery::Discovered;
 use super::dynamic_names::{CreatedName, CreatorOperation, NameCreator};
 use super::invocation::{FunctionObligation, HeldFunction};
+use super::process::writes_only_its_environment;
 use super::reflection::{ImportRecordsOf, LinkedRead, ProcessObservation};
 use super::relocation::{NamespaceCall, PendingRelocation, SyntaxObservation};
 use super::resolution::{BindingTarget, OpenReason, ReferenceUse, Resolution};
@@ -822,11 +823,17 @@ impl<P: PackageProvider> AnalyzerState<P> {
     }
 
     fn is_function_binding(&self, package: PackageId, name: &str) -> Result<bool> {
-        Ok(self
+        let is_function = self
             .packages
             .binding_image(package, name)?
             .binding(name)
-            .is_some_and(|binding| binding.object.is_function()))
+            .is_some_and(|binding| binding.object.is_function());
+        if is_function {
+            self.reflection
+                .lock()
+                .pass_function_by_value(package, name.into());
+        }
+        Ok(is_function)
     }
 
     fn is_plain_base_function(&self, name: &str) -> bool {
@@ -887,7 +894,13 @@ impl<P: PackageProvider> AnalyzerState<P> {
             operation: name.into(),
             span: span.clone(),
         };
-        if affects_or_reads_the_session(provider, name) {
+        if affects_or_reads_the_session(provider, name)
+            || provider == "base"
+                && matches!(
+                    name,
+                    "<<-" | "assign" | "delayedAssign" | "list2env" | "makeActiveBinding"
+                )
+        {
             self.reflection
                 .lock()
                 .process_observations
@@ -1085,6 +1098,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
         }
         if call_affects_or_reads_the_session("base", &call.callee, call)
             || assigns_into_the_global_environment(&expression.calls, call)
+            || call.callee == "assign" && !writes_only_its_environment(call)
         {
             self.reflection
                 .lock()

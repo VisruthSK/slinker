@@ -1,6 +1,7 @@
 use slinker_core::ir::{
-    BindingId, ClosureHome, CodeId, ImportSlotIr, LinkBindingState, LinkNamespaceState,
-    NamespaceId, PackageId, ProgramIr, RelocationTarget, ResourceId, S3RegistrationId,
+    BindingId, BindingLookup, ClosureHome, CodeId, ImportSlotIr, LinkBindingState,
+    LinkNamespaceState, NamespaceId, NamespaceLoad, PackageId, ProgramIr, RelocationTarget,
+    ResourceId, S3RegistrationId,
 };
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
@@ -19,8 +20,14 @@ impl<'a> Canonical<'a> {
         format!("{}@{}", identity.name, identity.image_fingerprint)
     }
 
-    fn packages(&self, ids: &[PackageId]) -> Vec<String> {
-        ids.iter().map(|id| self.package(*id)).collect()
+    fn loads(&self, loads: &[NamespaceLoad]) -> Vec<String> {
+        loads
+            .iter()
+            .map(|load| match load {
+                NamespaceLoad::Linked(namespace) => self.namespace(*namespace),
+                NamespaceLoad::External(package) => self.package(*package),
+            })
+            .collect()
     }
 
     fn namespace(&self, id: NamespaceId) -> String {
@@ -63,7 +70,13 @@ impl<'a> Canonical<'a> {
     fn relocation_target(&self, target: &RelocationTarget) -> String {
         match target {
             RelocationTarget::Binding { target, lookup } => {
-                format!("binding {} {lookup:?}", self.binding(*target))
+                let lookup = match lookup {
+                    BindingLookup::Exported { exporter, name } => {
+                        format!("exported by {} as {name}", self.package(*exporter))
+                    }
+                    BindingLookup::Internal => "internal".to_owned(),
+                };
+                format!("binding {} {lookup}", self.binding(*target))
             }
             RelocationTarget::Namespace { package, operation } => {
                 format!("namespace {} {operation:?}", self.package(*package))
@@ -196,9 +209,9 @@ impl<'a> Canonical<'a> {
         }
         for activation in program.activations() {
             ordered.push(format!(
-                "activation {} external_loads={:?} on_load={:?} natives={:?} exports={:?} removed={:?}",
+                "activation {} loads_first={:?} on_load={:?} natives={:?} exports={:?} removed={:?}",
                 self.namespace(activation.namespace),
-                self.packages(&activation.external_loads),
+                self.loads(&activation.loads_first),
                 activation.on_load.map(|binding| self.binding(binding)),
                 activation.native_loads,
                 activation.exports.names(),
@@ -207,8 +220,8 @@ impl<'a> Canonical<'a> {
         }
         let root = program.root_artifact();
         lines.insert(format!(
-            "root-artifact external_loads={:?} description={:?} exports={:?} natives={:?} on_load={:?}",
-            self.packages(root.load.external_loads()),
+            "root-artifact loads_first={:?} description={:?} exports={:?} natives={:?} on_load={:?}",
+            self.loads(root.load.loads_first()),
             root.description,
             root.exports.names(),
             root.dynlibs,

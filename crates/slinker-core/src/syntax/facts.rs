@@ -295,6 +295,7 @@ pub struct SyntaxEffect {
     pub target: Option<Atom>,
     pub target_enclosing_local: bool,
     pub value_symbol: Option<Atom>,
+    pub value_may_be_text: bool,
     pub phase: EvalPhase,
     pub guards: Vec<PackageGuard>,
     pub span: TextRange,

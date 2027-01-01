@@ -150,14 +150,17 @@ impl<P: PackageProvider> AnalyzerState<P> {
             self.defining_binding(foreign, binding.clone())?
         };
         if owner != foreign {
-            self.reexport_access(site, reference, owner, owned.clone(), use_kind);
+            self.reexport_access(site, reference, (owner, owned.clone()), use_kind);
             self.relocations.lock().access(
                 reference.span.in_source(source_id),
                 reference,
                 AccessedValue::Binding {
                     package: owner,
                     binding: owned,
-                    lookup: BindingLookup::Internal,
+                    lookup: BindingLookup::Exported {
+                        exporter: foreign,
+                        name: reference.symbol.clone(),
+                    },
                 },
                 text,
             );
@@ -189,6 +192,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     BindingLookup::Internal
                 } else {
                     BindingLookup::Exported {
+                        exporter: foreign,
                         name: reference.symbol.clone(),
                     }
                 },
@@ -202,8 +206,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
         &self,
         site: ParsedSite<'_>,
         reference: &PackageRef,
-        owner: PackageId,
-        binding: BindingName,
+        (owner, binding): (PackageId, BindingName),
         use_kind: ReferenceUse,
     ) {
         let span = reference.span.in_source(site.source);
