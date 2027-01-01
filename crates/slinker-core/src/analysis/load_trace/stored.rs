@@ -600,7 +600,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
         environment: EnvironmentId,
         name: &str,
     ) -> Traced<Option<Value>> {
-        let place = self.environments.get(environment).place.clone();
+        let place = self.environments.place(environment).clone();
         let stored = match place {
             Place::Outside => return Ok(Some(Value::unknown())),
             Place::Namespace(package) => self.installed_value(Owner::Package(package), name)?,
@@ -609,17 +609,13 @@ impl<P: PackageProvider> Tracer<'_, P> {
             Place::Global | Place::Empty | Place::Frame(_) | Place::Created(..) => None,
         };
         let computed = self.run_active_binding(environment, name, &[])?;
-        if self.environments.get(environment).openness == Openness::MayHoldAnything {
+        let held = self.environments.variable(environment, name);
+        if held.openness == Openness::MayHoldAnything {
             return Ok(Some(Value::unknown()));
         }
-        let current = self.environments.current_value(environment, name);
-        let held = match current {
-            Some(_) => self.environments.get(environment),
-            None => self.environments.get_with_bindings(environment),
-        };
         let unnamed = held.under_unknown_names.clone();
-        let binding = held.bindings.get(name).cloned();
-        let value = match (current, binding) {
+        let binding = held.binding.cloned();
+        let value = match (held.current, binding) {
             (Some(super::environment::Current::Value(value)), _) => Some(value),
             (Some(super::environment::Current::Argument), Some(binding)) => {
                 Some(self.settle(&binding, false)?)
@@ -642,9 +638,8 @@ impl<P: PackageProvider> Tracer<'_, P> {
         name: &str,
         arguments: &[Argument],
     ) -> Traced<Option<Value>> {
-        let function = match self.environments.get(environment).bindings.get(name) {
-            Some(binding) if !binding.computed_by.is_impossible() => binding.computed_by.clone(),
-            _ => return Ok(None),
+        let Some(function) = self.environments.computed_by(environment, name).cloned() else {
+            return Ok(None);
         };
         let site = Site {
             span: self.site_running.clone(),
@@ -672,17 +667,13 @@ impl<P: PackageProvider> Tracer<'_, P> {
     }
 
     pub(super) fn is_certain(&self, environment: EnvironmentId, name: &str) -> bool {
-        let held = self.environments.get(environment);
-        if held.removed.contains(name) {
+        if self.environments.is_removed(environment, name) {
             return false;
         }
-        match held.place {
+        match self.environments.place(environment) {
             Place::Frame(_) | Place::Created(..) => {
                 self.environments.is_assigned(environment, name)
-                    || held
-                        .bindings
-                        .get(name)
-                        .is_some_and(|binding| binding.is_argument)
+                    || self.environments.is_argument(environment, name)
             }
             _ => true,
         }
@@ -697,7 +688,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
         let mut found: Option<Value> = None;
         let mut next = Some(start);
         while let Some(environment) = next {
-            let place = self.environments.get(environment).place.clone();
+            let place = self.environments.place(environment).clone();
             let mut value = self.own_value(environment, name)?;
             if value.is_none()
                 && let Place::Namespace(package) = place
@@ -732,7 +723,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
                     }
                 }
             }
-            next = self.environments.get(environment).parent;
+            next = self.environments.parent(environment);
         }
         Ok(found)
     }

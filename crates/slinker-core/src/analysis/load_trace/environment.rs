@@ -99,6 +99,8 @@ pub(super) struct Binding {
     pub(super) computed_by: Value,
     pub(super) is_argument: bool,
     pub(super) may_be_missing: bool,
+    given_at: Moment,
+    assigned_at: Moment,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -126,11 +128,14 @@ pub(super) struct Environment {
     pub(super) flow: Option<Flow>,
     pub(super) shared: BTreeSet<Atom>,
     pub(super) assigned: BTreeSet<Atom>,
+    sometimes_unassigned: BTreeSet<Atom>,
     pub(super) removed: BTreeSet<Atom>,
     pub(super) dots: Option<Vec<Argument>>,
     pub(super) may_change_dispatch: bool,
     bindings_changed_at: Moment,
     changed_at: Moment,
+    opened_at: Moment,
+    named_at: Moment,
     runs: u64,
 }
 
@@ -140,13 +145,27 @@ pub(super) type Moment = u64;
 struct Seen {
     at: Moment,
     with_current_bindings: bool,
-    during_run: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct SeenVariable {
+    at: Moment,
+    as_given: bool,
+    as_assigned: bool,
+}
+
+#[derive(Clone, Debug)]
+struct SeenCurrent {
+    value: Current,
+    during_run: u64,
 }
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct Noted {
     environments: BTreeMap<EnvironmentId, Seen>,
-    current: BTreeMap<(EnvironmentId, Atom), u64>,
+    names: BTreeMap<EnvironmentId, Moment>,
+    variables: BTreeMap<(EnvironmentId, Atom), SeenVariable>,
+    current: BTreeMap<(EnvironmentId, Atom), SeenCurrent>,
     assigned: BTreeSet<(EnvironmentId, Atom)>,
     pub(super) calls: BTreeMap<FrameId, Moment>,
 }
@@ -156,16 +175,31 @@ impl Noted {
         let known = self.environments.entry(environment).or_insert(seen);
         known.at = known.at.min(seen.at);
         known.with_current_bindings |= seen.with_current_bindings;
-        known.during_run = known.during_run.or(seen.during_run);
+    }
+
+    fn see_names(&mut self, environment: EnvironmentId, at: Moment) {
+        let known = self.names.entry(environment).or_insert(at);
+        *known = at.min(*known);
+    }
+
+    fn see_variable(&mut self, key: (EnvironmentId, Atom), seen: SeenVariable) {
+        let known = self.variables.entry(key).or_insert(seen);
+        known.at = known.at.min(seen.at);
+        known.as_given |= seen.as_given;
+        known.as_assigned |= seen.as_assigned;
     }
 
     pub(super) fn settle_own(&mut self, environment: EnvironmentId) {
-        if let Some(seen) = self.environments.get_mut(&environment) {
-            seen.during_run = None;
-        }
         self.current.retain(|(known, _), _| *known != environment);
         self.assigned.retain(|(known, _)| *known != environment);
     }
+}
+
+pub(super) struct Variable<'a> {
+    pub(super) current: Option<Current>,
+    pub(super) binding: Option<&'a Binding>,
+    pub(super) openness: Openness,
+    pub(super) under_unknown_names: &'a Value,
 }
 
 const DISPATCH_VARIABLES: [&str; 6] = [
@@ -230,11 +264,14 @@ impl Environments {
             flow: None,
             shared: BTreeSet::new(),
             assigned: BTreeSet::new(),
+            sometimes_unassigned: BTreeSet::new(),
             removed: BTreeSet::new(),
             dots: None,
             may_change_dispatch: false,
             bindings_changed_at: 0,
             changed_at: 0,
+            opened_at: 0,
+            named_at: 0,
             runs: 0,
         });
         self.places.insert(place, id);
@@ -243,6 +280,19 @@ impl Environments {
 
     pub(super) fn known_at(&self, place: &Place) -> Option<EnvironmentId> {
         self.places.get(place).copied()
+    }
+
+    pub(super) fn place(&self, id: EnvironmentId) -> &Place {
+        &self.all[id.0].place
+    }
+
+    pub(super) fn promises_running(&self, id: EnvironmentId) -> Option<usize> {
+        let flow = self.all[id.0].flow.as_ref()?;
+        Some(flow.promises_running)
+    }
+
+    pub(super) fn parent(&self, id: EnvironmentId) -> Option<EnvironmentId> {
+        self.all[id.0].parent
     }
 
     pub(super) fn get(&self, id: EnvironmentId) -> &Environment {
@@ -257,37 +307,90 @@ impl Environments {
     }
 
     fn see(&self, id: EnvironmentId, with_current_bindings: bool) {
-        let environment = &self.all[id.0];
         self.noted.borrow_mut().see(
             id,
             Seen {
                 at: self.now,
                 with_current_bindings,
-                during_run: environment.flow.is_some().then_some(environment.runs),
             },
         );
     }
 
-    pub(super) fn current_value(&self, id: EnvironmentId, name: &str) -> Option<Current> {
-        let environment = self.get(id);
-        let flow = environment.flow.as_ref()?;
-        let (name, current) = flow.current.get_key_value(name)?;
-        self.noted
-            .borrow_mut()
-            .current
-            .entry((id, name.clone()))
-            .or_insert(flow.version);
-        Some(current.clone())
+    fn see_variable(&self, id: EnvironmentId, name: &str, as_given: bool, as_assigned: bool) {
+        self.noted.borrow_mut().see_variable(
+            (id, name.into()),
+            SeenVariable {
+                at: self.now,
+                as_given,
+                as_assigned,
+            },
+        );
+    }
+
+    pub(super) fn has_name_starting_with(&self, id: EnvironmentId, prefix: &str) -> bool {
+        self.noted.borrow_mut().see_names(id, self.now);
+        self.all[id.0]
+            .bindings
+            .keys()
+            .any(|name| name.starts_with(prefix))
+    }
+
+    pub(super) fn variable(&self, id: EnvironmentId, name: &str) -> Variable<'_> {
+        let environment = &self.all[id.0];
+        let current = environment.flow.as_ref().and_then(|flow| {
+            let (name, value) = flow.current.get_key_value(name)?;
+            self.noted
+                .borrow_mut()
+                .current
+                .entry((id, name.clone()))
+                .or_insert_with(|| SeenCurrent {
+                    value: value.clone(),
+                    during_run: environment.runs,
+                });
+            Some(value.clone())
+        });
+        let is_strong = matches!(current, Some(Current::Value(_)));
+        self.see_variable(id, name, !is_strong, current.is_none());
+        Variable {
+            current,
+            binding: environment.bindings.get(name),
+            openness: environment.openness,
+            under_unknown_names: &environment.under_unknown_names,
+        }
+    }
+
+    pub(super) fn computed_by(&self, id: EnvironmentId, name: &str) -> Option<&Value> {
+        self.see_variable(id, name, true, false);
+        self.all[id.0]
+            .bindings
+            .get(name)
+            .map(|binding| &binding.computed_by)
+            .filter(|function| !function.is_impossible())
+    }
+
+    pub(super) fn is_removed(&self, id: EnvironmentId, name: &str) -> bool {
+        self.see_variable(id, name, false, false);
+        self.all[id.0].removed.contains(name)
+    }
+
+    pub(super) fn is_argument(&self, id: EnvironmentId, name: &str) -> bool {
+        self.see_variable(id, name, true, false);
+        self.all[id.0]
+            .bindings
+            .get(name)
+            .is_some_and(|binding| binding.is_argument)
     }
 
     pub(super) fn is_assigned(&self, id: EnvironmentId, name: &str) -> bool {
-        let environment = self.get(id);
-        let Some(name) = environment.assigned.get(name) else {
+        let environment = &self.all[id.0];
+        let Some(name) = environment
+            .assigned
+            .get(name)
+            .filter(|name| !environment.sometimes_unassigned.contains(*name))
+        else {
             return false;
         };
-        if environment.flow.is_some() {
-            self.noted.borrow_mut().assigned.insert((id, name.clone()));
-        }
+        self.noted.borrow_mut().assigned.insert((id, name.clone()));
         true
     }
 
@@ -314,6 +417,39 @@ impl Environments {
         if environment.flow.is_none() || environment.shared.contains(name) {
             environment.changed_at = now;
         }
+        if let Some(binding) = environment.bindings.get_mut(name) {
+            binding.assigned_at = now;
+        }
+    }
+
+    fn change_given(&mut self, id: EnvironmentId, name: &Atom) {
+        self.change(id);
+        let now = self.now;
+        if let Some(binding) = self.all[id.0].bindings.get_mut(name) {
+            binding.given_at = now;
+        }
+    }
+
+    fn change_openness(&mut self, id: EnvironmentId) {
+        self.change(id);
+        self.all[id.0].opened_at = self.now;
+    }
+
+    fn binding(&mut self, id: EnvironmentId, name: &Atom) -> &mut Binding {
+        if !self.all[id.0].bindings.contains_key(name) {
+            let now = self.advance();
+            self.all[id.0].named_at = now;
+            self.all[id.0].bindings_changed_at = now;
+            self.all[id.0].bindings.insert(
+                name.clone(),
+                Binding {
+                    given_at: now,
+                    assigned_at: now,
+                    ..Binding::default()
+                },
+            );
+        }
+        self.all[id.0].bindings.entry(name.clone()).or_default()
     }
 
     pub(super) fn begin_noting(&mut self) -> Noted {
@@ -339,47 +475,89 @@ impl Environments {
             let known = into.calls.entry(*frame).or_insert(*changed_at);
             *known = (*known).min(*changed_at);
         }
-        for (key, version) in &noted.current {
-            into.current.entry(key.clone()).or_insert(*version);
+        for (environment, at) in &noted.names {
+            into.see_names(*environment, *at);
+        }
+        for (key, seen) in &noted.variables {
+            into.see_variable(key.clone(), *seen);
+        }
+        for (key, seen) in &noted.current {
+            into.current
+                .entry(key.clone())
+                .or_insert_with(|| seen.clone());
         }
         into.assigned.extend(noted.assigned.iter().cloned());
     }
 
+    fn current_still(&self, id: EnvironmentId, name: &Atom, seen: &SeenCurrent) -> bool {
+        self.all[id.0].flow.as_ref().is_some_and(|flow| {
+            flow.current
+                .get(name)
+                .is_some_and(|value| match (value, &seen.value) {
+                    (Current::Argument, Current::Argument) => true,
+                    (Current::Value(now), Current::Value(then)) => now.is_same_as(then),
+                    _ => false,
+                })
+        })
+    }
+
     pub(super) fn note_current_values_of(&mut self, noted: &Noted) {
-        for ((id, name), version) in &noted.current {
-            let now = self.all[id.0].flow.as_ref().map(|flow| flow.version);
-            if let Some(now) = now {
-                if now != *version {
-                    self.share(*id, name);
-                }
+        for ((id, name), seen) in &noted.current {
+            if self.current_still(*id, name, seen) {
                 self.noted
                     .get_mut()
                     .current
                     .entry((*id, name.clone()))
-                    .or_insert(now);
+                    .or_insert_with(|| seen.clone());
+            } else if self.all[id.0].flow.is_some() {
+                self.share(*id, name);
             }
         }
         for (id, name) in &noted.assigned {
-            let environment = &self.all[id.0];
-            if environment.flow.is_some() && environment.assigned.contains(name) {
+            if self.all[id.0].assigned.contains(name) {
                 self.noted.get_mut().assigned.insert((*id, name.clone()));
             }
         }
     }
 
-    pub(super) fn are_unchanged(&self, noted: &Noted) -> bool {
-        noted.environments.iter().all(|(id, seen)| {
+    pub(super) fn are_unchanged(&mut self, noted: &Noted) -> bool {
+        let mut are_unchanged = noted.environments.iter().all(|(id, seen)| {
             let environment = &self.all[id.0];
             let changed_at = if seen.with_current_bindings {
                 environment.bindings_changed_at
             } else {
                 environment.changed_at
             };
-            changed_at <= seen.at && seen.during_run.is_none_or(|run| run == environment.runs)
-        }) && noted.assigned.iter().all(|(id, name)| {
-            let environment = &self.all[id.0];
-            environment.flow.is_none() || environment.assigned.contains(name)
-        })
+            changed_at <= seen.at
+        }) && noted
+            .names
+            .iter()
+            .all(|(id, at)| self.all[id.0].named_at <= *at)
+            && noted.variables.iter().all(|((id, name), seen)| {
+                let environment = &self.all[id.0];
+                environment.opened_at <= seen.at
+                    && environment.bindings.get(name).is_none_or(|binding| {
+                        (!seen.as_given || binding.given_at <= seen.at)
+                            && (!seen.as_assigned || binding.assigned_at <= seen.at)
+                    })
+            });
+        for ((id, name), seen) in &noted.current {
+            if !self.current_still(*id, name, seen) {
+                are_unchanged = false;
+                let environment = &self.all[id.0];
+                if environment.flow.is_some() && environment.runs == seen.during_run {
+                    self.share(*id, name);
+                }
+            }
+        }
+        for (id, name) in &noted.assigned {
+            let environment = &mut self.all[id.0];
+            if !environment.assigned.contains(name) {
+                are_unchanged = false;
+                environment.sometimes_unassigned.insert(name.clone());
+            }
+        }
+        are_unchanged
     }
 
     pub(super) fn start_run(&mut self, id: EnvironmentId, flow: Flow) {
@@ -410,7 +588,7 @@ impl Environments {
         let environment = &mut self.all[id.0];
         if environment.openness < openness {
             environment.openness = openness;
-            self.change(id);
+            self.change_openness(id);
         }
     }
 
@@ -423,7 +601,8 @@ impl Environments {
         if let Some(flow) = &mut environment.flow {
             flow.current.remove(name);
         }
-        self.change(id);
+        self.change_given(id, name);
+        self.change_bindings(id, name);
     }
 
     pub(super) fn share_all(&mut self, id: EnvironmentId) {
@@ -491,7 +670,7 @@ impl Environments {
         let joined = domain.join(&environment.under_unknown_names, value);
         if !joined.is_same_as(&environment.under_unknown_names) {
             environment.under_unknown_names = joined;
-            self.change(id);
+            self.change_openness(id);
         }
     }
 
@@ -524,7 +703,7 @@ impl Environments {
         name: &Atom,
         value: &Value,
     ) {
-        let binding = self.all[id.0].bindings.entry(name.clone()).or_default();
+        let binding = self.binding(id, name);
         let joined = domain.join(&binding.value, value);
         if !joined.is_same_as(&binding.value) {
             binding.value = joined;
@@ -539,24 +718,20 @@ impl Environments {
         name: &Atom,
         content: &Content,
     ) {
-        self.all[id.0]
-            .bindings
-            .entry(name.clone())
-            .or_default()
-            .is_argument = true;
+        self.binding(id, name).is_argument = true;
         match content {
             Content::Waiting(promise) => {
-                let binding = self.all[id.0].bindings.entry(name.clone()).or_default();
+                let binding = self.binding(id, name);
                 if !binding.promises.contains(promise) {
                     binding.promises.push(Arc::clone(promise));
-                    self.change(id);
+                    self.change_given(id, name);
                 }
             }
             Content::Passed(slot, value) => {
                 self.widen_argument(domain, id, name, value);
-                let binding = self.all[id.0].bindings.entry(name.clone()).or_default();
+                let binding = self.binding(id, name);
                 if binding.slots.insert(*slot) {
-                    self.change(id);
+                    self.change_given(id, name);
                 }
             }
             Content::Known(value) => self.widen_argument(domain, id, name, value),
@@ -576,19 +751,19 @@ impl Environments {
         value: &Value,
     ) {
         self.widen_binding(domain, id, name, value);
-        let binding = self.all[id.0].bindings.entry(name.clone()).or_default();
+        let binding = self.binding(id, name);
         let joined = domain.join(&binding.argument, value);
         if !joined.is_same_as(&binding.argument) {
             binding.argument = joined;
-            self.change(id);
+            self.change_given(id, name);
         }
     }
 
     pub(super) fn bind_later(&mut self, id: EnvironmentId, name: &Atom, promise: Arc<Promise>) {
-        let binding = self.all[id.0].bindings.entry(name.clone()).or_default();
+        let binding = self.binding(id, name);
         if !binding.promises.contains(&promise) {
             binding.promises.push(promise);
-            self.change(id);
+            self.change_given(id, name);
         }
     }
 
@@ -600,11 +775,11 @@ impl Environments {
         function: &Value,
     ) {
         self.share(id, name);
-        let binding = self.all[id.0].bindings.entry(name.clone()).or_default();
+        let binding = self.binding(id, name);
         let joined = domain.join(&binding.computed_by, function);
         if !joined.is_same_as(&binding.computed_by) {
             binding.computed_by = joined;
-            self.change(id);
+            self.change_given(id, name);
         }
     }
 
@@ -613,16 +788,16 @@ impl Environments {
         let environment = &mut self.all[id.0];
         environment.assigned.remove(name);
         if environment.removed.insert(name.clone()) {
-            self.change(id);
+            self.change_openness(id);
         }
     }
 
     pub(super) fn bind_missing(&mut self, id: EnvironmentId, name: &Atom) {
-        let binding = self.all[id.0].bindings.entry(name.clone()).or_default();
+        let binding = self.binding(id, name);
         binding.is_argument = true;
         if !binding.may_be_missing {
             binding.may_be_missing = true;
-            self.change(id);
+            self.change_given(id, name);
         }
     }
 

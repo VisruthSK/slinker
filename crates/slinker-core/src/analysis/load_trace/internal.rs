@@ -380,9 +380,9 @@ impl<P: PackageProvider> Tracer<'_, P> {
                     Value::impossible()
                 };
                 for environment in value(0).environments() {
-                    let parent = match self.environments.get(environment).place {
+                    let parent = match *self.environments.place(environment) {
                         Place::Namespace(_) | Place::Global | Place::Outside => None,
-                        _ => self.environments.get(environment).parent,
+                        _ => self.environments.parent(environment),
                     };
                     let parent = parent.map_or_else(Value::unknown, Value::from);
                     found = self.domain.join(&found, &parent);
@@ -1390,12 +1390,12 @@ impl<P: PackageProvider> Tracer<'_, P> {
     ) -> Traced<()> {
         self.run_active_binding(environment, name, &[Argument::known(value.clone())])?;
         if matches!(
-            self.environments.get(environment).place,
+            *self.environments.place(environment),
             Place::Global | Place::Base
         ) {
             self.report(Finding::Effect(operation.into()));
         }
-        if self.environments.get(environment).place == Place::Outside {
+        if *self.environments.place(environment) == Place::Outside {
             self.report(Finding::UnknownCode(
                 format!("{operation} into an unknown environment").into(),
             ));

@@ -277,12 +277,10 @@ impl<P: PackageProvider> Tracer<'_, P> {
     pub(super) fn frame_of(&self, environment: EnvironmentId) -> Option<FrameId> {
         self.environments
             .ancestors(environment)
-            .find_map(
-                |environment| match self.environments.get(environment).place {
-                    Place::Frame(frame) => Some(frame),
-                    _ => None,
-                },
-            )
+            .find_map(|environment| match *self.environments.place(environment) {
+                Place::Frame(frame) => Some(frame),
+                _ => None,
+            })
     }
 
     pub(super) fn call_value(
@@ -347,14 +345,12 @@ impl<P: PackageProvider> Tracer<'_, P> {
     pub(super) fn owner_of(&self, environment: EnvironmentId) -> Owner {
         self.environments
             .ancestors(environment)
-            .find_map(
-                |environment| match &self.environments.get(environment).place {
-                    Place::Namespace(package) | Place::Private(package, _) => {
-                        Some(Owner::Package(*package))
-                    }
-                    _ => None,
-                },
-            )
+            .find_map(|environment| match self.environments.place(environment) {
+                Place::Namespace(package) | Place::Private(package, _) => {
+                    Some(Owner::Package(*package))
+                }
+                _ => None,
+            })
             .unwrap_or(Owner::Base)
     }
 
@@ -409,7 +405,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
                         .take_while(|(distance, environment)| {
                             *distance == 0
                                 || matches!(
-                                    self.environments.get(*environment).place,
+                                    *self.environments.place(*environment),
                                     Place::Frame(_) | Place::Created(..) | Place::Private(..)
                                 )
                         })
@@ -754,11 +750,11 @@ impl<P: PackageProvider> Tracer<'_, P> {
             .map(|argument| Argument {
                 content: match argument.content {
                     Content::Passed(slot, value) => {
-                        Content::Passed(slot, self.domain.without_details(value))
+                        Content::Passed(slot, self.domain.without_details(&value))
                     }
-                    Content::Known(value) => Content::Known(self.domain.without_details(value)),
+                    Content::Known(value) => Content::Known(self.domain.without_details(&value)),
                     Content::AnyNumberOf(value) => {
-                        Content::AnyNumberOf(self.domain.without_details(value))
+                        Content::AnyNumberOf(self.domain.without_details(&value))
                     }
                     content => content,
                 },
@@ -823,7 +819,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
         frame.is_active || self.is_current(id) && self.has_settled(id)
     }
 
-    fn has_settled(&self, id: FrameId) -> bool {
+    fn has_settled(&mut self, id: FrameId) -> bool {
         let frame = &self.frames[id.0];
         self.environments.are_unchanged(&frame.noted)
             && frame

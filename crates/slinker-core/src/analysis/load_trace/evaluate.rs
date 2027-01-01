@@ -454,7 +454,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
         environment: EnvironmentId,
         seen: &mut BTreeSet<(FrameId, Atom)>,
     ) -> Missing {
-        match self.environments.get(environment).place {
+        match *self.environments.place(environment) {
             Place::Frame(frame)
                 if !name.starts_with("..") && seen.insert((frame, name.clone())) =>
             {
@@ -472,11 +472,8 @@ impl<P: PackageProvider> Tracer<'_, P> {
         seen: &mut BTreeSet<(FrameId, Atom)>,
     ) -> Missing {
         let environment = self.frames[id.0].environment;
-        let current = self.environments.current_value(environment, name);
-        let held = match current {
-            Some(_) => self.environments.get(environment),
-            None => self.environments.get_with_bindings(environment),
-        };
+        let held = self.environments.variable(environment, name);
+        let current = held.current;
         let may_be_the_empty_symbol = |value: &Value| {
             value.may_be_anything()
                 || value.parts().iter().any(|part| match part {
@@ -497,7 +494,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
         }
         let holds_more =
             held.openness == Openness::MayHoldAnything || !held.under_unknown_names.is_impossible();
-        let Some(binding) = held.bindings.get(name).filter(|_| !holds_more).cloned() else {
+        let Some(binding) = held.binding.filter(|_| !holds_more).cloned() else {
             return Missing::Sometimes;
         };
         let mut ways = Vec::new();
@@ -693,15 +690,11 @@ impl<P: PackageProvider> Tracer<'_, P> {
         value: &Value,
     ) -> Traced<()> {
         self.run_active_binding(environment, name, &[Argument::known(value.clone())])?;
-        let held = self.environments.get(environment);
-        let is_local = held
-            .flow
-            .as_ref()
-            .is_some_and(|flow| flow.promises_running == 0)
+        let is_local = self.environments.promises_running(environment) == Some(0)
             && self
                 .frame
                 .is_some_and(|frame| self.frames[frame.0].environment == environment);
-        match held.place {
+        match *self.environments.place(environment) {
             Place::Global | Place::Base => {
                 self.report(Finding::Effect("<-".into()));
             }
@@ -729,7 +722,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
         name: &Atom,
         value: &Value,
     ) -> Traced<()> {
-        let parent = self.environments.get(environment).parent;
+        let parent = self.environments.parent(environment);
         self.assign_where_bound(parent, name, value)
     }
 
@@ -742,7 +735,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
         let mut next = start;
         while let Some(environment) = next {
             let is_top = matches!(
-                self.environments.get(environment).place,
+                *self.environments.place(environment),
                 Place::Base | Place::Global | Place::Outside | Place::Empty
             );
             if is_top || self.own_value(environment, name)?.is_some() {
@@ -751,7 +744,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
                     return Ok(());
                 }
             }
-            next = self.environments.get(environment).parent;
+            next = self.environments.parent(environment);
         }
         let global = self.global();
         self.assign(global, name, value)
@@ -896,7 +889,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
                 }
             }
         };
-        let place = &self.environments.get(from).place;
+        let place = self.environments.place(from);
         if matches!(place, Place::Global) {
             return Ok(quoted(&expression));
         }
@@ -995,15 +988,14 @@ impl<P: PackageProvider> Tracer<'_, P> {
     }
 
     fn codes_bound_to(&self, environment: EnvironmentId, name: &Atom) -> Option<Vec<Code>> {
-        let current = self.environments.current_value(environment, name);
-        let held = self.environments.get_with_bindings(environment);
-        let Some(binding) = held.bindings.get(name) else {
+        let held = self.environments.variable(environment, name);
+        let Some(binding) = held.binding else {
             return Some(Vec::new());
         };
         if !binding.slots.is_empty() {
             return None;
         }
-        let value = match current {
+        let value = match held.current {
             Some(Current::Value(value)) => return Some(vec![code_held_by(&value)?]),
             Some(Current::Argument) => &binding.argument,
             None => &binding.value,

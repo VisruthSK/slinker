@@ -409,10 +409,10 @@ impl<P: PackageProvider> Tracer<'_, P> {
         let ancestors = self.environments.ancestors(caller).collect::<Vec<_>>();
         for environment in ancestors {
             let is_top = matches!(
-                self.environments.get(environment).place,
+                *self.environments.place(environment),
                 Place::Namespace(_) | Place::Global | Place::Base | Place::Outside
             );
-            if self.environments.get(environment).place != Place::Outside
+            if *self.environments.place(environment) != Place::Outside
                 && let Some(value) = self.own_value(environment, name)?
             {
                 let functions = value.functions();
@@ -635,15 +635,15 @@ impl<P: PackageProvider> Tracer<'_, P> {
         let defines_a_method = self
             .environments
             .ancestors(caller)
-            .map(|environment| self.environments.get(environment))
             .take_while(|environment| {
-                matches!(environment.place, Place::Frame(_) | Place::Created(..))
+                matches!(
+                    self.environments.place(*environment),
+                    Place::Frame(_) | Place::Created(..)
+                )
             })
             .any(|environment| {
-                environment
-                    .bindings
-                    .keys()
-                    .any(|name| name.starts_with(&prefix))
+                self.environments
+                    .has_name_starting_with(environment, &prefix)
             });
         (!defines_a_method).then(|| self.namespace(self.owner_of(caller)))
     }

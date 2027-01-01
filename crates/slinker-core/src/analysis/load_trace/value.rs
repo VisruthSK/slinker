@@ -44,6 +44,7 @@ impl Hash for ClassSet {
     }
 }
 
+#[derive(Clone, Copy)]
 pub(super) enum HeldClasses<'a> {
     All(&'a ClassSet),
     Of(&'a [ClassName]),
@@ -661,7 +662,7 @@ impl DispatchClasses {
         set
     }
 
-    pub(super) fn without_details(&self, value: Value) -> Value {
+    pub(super) fn without_details(&self, value: &Value) -> Value {
         let parts = value.parts.iter().map(|part| match part {
             Part::Constant(constant) if constant.data == ValueData::Null => part.clone().into(),
             Part::Constant(constant)
