@@ -99,6 +99,7 @@ pub struct WorkerTarget {
     pub libraries: Vec<PathBuf>,
     pub base_bindings: Vec<BindingName>,
     pub base_values: Vec<BindingName>,
+    pub base_generics: Vec<BindingName>,
     pub folded_by_the_compiler: Vec<BindingName>,
     pub compiler_names: Vec<BindingName>,
 }
@@ -115,6 +116,7 @@ impl From<WorkerTarget> for TargetEnvironment {
             libraries: target.libraries,
             base_bindings: target.base_bindings.into_iter().collect(),
             base_values: target.base_values.into_iter().collect(),
+            base_generics: target.base_generics.into_iter().collect(),
             folded_by_the_compiler: target.folded_by_the_compiler.into_iter().collect(),
             compiler_names: target.compiler_names.into_iter().collect(),
         }

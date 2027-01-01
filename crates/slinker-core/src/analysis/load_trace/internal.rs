@@ -7,7 +7,7 @@ use super::value::{Closure, Contents, Object, Owner, Part, Truth, Value};
 use super::{Cover, Finding, Traced, Tracer};
 use crate::package::{Atom, BaseFunctionKind, KnownValue, PackageProvider, ValueData};
 use crate::syntax::code::{Code, CodeArgument, CodeCall};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 const ANSWERS_WITH_BASE_DATA: [&str; 13] = [
@@ -381,7 +381,10 @@ impl<P: PackageProvider> Tracer<'_, P> {
                 };
                 for environment in value(0).environments() {
                     let parent = match *self.environments.place(environment) {
-                        Place::Namespace(_) | Place::Global | Place::Outside => None,
+                        Place::Namespace(_)
+                        | Place::Global
+                        | Place::Outside
+                        | Place::CallersOf(_) => None,
                         _ => self.environments.parent(environment),
                     };
                     let parent = parent.map_or_else(Value::unknown, Value::from);
@@ -424,6 +427,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
                             owner: Owner::Base,
                             fallback: Fallback::Primitive(name.into()),
                             position,
+                            scope: None,
                         },
                         &values[position],
                         arguments,
@@ -489,7 +493,16 @@ impl<P: PackageProvider> Tracer<'_, P> {
     }
 
     fn formals_of(&mut self, function: &Value) -> Value {
-        self.of_each_closure(function, |closure| {
+        let of_unknown = if function.may_be_anything() {
+            let list = Object::list(Contents::Mixed {
+                fields: BTreeMap::new(),
+                rest: Value::unknown(),
+            });
+            self.domain.join(&list.into(), &Value::null())
+        } else {
+            Value::impossible()
+        };
+        let of_known = self.of_each_closure(function, |closure| {
             if closure.code.parameters.is_empty() {
                 return Value::null();
             }
@@ -508,17 +521,18 @@ impl<P: PackageProvider> Tracer<'_, P> {
                     .collect(),
             ))
             .into()
-        })
+        });
+        self.domain.join(&of_unknown, &of_known)
     }
 
     fn body_of(&mut self, function: &Value) -> Value {
+        if function.may_be_anything() {
+            return Value::unknown();
+        }
         self.of_each_closure(function, |closure| quoted(&closure.code.body))
     }
 
     fn of_each_closure(&mut self, function: &Value, read: impl Fn(&Closure) -> Value) -> Value {
-        if function.may_be_anything() {
-            return Value::unknown();
-        }
         let mut found = Value::impossible();
         for part in function.parts() {
             let value = match part {
@@ -694,7 +708,9 @@ impl<P: PackageProvider> Tracer<'_, P> {
         let held = self.environments.get_with_bindings(environment);
         let mut names = held.bindings.keys().cloned().collect::<BTreeSet<_>>();
         match &held.place {
-            Place::Namespace(_) | Place::Base | Place::Outside => return None,
+            Place::Namespace(_) | Place::Base | Place::Outside | Place::CallersOf(_) => {
+                return None;
+            }
             Place::Private(package, label) => {
                 let stored = self.private_environments.get(&(*package, label.clone()))?;
                 names.extend(stored.bindings.keys().map(|name| Atom::from(name.as_str())));
@@ -1395,7 +1411,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
         ) {
             self.report(Finding::Effect(operation.into()));
         }
-        if *self.environments.place(environment) == Place::Outside {
+        if self.environments.place(environment).is_unknown() {
             self.report(Finding::UnknownCode(
                 format!("{operation} into an unknown environment").into(),
             ));

@@ -1,4 +1,4 @@
-use super::dispatch::OnUnknownObject;
+use super::dispatch::{OnUnknownObject, Remaining};
 use super::environment::{
     Argument, Content, Current, EnvironmentId, Flow, FrameId, Marks, Missing, Moment, Noted,
     Openness, Place, Promise, Slot,
@@ -6,7 +6,7 @@ use super::environment::{
 use super::log::{Entry, Given, Summary};
 use super::value::{Closure, Contents, Owner, Part, Value};
 use super::{Cover, Finding, Stop, Traced, Tracer};
-use crate::package::{Atom, BindingName, ClassName, PackageId, PackageProvider};
+use crate::package::{Atom, BindingName, PackageId, PackageProvider};
 use crate::syntax::Span;
 use crate::syntax::code::{Code, CodeArgument, CodeCall, CodeParameter, FunctionCode};
 use std::collections::{BTreeMap, BTreeSet};
@@ -81,7 +81,7 @@ pub(super) struct Dispatched {
     pub(super) generic: Atom,
     pub(super) owner: Owner,
     pub(super) object: Value,
-    pub(super) remaining: Option<Vec<ClassName>>,
+    pub(super) remaining: Remaining,
 }
 
 pub(super) struct Frame {
@@ -91,6 +91,8 @@ pub(super) struct Frame {
     pub(super) environment: EnvironmentId,
     callers: Vec<EnvironmentId>,
     shows_callers: bool,
+    scopes: BTreeSet<EnvironmentId>,
+    looks_for_methods: bool,
     above: Option<FrameId>,
     site: Site,
     arguments: Option<Vec<Argument>>,
@@ -454,11 +456,55 @@ impl<P: PackageProvider> Tracer<'_, P> {
     }
 
     pub(super) fn callers_of(&mut self, id: FrameId) -> Vec<EnvironmentId> {
+        let mut seen = BTreeSet::from([id]);
+        let mut unvisited = vec![id];
+        let mut callers = BTreeSet::new();
+        while let Some(id) = unvisited.pop() {
+            let frame = &mut self.frames[id.0];
+            frame.shows_callers = true;
+            self.told_apart_by_caller.insert(frame.callee.clone());
+            let _ = self.environments.get(frame.environment);
+            for caller in &frame.callers {
+                match *self.environments.place(*caller) {
+                    Place::CallersOf(generic) => {
+                        if seen.insert(generic) {
+                            unvisited.push(generic);
+                        }
+                    }
+                    _ => {
+                        callers.insert(*caller);
+                    }
+                }
+            }
+        }
+        callers.into_iter().collect()
+    }
+
+    pub(super) fn whoever_called(&mut self, id: FrameId) -> EnvironmentId {
+        self.environments.at(Place::CallersOf(id), None)
+    }
+
+    pub(super) fn scopes_of_methods(&mut self, id: FrameId) -> Vec<EnvironmentId> {
         let frame = &mut self.frames[id.0];
-        frame.shows_callers = true;
-        self.told_apart_by_caller.insert(frame.callee.clone());
+        frame.looks_for_methods = true;
         let _ = self.environments.get(frame.environment);
-        frame.callers.clone()
+        frame.scopes.iter().copied().collect()
+    }
+
+    fn scopes_seen_from(&self, caller: EnvironmentId) -> BTreeSet<EnvironmentId> {
+        if let Place::CallersOf(generic) = *self.environments.place(caller) {
+            return self.frames[generic.0].scopes.clone();
+        }
+        self.environments
+            .ancestors(caller)
+            .find(|environment| {
+                !matches!(
+                    self.environments.place(*environment),
+                    Place::Frame(_) | Place::Created(..)
+                ) || self.environments.may_hold_a_method(*environment)
+            })
+            .into_iter()
+            .collect()
     }
 
     pub(super) fn passed_to(&self, id: FrameId) -> &[Argument] {
@@ -467,7 +513,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
         frame.arguments.as_deref().unwrap_or_default()
     }
 
-    fn active_calls(&self, callee: &Callee, site: &Site) -> Vec<FrameId> {
+    fn active_calls(&self, callee: &Callee, site: &Site, generic: Option<&Atom>) -> Vec<FrameId> {
         let is_base = matches!(callee, Callee::Installed(Owner::Base, _));
         self.stack
             .iter()
@@ -475,7 +521,13 @@ impl<P: PackageProvider> Tracer<'_, P> {
             .copied()
             .filter(|frame| {
                 let frame = &self.frames[frame.0];
-                frame.callee == *callee && (!is_base || frame.site == *site)
+                frame.callee == *callee
+                    && (!is_base || frame.site == *site)
+                    && frame
+                        .dispatched
+                        .as_ref()
+                        .map(|dispatched| &dispatched.generic)
+                        == generic
             })
             .collect()
     }
@@ -549,14 +601,19 @@ impl<P: PackageProvider> Tracer<'_, P> {
         let id = match self.frame_at.get(&key) {
             Some(known) => *known,
             None => {
-                let active = self.active_calls(callee, site);
+                let generic = dispatched.as_ref().map(|dispatched| &dispatched.generic);
+                let active = self.active_calls(callee, site, generic);
                 let variants = self.variants.get(callee).copied().unwrap_or_default();
                 if active.len() >= SEPARATE_RECURSIONS {
                     active[0]
                 } else {
                     if variants >= DISTINCT_INPUTS {
                         key.inputs = Inputs::Any;
-                        key.dispatched = None;
+                        key.dispatched = dispatched.as_ref().map(|dispatched| Dispatched {
+                            object: Value::impossible(),
+                            remaining: Remaining::Any,
+                            ..dispatched.clone()
+                        });
                         key.caller = None;
                     }
                     match self.frame_at.get(&key) {
@@ -603,6 +660,13 @@ impl<P: PackageProvider> Tracer<'_, P> {
         if !self.frames[id.0].callers.contains(&caller) {
             self.frames[id.0].callers.push(caller);
             if self.frames[id.0].shows_callers && self.frames[id.0].callers.len() > 1 {
+                self.environments.change(self.frames[id.0].environment);
+            }
+        }
+        let scopes = self.scopes_seen_from(caller);
+        if !scopes.is_subset(&self.frames[id.0].scopes) {
+            self.frames[id.0].scopes.extend(scopes);
+            if self.frames[id.0].looks_for_methods {
                 self.environments.change(self.frames[id.0].environment);
             }
         }
@@ -667,6 +731,8 @@ impl<P: PackageProvider> Tracer<'_, P> {
             environment,
             callers: Vec::new(),
             shows_callers: false,
+            scopes: BTreeSet::new(),
+            looks_for_methods: false,
             above: self.frame,
             site: site.clone(),
             arguments: None,
@@ -1085,10 +1151,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
                 generic: known.generic.clone(),
                 owner: known.owner,
                 object: self.domain.join(&known.object, &new.object),
-                remaining: known
-                    .remaining
-                    .clone()
-                    .filter(|remaining| Some(remaining) == new.remaining.as_ref()),
+                remaining: known.remaining.or(&new.remaining),
             },
         };
         if self.frames[id.0].dispatched.as_ref() == Some(&merged) {

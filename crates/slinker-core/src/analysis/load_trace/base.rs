@@ -630,6 +630,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
                     owner: Owner::Base,
                     fallback: Fallback::Primitive(name.into()),
                     position,
+                    scope: None,
                 },
                 object,
                 arguments,
@@ -1024,7 +1025,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
                         self.domain
                             .join_all(environments.into_iter().map(|environment| {
                                 match self.environments.place(environment) {
-                                    Place::Outside => Value::either(),
+                                    Place::Outside | Place::CallersOf(_) => Value::either(),
                                     Place::Namespace(_) | Place::Base => Value::logical(true),
                                     _ => Value::logical(false),
                                 }
@@ -1503,7 +1504,11 @@ impl<P: PackageProvider> Tracer<'_, P> {
                 .find(|environment| {
                     matches!(
                         *self.environments.place(*environment),
-                        Place::Namespace(_) | Place::Base | Place::Global | Place::Outside
+                        Place::Namespace(_)
+                            | Place::Base
+                            | Place::Global
+                            | Place::Outside
+                            | Place::CallersOf(_)
                     )
                 });
             let top = match top {
@@ -2227,7 +2232,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
                     self.leave_unreported(Finding::UnknownCode(operation.into()));
                 }
                 None => {
-                    if *self.environments.place(environment) == Place::Outside {
+                    if self.environments.place(environment).is_unknown() {
                         self.report(Finding::UnknownCode(
                             format!("{operation} into an unknown environment").into(),
                         ));
@@ -2282,7 +2287,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
         };
         for environment in environments {
             match *self.environments.place(environment) {
-                Place::Outside => {
+                Place::Outside | Place::CallersOf(_) => {
                     self.report(Finding::UnknownCode("makeActiveBinding()".into()));
                     continue;
                 }
@@ -2375,7 +2380,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
         for environment in environments.unwrap_or_default() {
             match *self.environments.place(environment) {
                 Place::Global | Place::Base => self.report(Finding::Effect("rm".into())),
-                Place::Outside => self.report(Finding::UnknownCode(
+                Place::Outside | Place::CallersOf(_) => self.report(Finding::UnknownCode(
                     "rm() in an unknown environment".into(),
                 )),
                 _ => {}

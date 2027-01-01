@@ -138,6 +138,10 @@ impl<P: PackageResolver> TargetUniverse<P> {
         self.is_base_binding(name) && !self.target_environment().base_values.contains(name)
     }
 
+    pub fn is_base_generic(&self, name: &str) -> bool {
+        self.target_environment().base_generics.contains(name)
+    }
+
     pub fn is_base_binding(&self, name: &str) -> bool {
         self.target_environment().base_bindings.contains(name)
     }

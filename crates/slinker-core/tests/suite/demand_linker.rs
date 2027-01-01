@@ -47,6 +47,7 @@ impl FakeProvider {
                 },
                 libraries: Vec::new(),
                 base_values: Default::default(),
+                base_generics: Default::default(),
                 folded_by_the_compiler: Default::default(),
                 compiler_names: Default::default(),
                 base_bindings: [
@@ -434,6 +435,7 @@ fn test_target() -> TargetEnvironment {
         libraries: Vec::new(),
         base_bindings: Default::default(),
         base_values: Default::default(),
+        base_generics: Default::default(),
         folded_by_the_compiler: Default::default(),
         compiler_names: Default::default(),
     }
@@ -4738,6 +4740,7 @@ fn graph_export_is_deterministic_semantic_and_count_consistent() {
         libraries: Vec::new(),
         base_bindings: Default::default(),
         base_values: Default::default(),
+        base_generics: Default::default(),
         folded_by_the_compiler: Default::default(),
         compiler_names: Default::default(),
     };
@@ -4789,6 +4792,7 @@ fn graph_export_survives_blocked_analysis() {
         libraries: Vec::new(),
         base_bindings: Default::default(),
         base_values: Default::default(),
+        base_generics: Default::default(),
         folded_by_the_compiler: Default::default(),
         compiler_names: Default::default(),
     };

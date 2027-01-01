@@ -22,6 +22,13 @@ pub(super) enum Place {
     Frame(FrameId),
     Created(FrameId, Option<Span>, Atom),
     Outside,
+    CallersOf(FrameId),
+}
+
+impl Place {
+    pub(super) fn is_unknown(&self) -> bool {
+        matches!(self, Self::Outside | Self::CallersOf(_))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -252,7 +259,7 @@ impl Environments {
             return *known;
         }
         let id = EnvironmentId(self.all.len());
-        let openness = if place == Place::Outside {
+        let openness = if place.is_unknown() {
             Openness::MayHoldAnything
         } else {
             Openness::Closed
@@ -337,6 +344,18 @@ impl Environments {
             .bindings
             .keys()
             .any(|name| name.starts_with(prefix))
+    }
+
+    pub(super) fn may_hold_a_method(&self, id: EnvironmentId) -> bool {
+        self.noted.borrow_mut().see_names(id, self.now);
+        self.see_variable(id, "", false, false);
+        let environment = &self.all[id.0];
+        environment.openness == Openness::MayHoldAnything
+            || !environment.under_unknown_names.is_impossible()
+            || environment
+                .bindings
+                .keys()
+                .any(|name| name.trim_start_matches('.').contains('.'))
     }
 
     pub(super) fn variable(&self, id: EnvironmentId, name: &str) -> Variable<'_> {

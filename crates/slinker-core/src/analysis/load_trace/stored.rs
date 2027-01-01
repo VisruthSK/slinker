@@ -602,7 +602,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
     ) -> Traced<Option<Value>> {
         let place = self.environments.place(environment).clone();
         let stored = match place {
-            Place::Outside => return Ok(Some(Value::unknown())),
+            Place::Outside | Place::CallersOf(_) => return Ok(Some(Value::unknown())),
             Place::Namespace(package) => self.installed_value(Owner::Package(package), name)?,
             Place::Base => self.installed_value(Owner::Base, name)?,
             Place::Private(package, label) => self.private_value(package, &label, name)?,

@@ -199,6 +199,13 @@ impl WorkerRuntime {
                 .into_iter()
                 .map(BindingName::from)
                 .collect(),
+            base_generics: harp::RFunction::new("", ".slinker_base_generics")
+                .call()
+                .and_then(Vec::<String>::try_from)
+                .map_err(|error| format!("failed to inspect base R: {error}"))?
+                .into_iter()
+                .map(BindingName::from)
+                .collect(),
             folded_by_the_compiler: harp::RFunction::new("", ".slinker_folded_by_the_compiler")
                 .call()
                 .and_then(Vec::<String>::try_from)

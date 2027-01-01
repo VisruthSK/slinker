@@ -748,6 +748,32 @@ invisible(loadNamespace("tools", lib.loc = R.home("library")))
   )]
 }
 
+.slinker_base_generics <- function() {
+  named <- function(code) {
+    if (is.call(code) && identical(code[[1L]], quote(UseMethod))) {
+      if (length(code) < 2L || !is.character(code[[2L]])) {
+        stop("a base function computes the name of its generic", call. = FALSE)
+      }
+      return(code[[2L]])
+    }
+    if (!is.call(code)) {
+      return(character())
+    }
+    unlist(lapply(as.list(code), function(part) {
+      if (missing(part)) character() else named(part)
+    }))
+  }
+  functions <- Filter(
+    function(value) typeof(value) == "closure" && "UseMethod" %in% all.names(body(value)),
+    mget(ls(baseenv(), all.names = TRUE), envir = baseenv())
+  )
+  unique(c(
+    unlist(lapply(functions, function(value) named(body(value))), use.names = FALSE),
+    tools:::.get_internal_S3_generics(),
+    names(.slinker_s3_groups)
+  ))
+}
+
 .slinker_stored_promise <- function(database, name) {
   key <- database$keys[[name]]
   if (is.null(key)) {

@@ -641,10 +641,10 @@ impl<P: PackageProvider> Tracer<'_, P> {
             Some(object) => self.argument_value(&object.clone())?,
             None => self.dispatched_object(id)?,
         };
-        let callers = self.callers_of(id);
+        let caller = self.whoever_called(id);
         let owner = self.owner_of(environment);
         self.exits += 1;
-        for caller in callers {
+        for scope in self.scopes_of_methods(id) {
             for generic in &generics {
                 let value = self.dispatch(
                     &Generic {
@@ -652,6 +652,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
                         owner,
                         fallback: Fallback::DefaultMethod,
                         position: 0,
+                        scope: Some(scope),
                     },
                     &object,
                     &passed,
@@ -698,7 +699,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
             Place::Global | Place::Base => {
                 self.report(Finding::Effect("<-".into()));
             }
-            Place::Outside => {
+            Place::Outside | Place::CallersOf(_) => {
                 self.report(Finding::UnknownCode(
                     format!("an assignment to `{name}` in an unknown environment").into(),
                 ));
@@ -736,7 +737,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
         while let Some(environment) = next {
             let is_top = matches!(
                 *self.environments.place(environment),
-                Place::Base | Place::Global | Place::Outside | Place::Empty
+                Place::Base | Place::Global | Place::Outside | Place::CallersOf(_) | Place::Empty
             );
             if is_top || self.own_value(environment, name)?.is_some() {
                 self.assign(environment, name, value)?;

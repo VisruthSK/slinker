@@ -1,7 +1,8 @@
 use super::call::{Dispatched, Site};
 use super::environment::{Argument, Content, EnvironmentId, Openness, Place};
-use super::value::{ClassSet, HeldClasses, Object, Owner, Part, Value};
+use super::value::{ClassSet, HeldClasses, Owner, Part, Value};
 use super::{Cover, Finding, Stop, Traced, Tracer};
+use crate::analysis::arguments::affects_or_reads_the_session;
 use crate::analysis::state::AnalyzerState;
 use crate::base_classes::{CREATED_BY_R, IMPLICIT};
 use crate::package::{
@@ -174,13 +175,13 @@ impl Methods {
                 waiting.extend(state.packages.resolve(package)?);
             }
         }
-        for package in state.in_name_order(&methods.packages) {
-            methods.add_package(state, package, false)?;
-        }
         for name in PLATFORM {
             if let Some(package) = state.packages.resolve(name)? {
                 methods.add_package(state, package, true)?;
             }
+        }
+        for package in state.in_name_order(&methods.packages) {
+            methods.add_package(state, package, false)?;
         }
         for name in &state.packages.target_environment().base_bindings {
             for (at, _) in name.match_indices('.') {
@@ -237,12 +238,11 @@ impl Methods {
             for name in index.binding_names.iter() {
                 for (at, _) in name.match_indices('.') {
                     let (generic, class) = (&name[..at], &name[at + 1..]);
-                    if at > 0
-                        && (index.binding_names.contains(generic)
-                            || state.packages.is_base_binding(generic))
-                    {
+                    let belongs_to_platform = state.packages.is_base_generic(generic)
+                        || self.platform.contains_key(generic);
+                    if at > 0 && (index.binding_names.contains(generic) || belongs_to_platform) {
                         self.classes.insert(class.into());
-                        if state.packages.is_base_binding(generic) {
+                        if belongs_to_platform {
                             self.reached_from_base.insert(class.into());
                         }
                     }
@@ -280,10 +280,47 @@ pub(super) enum Classes {
     Any,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(super) enum Remaining {
+    Exactly(Vec<ClassName>),
+    Among(ClassSet),
+    Any,
+}
+
+impl Remaining {
+    pub(super) fn or(&self, other: &Self) -> Self {
+        let among = |remaining: &Self| match remaining {
+            Self::Exactly(classes) => Some(classes.iter().cloned().collect::<BTreeSet<_>>()),
+            Self::Among(classes) => Some(BTreeSet::clone(classes)),
+            Self::Any => None,
+        };
+        if self == other {
+            return self.clone();
+        }
+        match (among(self), among(other)) {
+            (Some(mut all), Some(more)) => {
+                all.extend(more);
+                Self::Among(all.into())
+            }
+            _ => Self::Any,
+        }
+    }
+}
+
+impl From<&Remaining> for Classes {
+    fn from(remaining: &Remaining) -> Self {
+        match remaining {
+            Remaining::Exactly(classes) => Self::Exactly(classes.clone()),
+            Remaining::Among(classes) => Self::Among(BTreeSet::clone(classes)),
+            Remaining::Any => Self::Any,
+        }
+    }
+}
+
 struct Found {
     function: Value,
     class: ClassName,
-    remaining: Vec<ClassName>,
+    remaining: Remaining,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -297,6 +334,13 @@ pub(super) struct Generic<'a> {
     pub(super) owner: Owner,
     pub(super) fallback: Fallback,
     pub(super) position: usize,
+    pub(super) scope: Option<EnvironmentId>,
+}
+
+impl Generic<'_> {
+    fn methods_seen_from(&self, caller: EnvironmentId) -> EnvironmentId {
+        self.scope.unwrap_or(caller)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -395,7 +439,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
             Part::Function(_) | Part::Installed(..) => implicit(vec!["function".into()]),
             Part::Environment(environment) => {
                 let held = self.environments.get(*environment);
-                if held.place == Place::Outside || held.openness == Openness::MayHoldAnything {
+                if held.place.is_unknown() || held.openness == Openness::MayHoldAnything {
                     return vec![Classes::Any];
                 }
                 return std::iter::once(implicit(vec!["environment".into()]))
@@ -410,9 +454,13 @@ impl<P: PackageProvider> Tracer<'_, P> {
         for environment in ancestors {
             let is_top = matches!(
                 *self.environments.place(environment),
-                Place::Namespace(_) | Place::Global | Place::Base | Place::Outside
+                Place::Namespace(_)
+                    | Place::Global
+                    | Place::Base
+                    | Place::Outside
+                    | Place::CallersOf(_)
             );
-            if *self.environments.place(environment) != Place::Outside
+            if !self.environments.place(environment).is_unknown()
                 && let Some(value) = self.own_value(environment, name)?
             {
                 let functions = value.functions();
@@ -526,7 +574,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
                                 vec![Found {
                                     function,
                                     class: class.clone(),
-                                    remaining: classes[position + 1..].to_vec(),
+                                    remaining: Remaining::Exactly(classes[position + 1..].to_vec()),
                                 }],
                                 false,
                             ));
@@ -536,6 +584,10 @@ impl<P: PackageProvider> Tracer<'_, P> {
                 Ok((Vec::new(), true))
             }
             Classes::Among(_) | Classes::Any => {
+                let remaining = match classes {
+                    Classes::Among(among) => Remaining::Among(among.clone().into()),
+                    _ => Remaining::Any,
+                };
                 let mut found = Vec::new();
                 for (name, owner) in &names {
                     for class in self.method_names(name, *owner, caller)? {
@@ -551,7 +603,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
                             found.push(Found {
                                 function,
                                 class,
-                                remaining: Vec::new(),
+                                remaining: remaining.clone(),
                             });
                         }
                     }
@@ -593,7 +645,10 @@ impl<P: PackageProvider> Tracer<'_, P> {
                 is_inert &= value.may_be_anything() || self.domain.is_inert(&value);
             }
         }
-        if is_inert && let Some(scope) = self.scope_of_methods(generic.name, caller) {
+        if is_inert
+            && let Some(scope) =
+                self.scope_of_methods(generic.name, generic.methods_seen_from(caller))
+        {
             let dispatch = OnUnknownObject {
                 generic: generic.name.into(),
                 owner: generic.owner,
@@ -690,6 +745,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
                 owner: dispatch.owner,
                 fallback: dispatch.fallback.clone(),
                 position: dispatch.position,
+                scope: Some(dispatch.scope),
             },
             &Value::unknown(),
             &arguments,
@@ -740,25 +796,19 @@ impl<P: PackageProvider> Tracer<'_, P> {
                 }
             }
             for classes in classes {
-                let (found, falls_through) = self.candidates(generic, &classes, caller)?;
+                let (found, falls_through) =
+                    self.candidates(generic, &classes, generic.methods_seen_from(caller))?;
                 for found in found {
-                    let narrowed = match &classes {
-                        Classes::Exactly(_) => value.clone(),
-                        _ if IMPLICIT.contains(&found.class.as_str()) => value.clone(),
-                        _ => Object::holding(vec![found.class.clone()], value.clone()).into(),
-                    };
-                    let remaining =
-                        matches!(classes, Classes::Exactly(_)).then_some(found.remaining);
                     let called = self.call_method(
                         &found.function,
-                        &with_argument(arguments, generic.position, narrowed.clone()),
+                        &with_argument(arguments, generic.position, value.clone()),
                         caller,
                         &site.within(&format!("{}.{}", generic.name, found.class)),
                         Dispatched {
                             generic: generic.name.into(),
                             owner: generic.owner,
-                            object: narrowed,
-                            remaining,
+                            object: value.clone(),
+                            remaining: found.remaining,
                         },
                     )?;
                     result = self.domain.join(&result, &called);
@@ -784,7 +834,12 @@ impl<P: PackageProvider> Tracer<'_, P> {
         match &generic.fallback {
             Fallback::Primitive(name) => self.primitive_default(name, arguments, caller, site),
             Fallback::DefaultMethod => {
-                let default = self.method_for(generic.name, generic.owner, "default", caller)?;
+                let default = self.method_for(
+                    generic.name,
+                    generic.owner,
+                    "default",
+                    generic.methods_seen_from(caller),
+                )?;
                 match default {
                     Some(default) => self.call_method(
                         &default,
@@ -795,7 +850,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
                             generic: generic.name.into(),
                             owner: generic.owner,
                             object: object.clone(),
-                            remaining: Some(Vec::new()),
+                            remaining: Remaining::Exactly(Vec::new()),
                         },
                     ),
                     None if generic.owner == Owner::Base
@@ -840,7 +895,6 @@ impl<P: PackageProvider> Tracer<'_, P> {
             self.report(Finding::UnknownFunction("NextMethod()".into()));
             return Ok(self.unfollowed());
         };
-        let callers = self.callers_of(id);
         let mut arguments = self.passed_to(id).to_vec();
         for argument in extra {
             let known = argument.name.as_ref().and_then(|name| {
@@ -859,19 +913,27 @@ impl<P: PackageProvider> Tracer<'_, P> {
             } else {
                 Fallback::DefaultMethod
             };
-        let generic = Generic {
-            name: &dispatched.generic,
-            owner: dispatched.owner,
-            fallback,
-            position: 0,
-        };
-        let classes = match &dispatched.remaining {
-            Some(remaining) => Classes::Exactly(remaining.clone()),
-            None => Classes::Any,
-        };
+        let classes = Classes::from(&dispatched.remaining);
+        if dispatched.owner == Owner::Base
+            && matches!(classes, Classes::Among(_))
+            && !affects_or_reads_the_session("base", &dispatched.generic)
+        {
+            let values = self.argument_values(&arguments)?;
+            if self.cannot_reach_packages(&values) {
+                return Ok(self.made_by_base(&values));
+            }
+        }
         let mut result = Value::impossible();
-        for caller in callers {
-            let next = if dispatched.remaining.is_none() {
+        let caller = self.whoever_called(id);
+        for scope in self.scopes_of_methods(id) {
+            let generic = Generic {
+                name: &dispatched.generic,
+                owner: dispatched.owner,
+                fallback: fallback.clone(),
+                position: 0,
+                scope: Some(scope),
+            };
+            let next = if matches!(classes, Classes::Any) {
                 self.dispatch(&generic, &Value::unknown(), &arguments, caller, site)?
             } else {
                 self.next_methods(&generic, &classes, &dispatched, &arguments, caller, site)?
@@ -890,7 +952,8 @@ impl<P: PackageProvider> Tracer<'_, P> {
         caller: EnvironmentId,
         site: &Site,
     ) -> Traced<Value> {
-        let (found, falls_through) = self.candidates(generic, classes, caller)?;
+        let (found, falls_through) =
+            self.candidates(generic, classes, generic.methods_seen_from(caller))?;
         let mut result = Value::impossible();
         for found in found {
             let called = self.call_method(
@@ -899,7 +962,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
                 caller,
                 &site.within(&format!("{}.{}", generic.name, found.class)),
                 Dispatched {
-                    remaining: dispatched.remaining.is_some().then_some(found.remaining),
+                    remaining: found.remaining,
                     ..dispatched.clone()
                 },
             )?;

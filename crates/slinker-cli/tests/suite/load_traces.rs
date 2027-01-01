@@ -115,6 +115,76 @@ fn a_method_runs_when_the_hook_can_hold_an_object_of_its_class() {
 }
 
 #[test]
+fn an_object_known_only_by_some_of_its_classes_may_have_the_others() {
+    let object = "list(list(list(list(list(structure(1, class = c('first', 'second')))))))[[1]][[1]][[1]][[1]][[1]]";
+    let generic = "describe <- function(x) UseMethod('describe')";
+    let asks = |class: &str| {
+        format!("{generic}\ndescribe.second <- function(x) if (inherits(x, '{class}')) loud()")
+    };
+    assert_blocks(&asks("first"), &format!("describe({object})"), RUNS_CAT);
+    assert_blocks(&asks("second"), &format!("describe({object})"), RUNS_CAT);
+    let next = |class: &str| {
+        format!(
+            "{generic}\ndescribe.first <- function(x) NextMethod()\ndescribe.{class} <- function(x) loud()\ndescribe.default <- function(x) state$seen <- 'default'"
+        )
+    };
+    assert_blocks(&next("second"), &format!("describe({object})"), RUNS_CAT);
+    assert_accepted(&next("other"), &format!("describe({object})"), "'default'");
+}
+
+#[test]
+fn a_method_finds_the_function_that_called_its_generic() {
+    let mark = "mark <- function(x) UseMethod('mark')\nmark.first <- function(x) NextMethod()\nmark.second <- function(x) assign('found', TRUE, envir = parent.frame())";
+    let calls = "found <- FALSE; mark(structure(1, class = c('first', 'second')))";
+    assert_blocks(mark, &format!("{calls}; if (found) loud()"), RUNS_CAT);
+    assert_accepted(
+        mark,
+        &format!("{calls}; if (found) state$seen <- 'found' else loud()"),
+        "'found'",
+    );
+}
+
+#[test]
+fn a_method_defined_where_the_generic_is_called_runs() {
+    let describe = "describe <- function(x) UseMethod('describe')\ndescribe.default <- function(x) state$seen <- 'default'";
+    let call = "describe(structure(1, class = 'local'))";
+    assert_blocks(
+        describe,
+        &format!("describe.local <- function(x) loud(); {call}"),
+        RUNS_CAT,
+    );
+    assert_accepted(
+        describe,
+        &format!("describe.other <- function(x) loud(); {call}"),
+        "'default'",
+    );
+}
+
+#[test]
+fn the_next_method_of_a_base_generic_runs_only_methods_the_object_can_have() {
+    let methods = "registerS3method('[', 'mine', function(x, i) { class(x) <- NULL; loud(); x })";
+    let subset =
+        |object: &str| format!("{methods}; state$seen <- length(unclass(({object})[1:2]))");
+    assert_accepted(
+        "",
+        &subset("as.Date(Sys.getenv('SLINKER_TRACE', '2020-01-01')) + 0:3"),
+        "2L",
+    );
+    assert_blocks(
+        "",
+        &subset("structure(1:3, class = c('Date', 'mine'))"),
+        RUNS_CAT,
+    );
+    assert_blocks(
+        "",
+        &subset(
+            "list(list(list(list(list(structure(1:3, class = c('Date', 'mine')))))))[[1]][[1]][[1]][[1]][[1]]",
+        ),
+        RUNS_CAT,
+    );
+}
+
+#[test]
 fn an_effect_behind_what_base_r_reads_from_the_session_still_blocks() {
     for condition in [
         "isatty(stdout())",
