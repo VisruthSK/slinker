@@ -59,8 +59,8 @@ use environments::Environments;
 use function_checks::mark_checked_functions;
 use guards::{apply_guard_regions, hook_guard_regions, if_guard_regions};
 use namespace::{
-    collect_active_bindings, collect_namespace_info_reads, collect_namespace_uses,
-    namespace_access_facts, shadowed_namespace_operators,
+    collect_active_bindings, collect_member_calls, collect_namespace_info_reads,
+    collect_namespace_uses, namespace_access_facts, shadowed_namespace_operators,
 };
 use options::{collect_option_reads, collect_option_settings};
 use overwrites::LocalValues;
@@ -441,6 +441,7 @@ fn translate_index(
         &expressions,
         &if_regions,
     );
+    let member_calls = collect_member_calls(&expressions);
     let option_settings = collect_option_settings(root, context, &calls);
     let replacement_values = collect_replacement_values(&expressions);
     let slot_writes = collect_slot_writes(&expressions);
@@ -556,6 +557,7 @@ fn translate_index(
                 namespace_uses,
                 returned_frame,
                 environments,
+                member_calls,
             }],
             issues,
             scope_parents: index

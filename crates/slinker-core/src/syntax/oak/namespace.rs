@@ -355,6 +355,22 @@ fn formal_argument<'a>(
     call.arguments.get(matched.argument(target)?)
 }
 
+pub(super) fn collect_member_calls(expressions: &[AnyRExpression]) -> Vec<TextRange> {
+    expressions
+        .iter()
+        .filter(|expression| {
+            let AnyRExpression::RCall(call) = expression else {
+                return false;
+            };
+            matches!(
+                call.function(),
+                Ok(AnyRExpression::RExtractExpression(_) | AnyRExpression::RSubset2(_))
+            )
+        })
+        .map(ast_span)
+        .collect()
+}
+
 pub(super) fn collect_namespace_uses(
     expressions: &[AnyRExpression],
     sources: &FunctionSources<'_>,
