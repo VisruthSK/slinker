@@ -18,8 +18,8 @@ In a fresh R session, loading voucher and calling
 function with `paths = R.home()` reaches `fs::file_exists`, loads fs and adds six
 `pillar` load hooks in this version. Repeating the call adds none. Compare hook timing,
 counts and dispatch against the original, including when real fs is already loaded.
-Moving activation to voucher load changes the first two observations. The author decides
-how to support delayed activation.
+Moving activation to voucher load changes the first two observations. A Linked package
+used only as `fs::f` loads on its first call, so both should match.
 
 ## Acceptance
 

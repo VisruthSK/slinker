@@ -18,6 +18,7 @@ pub(super) struct ReflectionFacts {
     namespace_mutations: Vec<NamespaceMutation>,
     proved_mutations: HashSet<Span>,
     pub(super) written_callables: Vec<(PackageId, crate::package::BindingName, Span)>,
+    pub(super) functions_passed_by_value: HashSet<(PackageId, crate::package::BindingName)>,
 }
 
 pub(super) struct NamespaceMutation {
@@ -81,6 +82,13 @@ pub(super) struct ComputedNamespaceInfoRead {
 impl ReflectionFacts {
     pub(super) fn observe_namespace_mutation(&mut self, mutation: NamespaceMutation) {
         self.namespace_mutations.push(mutation);
+    }
+    pub(super) fn pass_function_by_value(
+        &mut self,
+        package: PackageId,
+        binding: crate::package::BindingName,
+    ) {
+        self.functions_passed_by_value.insert((package, binding));
     }
     pub(super) fn prove_mutation(&mut self, span: Span) {
         self.proved_mutations.insert(span);

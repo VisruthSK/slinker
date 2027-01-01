@@ -13,10 +13,6 @@ impl Dependencies {
         self.edges.entry(from).or_default().insert(to);
     }
 
-    pub(super) fn successors(&self, node: NodeId) -> impl Iterator<Item = NodeId> + '_ {
-        self.edges.get(&node).into_iter().flatten().copied()
-    }
-
     pub(super) fn make_active(&mut self, package: PackageId, binding: BindingName) {
         self.active_bindings.insert((package, binding));
     }

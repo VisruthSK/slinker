@@ -11,12 +11,15 @@ mod value;
 use super::state::AnalyzerState;
 use crate::package::PackageProvider;
 use crate::package::{
-    Atom, BindingName, ClassName, EnvironmentLabel, ObjectImage, PackageId, PrivateEnvironmentImage,
+    Atom, BindingName, ClassName, EnvironmentLabel, ObjectImage, PackageId,
+    PrivateEnvironmentImage, ValueData,
 };
 use crate::syntax::code::Code;
 use crate::syntax::{SourceKey, Sources, Span};
 use call::{Frame, FrameKey};
-use environment::{Argument, Environments, FrameId, Marks, Missing, Moment, Noted, Promise, Slot};
+use environment::{
+    Argument, Environments, FrameId, Marks, Missing, Moment, Noted, Openness, Place, Promise, Slot,
+};
 use log::{Entry, EvaluationId, Summary};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
@@ -53,6 +56,7 @@ pub(super) enum Finding {
     Contradiction(Atom),
     AlwaysFails,
     UnprovenLibrary(Atom),
+    ReplacesFunction(Atom),
 }
 
 #[derive(Default)]
@@ -115,6 +119,10 @@ impl std::fmt::Display for TracedFinding {
             Finding::AlwaysFails => {
                 write!(f, "Linked load hook always ends in an error")
             }
+            Finding::ReplacesFunction(name) => write!(
+                f,
+                "Linked load hook may replace the function `{name}` with a name, and code that passes the function on would pass the name"
+            ),
             Finding::UnprovenLibrary(package) => write!(
                 f,
                 "Linked load hook runs compiled code of `{package}`, which slinker cannot prove"
@@ -210,6 +218,7 @@ impl<P: PackageProvider + Sync> AnalyzerState<P> {
         &self,
         hooks: &[PackageId],
         idempotent: &HashSet<(PackageId, BindingName)>,
+        passed_by_value: &HashSet<(PackageId, BindingName)>,
     ) -> crate::Result<LoadTrace> {
         let Some(first) = hooks.first() else {
             return Ok(LoadTrace::default());
@@ -218,7 +227,7 @@ impl<P: PackageProvider + Sync> AnalyzerState<P> {
             std::thread::Builder::new()
                 .stack_size(STACK_BYTES)
                 .spawn_scoped(scope, || {
-                    self.trace_on_this_thread(*first, hooks, idempotent)
+                    self.trace_on_this_thread(*first, hooks, idempotent, passed_by_value)
                 })
                 .map_err(|error| {
                     crate::Error::Analysis(format!("failed to start the load trace: {error}"))
@@ -233,6 +242,7 @@ impl<P: PackageProvider + Sync> AnalyzerState<P> {
         first: PackageId,
         hooks: &[PackageId],
         idempotent: &HashSet<(PackageId, BindingName)>,
+        passed_by_value: &HashSet<(PackageId, BindingName)>,
     ) -> crate::Result<LoadTrace> {
         let mut classes = BTreeSet::new();
         let mut packages = BTreeSet::new();
@@ -240,7 +250,13 @@ impl<P: PackageProvider + Sync> AnalyzerState<P> {
             let mut tracer =
                 Tracer::new(self, first, hooks, idempotent.clone(), classes, packages)?;
             match tracer.settle_hooks(hooks) {
-                Ok(()) => return Ok(tracer.finish()),
+                Ok(()) => {
+                    let mut trace = tracer.finish();
+                    trace
+                        .findings
+                        .extend(tracer.replaced_functions(passed_by_value));
+                    return Ok(trace);
+                }
                 Err(Stop::Failed(error)) => return Err(error),
                 Err(Stop::Unclean) => {
                     return Err(crate::Error::Analysis(
@@ -333,6 +349,60 @@ impl<'a, P: PackageProvider> Tracer<'a, P> {
                 return Ok(());
             }
         }
+    }
+
+    fn replaced_functions(
+        &self,
+        passed_by_value: &HashSet<(PackageId, BindingName)>,
+    ) -> Vec<TracedFinding> {
+        let mut replaced = passed_by_value
+            .iter()
+            .filter(|(package, name)| {
+                self.environments
+                    .known_at(&Place::Namespace(*package))
+                    .map(|namespace| self.environments.get(namespace))
+                    .is_some_and(|namespace| {
+                        let may_be_a_name = |value: &Value| {
+                            value.may_be_anything()
+                                || value.parts().iter().any(|part| match part {
+                                    Part::Constant(value) => {
+                                        matches!(value.data, ValueData::Character(_))
+                                    }
+                                    Part::Function(_)
+                                    | Part::Installed(..)
+                                    | Part::Environment(_) => false,
+                                    Part::Code(_)
+                                    | Part::AnyCode
+                                    | Part::Plain
+                                    | Part::Inert(_)
+                                    | Part::Object(_)
+                                    | Part::RoutineAddress(_)
+                                    | Part::Unfollowed => true,
+                                })
+                        };
+                        namespace.openness == Openness::MayHoldAnything
+                            || may_be_a_name(&namespace.under_unknown_names)
+                            || namespace
+                                .bindings
+                                .get(name.as_str())
+                                .is_some_and(|binding| {
+                                    may_be_a_name(&binding.value)
+                                        || !binding.computed_by.is_impossible()
+                                        || !binding.promises.is_empty()
+                                })
+                    })
+            })
+            .collect::<Vec<_>>();
+        replaced.sort();
+        replaced
+            .into_iter()
+            .map(|(package, name)| TracedFinding {
+                finding: Finding::ReplacesFunction(name.as_str().into()),
+                hook: *package,
+                written: None,
+                route: vec![".onLoad".into()],
+            })
+            .collect()
     }
 
     fn everything_changed(&mut self) {

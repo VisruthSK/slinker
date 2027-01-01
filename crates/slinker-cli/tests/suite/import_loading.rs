@@ -46,23 +46,23 @@ fn an_unreached_external_import_of_a_linked_package_loads_before_its_hook() {
 }
 
 #[test]
-fn an_unreached_external_import_of_a_package_reached_only_by_name_blocks() {
+fn an_unreached_external_import_loads_when_its_package_is_first_named() {
     let fixture = LinkedFixture::with_external(
         ("import(extdep)\nexport(item, seen)\n", LINKED),
         EXTERNAL,
         (
             "export(use)\n",
-            "use <- function() list(format(linkdep::item()), getOption('import.loading'))\n",
+            "use <- function() { before <- getOption('import.loading'); list(before, format(linkdep::item()), getOption('import.loading')) }\n",
         ),
     );
-    let result = fixture.build_with(&["--external", "extdep"]);
-    assert!(!result.status.success());
-    assert!(!fixture.output().exists());
-    let stderr = String::from_utf8_lossy(&result.stderr);
-    assert!(
-        stderr.contains("imports External `extdep`, which nothing reaches"),
-        "{stderr}"
+    fixture.declare_linked_imports("extdep");
+    assert_success(
+        &fixture.build_with(&["--external", "extdep"]),
+        "build an unreached External import of a package used only by name",
     );
+    let behavior = "stopifnot(identical(linkroot::use(), list(NULL, 'external method', 'extdep')))";
+    fixture.assert_original_behavior(behavior);
+    fixture.assert_generated_behavior(behavior);
 }
 
 #[test]

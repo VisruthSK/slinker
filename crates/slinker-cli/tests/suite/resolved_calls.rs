@@ -783,12 +783,20 @@ fn namespace_enumeration_through_closure_and_partial_arguments_blocks() {
 
 #[test]
 fn delayed_load_failure_is_not_moved_to_root_loading() {
-    blocked_observation(
-        "loadfailure",
-        "run <- function() requireNamespace('obligationdep', quietly=TRUE)\n",
-        "stopifnot(identical(loadfailure::run(), FALSE))",
-        "entry <- function() 42L\n.onLoad <- function(libname,pkgname) stop('load failure')\n",
+    let fixture = crate::common::LinkedFixture::new(
+        (
+            "export(entry)\n",
+            "entry <- function() 42L\n.onLoad <- function(libname, pkgname) stop('load failure')\n",
+        ),
+        (
+            "export(run)\n",
+            "run <- function() requireNamespace('linkdep', quietly = TRUE)\n",
+        ),
     );
+    crate::common::assert_success(&fixture.build(), "build a package whose load always fails");
+    let behavior = "loadNamespace('linkroot'); stopifnot(identical(linkroot::run(), FALSE), identical(linkroot::run(), FALSE))";
+    fixture.assert_original_behavior(behavior);
+    fixture.assert_generated_behavior(behavior);
 }
 
 #[test]
