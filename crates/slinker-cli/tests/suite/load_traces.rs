@@ -134,13 +134,15 @@ fn an_object_known_only_by_some_of_its_classes_may_have_the_others() {
 
 #[test]
 fn a_method_finds_the_function_that_called_its_generic() {
-    let mark = "mark <- function(x) UseMethod('mark')\nmark.first <- function(x) NextMethod()\nmark.second <- function(x) assign('found', TRUE, envir = parent.frame())";
-    let calls = "found <- FALSE; mark(structure(1, class = c('first', 'second')))";
-    assert_blocks(mark, &format!("{calls}; if (found) loud()"), RUNS_CAT);
-    assert_accepted(
-        mark,
-        &format!("{calls}; if (found) state$seen <- 'found' else loud()"),
-        "'found'",
+    let mark = "mark <- function(x) UseMethod('mark')\nmark.first <- function(x) NextMethod()\nmark.second <- function(x) if (parent.frame()$quiet) state$seen <- 'found' else loud()";
+    let call = "mark(structure(1, class = c('first', 'second')))";
+    assert_accepted(mark, &format!("quiet <- TRUE; {call}"), "'found'");
+    assert_blocks(mark, &format!("quiet <- FALSE; {call}"), RUNS_CAT);
+    let write = "mark <- function(x) UseMethod('mark')\nmark.first <- function(x) NextMethod()\nmark.second <- function(x) assign('found', TRUE, envir = parent.frame())";
+    assert_blocks(
+        write,
+        &format!("found <- FALSE; {call}; if (found) loud()"),
+        RUNS_CAT,
     );
 }
 

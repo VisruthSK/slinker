@@ -1,11 +1,12 @@
 use super::library::{Read, invalid, text};
 use crate::package::{FixedObject, SymbolName};
+use object::macho::DyldInfoCommand;
 use object::read::elf::{ElfFile, FileHeader, SectionHeader, Sym};
 use object::read::macho::{Fixup, LoadCommandVariant, MachHeader, MachOFile, Segment};
 use object::read::pe::{ImageNtHeaders, Import as PeImport, ImportThunkList, PeFile};
 use object::{
-    Architecture, FileKind, LittleEndian, Object, ObjectSection, RelocationFlags, RelocationTarget,
-    SectionFlags, elf, pe,
+    Architecture, Endian, FileKind, LittleEndian, Object, ObjectSection, RelocationFlags,
+    RelocationTarget, SectionFlags, elf, macho, pe,
 };
 use std::collections::BTreeMap;
 
@@ -213,6 +214,7 @@ impl<'data> Image<'data> {
         let mut areas = Vec::new();
         let mut segments = Vec::new();
         let mut fixups = None;
+        let mut opcodes = None;
         let mut commands = file.macho_load_commands().map_err(invalid)?;
         while let Some(command) = commands.next().map_err(invalid)? {
             if let LoadCommandVariant::Segment64(segment, _) = command.variant().map_err(invalid)? {
@@ -231,6 +233,9 @@ impl<'data> Image<'data> {
                     },
                 });
             }
+            if let Some(command) = command.dyld_info().map_err(invalid)? {
+                opcodes = Some(command);
+            }
             if let Some(command) = command.dyld_chained_fixups().map_err(invalid)? {
                 fixups = Some(command.chained_fixups(endian, data).map_err(invalid)?);
             }
@@ -240,6 +245,9 @@ impl<'data> Image<'data> {
             areas,
             pointers: BTreeMap::new(),
         };
+        if let Some(opcodes) = opcodes {
+            image.follow_opcodes(opcodes, endian, data, &segments)?;
+        }
         let Some(fixups) = fixups else {
             return Ok(image);
         };
@@ -277,6 +285,50 @@ impl<'data> Image<'data> {
             }
         }
         Ok(image)
+    }
+
+    fn follow_opcodes<E: Endian>(
+        &mut self,
+        opcodes: &DyldInfoCommand<E>,
+        endian: E,
+        data: &'data [u8],
+        segments: &[(u64, &'data [u8])],
+    ) -> Read<()> {
+        let slot = |segment: u8, offset: u64| {
+            segments
+                .get(usize::from(segment))
+                .and_then(|(address, _)| address.checked_add(offset))
+                .ok_or_else(|| "a fixup names an unknown segment".to_owned())
+        };
+        let mut rebases = opcodes
+            .rebases(endian, data, POINTER as u8)
+            .map_err(invalid)?;
+        while let Some(rebase) = rebases.next().map_err(invalid)? {
+            if rebase.kind == macho::REBASE_TYPE_POINTER {
+                self.point_in_place(slot(rebase.segment_index, rebase.segment_offset)?);
+            }
+        }
+        let mut binds = opcodes
+            .binds(endian, data, POINTER as u8)
+            .map_err(invalid)?;
+        while let Some(bind) = binds.next().map_err(invalid)? {
+            if bind.kind == macho::BIND_TYPE_POINTER && bind.addend == 0 {
+                let name = text(bind.symbol)?;
+                let name = name.strip_prefix('_').unwrap_or(&name).to_owned();
+                self.pointers.insert(
+                    slot(bind.segment_index, bind.segment_offset)?,
+                    Pointer::Imported(name),
+                );
+            }
+        }
+        let mut replaced = opcodes
+            .weak_binds(endian, data, POINTER as u8)
+            .map_err(invalid)?;
+        while let Some(bind) = replaced.next().map_err(invalid)? {
+            self.pointers
+                .remove(&slot(bind.segment_index, bind.segment_offset)?);
+        }
+        Ok(())
     }
 
     fn point_in_place(&mut self, slot: u64) {

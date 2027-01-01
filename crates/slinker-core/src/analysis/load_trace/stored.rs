@@ -724,6 +724,17 @@ impl<P: PackageProvider> Tracer<'_, P> {
                 }
             }
             next = self.environments.parent(environment);
+            if next.is_none() && place == Place::Global && only_functions {
+                let attached = self
+                    .installed_value(Owner::Base, name)?
+                    .map_or_else(Value::unknown, |base| {
+                        self.domain.join(&base, &Value::unknown())
+                    });
+                found = Some(match found {
+                    Some(known) => self.domain.join(&known, &attached),
+                    None => attached,
+                });
+            }
         }
         Ok(found)
     }
