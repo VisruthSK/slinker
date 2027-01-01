@@ -17,5 +17,8 @@ pub use facts::{
 pub(crate) use oak::SharedNames;
 pub(crate) use oak::{NamespaceImportResolution, NamespaceImports};
 pub use oak::{OakParseContext, OakParser};
-pub(crate) use oak::{TextPiece, TextPlace, TextSource, names_in_glue_text, text_pieces};
+pub(crate) use oak::{
+    TextEnvironment, TextPiece, TextPlace, TextSource, glue_code, local_names, text_environment,
+    text_pieces,
+};
 pub use source::{SourceId, SourceKey, SourceLocation, SourceOrigin, Sources, Span, TextRange};

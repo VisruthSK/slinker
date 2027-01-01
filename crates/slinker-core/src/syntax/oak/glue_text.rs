@@ -12,6 +12,7 @@ use air_r_syntax::{AnyRExpression, AnyRValue, RCall, RNamespaceExpression, RRoot
 use biome_rowan::{AstNode, AstSeparatedList};
 use oak_semantic::semantic_index::{DefinitionKind, ScopeId, SemanticIndex};
 use oak_semantic::value_origins::ValueOrigins;
+use std::collections::HashSet;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum TextPiece {
@@ -31,19 +32,50 @@ pub(crate) enum TextPlace<'a> {
     DefaultOf(&'a str),
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) enum TextEnvironment {
+    OwnFrame,
+    CallerFrame,
+    Parameter(Atom),
+    Unknown,
+}
+
 pub(crate) fn text_pieces(source: &TextSource<'_>, place: TextPlace<'_>) -> Vec<TextPiece> {
+    read_place(source, place, |reader, text| {
+        let Some(text) = text else {
+            return match place {
+                TextPlace::Argument(_) => vec![TextPiece::Unknown],
+                TextPlace::DefaultOf(_) => Vec::new(),
+            };
+        };
+        reader.read(text);
+        std::mem::take(&mut reader.pieces)
+    })
+    .unwrap_or_else(|| vec![TextPiece::Unknown])
+}
+
+pub(crate) fn text_environment(source: &TextSource<'_>, place: TextPlace<'_>) -> TextEnvironment {
+    read_place(source, place, |reader, environment| {
+        environment.map_or(TextEnvironment::Unknown, |environment| {
+            reader.environment(environment)
+        })
+    })
+    .unwrap_or(TextEnvironment::Unknown)
+}
+
+fn read_place<T>(
+    source: &TextSource<'_>,
+    place: TextPlace<'_>,
+    read: impl FnOnce(&mut TextReader<'_>, Option<&AnyRExpression>) -> T,
+) -> Option<T> {
     let parsed = parse(source.code, RParserOptions::default());
     if !parsed.diagnostics().is_empty() {
-        return vec![TextPiece::Unknown];
+        return None;
     }
     let root = parsed.tree();
     let index = build_semantic_index(&root, source.context);
-    let Ok(expressions) = expressions(&root) else {
-        return vec![TextPiece::Unknown];
-    };
-    let Ok(calls) = function_calls(&IndexedNodes::new(&expressions), &index) else {
-        return vec![TextPiece::Unknown];
-    };
+    let expressions = expressions(&root).ok()?;
+    let calls = function_calls(&IndexedNodes::new(&expressions), &index).ok()?;
     let declarations = collect_declarations(&calls, source.context, &index);
     let values = LocalValues::collect(
         ValueOrigins::new(&root, &index),
@@ -53,18 +85,12 @@ pub(crate) fn text_pieces(source: &TextSource<'_>, place: TextPlace<'_>) -> Vec<
         &expressions,
         &declarations,
     );
-    let text = match place {
+    let found = match place {
         TextPlace::Argument(span) => expressions
             .iter()
             .find(|expression| ast_span(*expression) == span)
             .cloned(),
-        TextPlace::DefaultOf(parameter) => match default_of(&root, parameter) {
-            Some(default) => Some(default),
-            None => return Vec::new(),
-        },
-    };
-    let Some(text) = text else {
-        return vec![TextPiece::Unknown];
+        TextPlace::DefaultOf(parameter) => default_of(&root, parameter),
     };
     let mut reader = TextReader {
         context: source.context,
@@ -73,8 +99,22 @@ pub(crate) fn text_pieces(source: &TextSource<'_>, place: TextPlace<'_>) -> Vec<
         seen: Vec::new(),
         pieces: Vec::new(),
     };
-    reader.read(&text);
-    reader.pieces
+    Some(read(&mut reader, found.as_ref()))
+}
+
+pub(crate) fn local_names(source: &TextSource<'_>) -> HashSet<String> {
+    let root = parse(source.code, RParserOptions::default()).tree();
+    let index = build_semantic_index(&root, source.context);
+    index
+        .scope_ids()
+        .flat_map(|scope| {
+            index
+                .definitions(scope)
+                .iter()
+                .map(move |(_, definition)| (scope, definition.symbol()))
+        })
+        .map(|(scope, symbol)| index.symbols(scope).symbol(symbol).name().to_owned())
+        .collect()
 }
 
 fn default_of(root: &RRoot, name: &str) -> Option<AnyRExpression> {
@@ -184,6 +224,36 @@ impl TextReader<'_> {
         }
     }
 
+    fn environment(&self, expression: &AnyRExpression) -> TextEnvironment {
+        let start = expression.syntax().text_trimmed_range().start();
+        match expression {
+            AnyRExpression::RIdentifier(_) => match self.parameter(expression) {
+                Some(name) => TextEnvironment::Parameter(name),
+                None => TextEnvironment::Unknown,
+            },
+            AnyRExpression::RCall(call) => {
+                let has_arguments = call
+                    .arguments()
+                    .map_or(true, |arguments| arguments.items().iter().next().is_some());
+                let name = call
+                    .function()
+                    .ok()
+                    .filter(|function| !has_arguments && self.is_base(function))
+                    .and_then(|function| node_name(&function));
+                match name.as_deref() {
+                    Some("environment") => TextEnvironment::OwnFrame,
+                    Some("parent.frame")
+                        if is_outer_function(self.index, self.index.scope_at(start).0) =>
+                    {
+                        TextEnvironment::CallerFrame
+                    }
+                    _ => TextEnvironment::Unknown,
+                }
+            }
+            _ => TextEnvironment::Unknown,
+        }
+    }
+
     fn is_base(&self, function: &AnyRExpression) -> bool {
         matches!(function, AnyRExpression::RIdentifier(_))
             && node_name(function).is_some_and(|name| self.context.resolves_to_base(&name))
@@ -199,31 +269,8 @@ impl TextReader<'_> {
     }
 
     fn read_name(&mut self, name: &AnyRExpression) {
-        let Some((scope, use_id, _)) = self
-            .index
-            .use_at(name.syntax().text_trimmed_range().start())
-        else {
-            return self.pieces.push(TextPiece::Unknown);
-        };
-        let definitions = self
-            .index
-            .reaching_definitions(scope, use_id)
-            .map(|(scope, definition)| {
-                let is_parameter = matches!(
-                    self.index.definitions(scope)[definition].kind(),
-                    DefinitionKind::Parameter(_)
-                );
-                (scope, is_parameter)
-            })
-            .collect::<Vec<_>>();
-        if !definitions.is_empty()
-            && definitions
-                .iter()
-                .all(|(scope, is_parameter)| *is_parameter && is_outer_function(self.index, *scope))
-            && !self.values.may_be_overwritten(scope, use_id)
-            && let Some(name) = node_name(name)
-        {
-            return self.pieces.push(TextPiece::Parameter(name.into()));
+        if let Some(parameter) = self.parameter(name) {
+            return self.pieces.push(TextPiece::Parameter(parameter));
         }
         let origins = self.values.of(name);
         if !origins.is_complete || !origins.free_names.is_empty() {
@@ -232,6 +279,24 @@ impl TextReader<'_> {
         for origin in &origins.expressions {
             self.read(origin);
         }
+    }
+
+    fn parameter(&self, name: &AnyRExpression) -> Option<Atom> {
+        let (scope, use_id, _) = self
+            .index
+            .use_at(name.syntax().text_trimmed_range().start())?;
+        let mut definitions = self.index.reaching_definitions(scope, use_id).peekable();
+        definitions.peek()?;
+        let is_parameter = definitions.all(|(scope, definition)| {
+            is_outer_function(self.index, scope)
+                && matches!(
+                    self.index.definitions(scope)[definition].kind(),
+                    DefinitionKind::Parameter(_)
+                )
+        });
+        (is_parameter && !self.values.may_be_overwritten(scope, use_id))
+            .then(|| node_name(name).map(Atom::from))
+            .flatten()
     }
 }
 
@@ -257,55 +322,151 @@ fn has_balanced_braces(text: &str) -> bool {
     depth == 0
 }
 
-pub(crate) fn names_in_glue_text(text: &str, span: TextRange) -> Vec<QuotedName> {
-    let mut names = Vec::new();
+#[derive(Debug, Default)]
+pub(crate) struct GlueCode {
+    pub(crate) names: Vec<QuotedName>,
+    pub(crate) called: Vec<BindingName>,
+    pub(crate) passed: Vec<BindingName>,
+    pub(crate) is_only_names_and_calls: bool,
+}
+
+pub(crate) fn glue_code(text: &str, span: TextRange) -> GlueCode {
+    let mut code = GlueCode {
+        is_only_names_and_calls: true,
+        ..GlueCode::default()
+    };
     let mut start = 0;
     while let Some(open) = text[start..].find('{').map(|offset| start + offset) {
         start = open + 1;
-        let code = text[open..]
+        let parsed = text[open..]
             .match_indices('}')
             .map(|(close, _)| &text[open..=open + close])
-            .find_map(|code| Some((code.len(), names_in_code(code)?)));
-        if let Some((length, found)) = code {
+            .find_map(|braced| {
+                let parsed = parse(braced, RParserOptions::default());
+                parsed
+                    .diagnostics()
+                    .is_empty()
+                    .then(|| (braced.len(), parsed.tree()))
+            });
+        if let Some((length, root)) = parsed {
             start = open + length;
-            names.extend(found.into_iter().map(|(package, name)| QuotedName {
+            code.add(&root, span);
+        }
+    }
+    code
+}
+
+impl GlueCode {
+    fn add(&mut self, root: &RRoot, span: TextRange) {
+        let names = names_in(root);
+        let mut callees = Vec::new();
+        self.is_only_names_and_calls &= statement_expressions(&root.statements())
+            .all(|statement| collect_callees(&statement, &mut callees));
+        if !callees.is_empty() {
+            self.is_only_names_and_calls &= names.iter().all(|(package, _)| package.is_none());
+            self.passed.extend(
+                names
+                    .iter()
+                    .map(|(_, name)| name.clone())
+                    .filter(|name| !callees.contains(name)),
+            );
+        }
+        self.called.extend(callees);
+        self.names
+            .extend(names.into_iter().map(|(package, name)| QuotedName {
                 package,
                 name,
                 span,
             }));
-        }
     }
-    names
+}
+
+fn collect_callees(expression: &AnyRExpression, callees: &mut Vec<BindingName>) -> bool {
+    match expression {
+        AnyRExpression::AnyRValue(_)
+        | AnyRExpression::RNullExpression(_)
+        | AnyRExpression::RTrueExpression(_)
+        | AnyRExpression::RFalseExpression(_)
+        | AnyRExpression::RIdentifier(_)
+        | AnyRExpression::RNamespaceExpression(_) => true,
+        AnyRExpression::RParenthesizedExpression(inner) => inner
+            .body()
+            .is_ok_and(|body| collect_callees(&body, callees)),
+        AnyRExpression::RBracedStatements(block) => statement_expressions(&block.statements())
+            .all(|statement| collect_callees(&statement, callees)),
+        AnyRExpression::RCall(call) => {
+            let (Ok(function @ AnyRExpression::RIdentifier(_)), Ok(arguments)) =
+                (call.function(), call.arguments())
+            else {
+                return false;
+            };
+            let Some(name) = node_name(&function) else {
+                return false;
+            };
+            callees.push(BindingName::from(name));
+            arguments.items().iter().all(|argument| {
+                argument.is_ok_and(|argument| {
+                    argument
+                        .value()
+                        .is_none_or(|value| collect_callees(&value, callees))
+                })
+            })
+        }
+        _ => is_plural(expression),
+    }
+}
+
+fn is_plural(expression: &AnyRExpression) -> bool {
+    expression
+        .syntax()
+        .text_trimmed()
+        .to_string()
+        .starts_with('?')
+        && expression
+            .syntax()
+            .descendants()
+            .filter_map(AnyRExpression::cast)
+            .all(|part| {
+                matches!(
+                    part,
+                    AnyRExpression::RUnaryExpression(_)
+                        | AnyRExpression::RBinaryExpression(_)
+                        | AnyRExpression::RIdentifier(_)
+                        | AnyRExpression::AnyRValue(_)
+                )
+            })
+        && expression
+            .syntax()
+            .text_trimmed()
+            .to_string()
+            .chars()
+            .all(|character| {
+                character.is_alphanumeric()
+                    || character.is_whitespace()
+                    || "?/._'\"".contains(character)
+            })
 }
 
 type CodeName = (Option<PackageName>, BindingName);
 
-fn names_in_code(code: &str) -> Option<Vec<CodeName>> {
-    let parsed = parse(code, RParserOptions::default());
-    if !parsed.diagnostics().is_empty() {
-        return None;
-    }
-    Some(
-        parsed
-            .tree()
-            .syntax()
-            .descendants()
-            .filter_map(AnyRExpression::cast)
-            .filter_map(|expression| match &expression {
-                AnyRExpression::RNamespaceExpression(namespace) => Some((
-                    Some(PackageName::from(node_name(&namespace.left().ok()?)?)),
-                    BindingName::from(node_name(&namespace.right().ok()?)?),
-                )),
-                AnyRExpression::RIdentifier(identifier)
-                    if !identifier
-                        .syntax()
-                        .parent()
-                        .is_some_and(|parent| RNamespaceExpression::can_cast(parent.kind())) =>
-                {
-                    Some((None, BindingName::from(node_name(identifier)?)))
-                }
-                _ => None,
-            })
-            .collect(),
-    )
+fn names_in(root: &RRoot) -> Vec<CodeName> {
+    root.syntax()
+        .descendants()
+        .filter_map(AnyRExpression::cast)
+        .filter_map(|expression| match &expression {
+            AnyRExpression::RNamespaceExpression(namespace) => Some((
+                Some(PackageName::from(node_name(&namespace.left().ok()?)?)),
+                BindingName::from(node_name(&namespace.right().ok()?)?),
+            )),
+            AnyRExpression::RIdentifier(identifier)
+                if !identifier
+                    .syntax()
+                    .parent()
+                    .is_some_and(|parent| RNamespaceExpression::can_cast(parent.kind())) =>
+            {
+                Some((None, BindingName::from(node_name(&expression)?)))
+            }
+            _ => None,
+        })
+        .collect()
 }

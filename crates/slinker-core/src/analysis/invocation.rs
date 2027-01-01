@@ -191,6 +191,20 @@ impl Invocation {
         )
     }
 
+    pub(super) fn only_argument_supplying(
+        &self,
+        formals: &[Atom],
+        formal: &str,
+    ) -> Option<Option<&InvocationArgument>> {
+        let supplied = self.arguments_that_may_supply(formals, formal)?;
+        let mut named = supplied.iter().filter(|argument| !argument.forwards_dots);
+        match (named.next(), named.next()) {
+            (Some(argument), None) => Some(Some(argument)),
+            (None, _) if supplied.is_empty() => Some(None),
+            _ => None,
+        }
+    }
+
     fn may_supply(&self, formals: &[String], formal: &str) -> bool {
         if self.arguments.iter().any(|argument| argument.forwards_dots) {
             return true;

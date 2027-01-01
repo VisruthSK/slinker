@@ -84,7 +84,11 @@ fn functions_named_in_literal_glue_text_are_kept() {
         ),
         (
             message_glue(),
-            "use <- function(x) say(frame = environment())\nsay <- function(text = 'value: {own(helper(x))}', frame) run(text, .envir = frame)\n",
+            "use <- function(x) say('value: {own(helper(x))}')\nsay <- function(text, frame = parent.frame()) run(text, .envir = frame)\n",
+        ),
+        (
+            message_glue(),
+            "use <- function(x) say('value: {own(helper(x))}')\nsay <- function(text) run(text, .envir = parent.frame())\n",
         ),
     ] {
         let fixture = linked(
@@ -94,6 +98,70 @@ fn functions_named_in_literal_glue_text_are_kept() {
         assert_success(&fixture.build(), root);
         fixture.assert_behavior("stopifnot(identical(linkroot::use('a'), 'value: own helped a'))");
     }
+}
+
+#[test]
+fn glue_code_beyond_names_and_calls_to_package_functions_blocks() {
+    for code in [
+        "get(\"helper\")(x)",
+        "do.call(\"helper\", list(x))",
+        "sapply(x, \"helper\")",
+        "format(x)",
+        "environmentName(topenv())",
+        "loadedNamespaces()",
+        "helper <<- 1",
+        "requireNamespace(\"linkdep\")",
+        "apply_to(get, \"helper\")",
+        "(function() helper(x))()",
+        "double(x)",
+        "x$y",
+        "?get(\"helper\")",
+    ] {
+        let root = format!(
+            "use <- function(x) {{ double <- function(y) y; run('value: {{{code}}}') }}\napply_to <- function(f, x) f(x)\n"
+        );
+        assert_blocks(
+            &linked(&message_glue(), &root),
+            "text that does more than name values",
+        );
+    }
+}
+
+#[test]
+fn a_call_in_glue_text_counts_as_a_call_slinker_cannot_see_through() {
+    let fixture = linked(
+        &message_glue(),
+        "use <- function(x) { look('own'); run('value: {look(\"helper\")(x)}'); run('value: {look(\"helper\")}') }\nlook <- function(name) get(name)\nown <- function(x) x\n",
+    );
+    assert_blocks(&fixture, "get() looks up a name");
+}
+
+#[test]
+fn glue_text_evaluated_outside_the_frame_it_is_written_in_blocks() {
+    for root in [
+        "use <- function(e) run('value: {helper(1)}', .envir = e)\n",
+        "use <- function(x) run('value: {helper(x)}', .envir = new.env())\n",
+        "use <- function(x) run('value: {helper(x)}', .envir = parent.frame())\n",
+        "use <- function(x) say('value: {helper(x)}')\nsay <- function(text) run(text)\n",
+        "use <- function(x) say(frame = environment())\nsay <- function(text = 'value: {helper(x)}', frame) run(text, .envir = frame)\n",
+        "use <- function(x) say('value: {helper(x)}', environment())\nsay <- function(text, frame) { frame <- globalenv(); run(text, .envir = frame) }\n",
+        "use <- function(x, ...) run('value: {helper(x)}', ...)\n",
+    ] {
+        assert_blocks(
+            &linked(&message_glue(), root),
+            "code inside `{}` can come from",
+        );
+    }
+}
+
+#[test]
+fn text_without_code_builds_in_any_environment() {
+    let fixture = linked(
+        &message_glue(),
+        "use <- function(e) paste(run('value: {1}', .envir = e), helper('a'))\n",
+    );
+    assert_success(&fixture.build(), "build text without names");
+    fixture.assert_behavior("stopifnot(identical(linkroot::use(new.env()), 'value: 1 helped a'))");
 }
 
 #[test]
