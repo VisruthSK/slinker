@@ -484,3 +484,55 @@ fn a_computed_name_written_into_a_namespace_blocks() {
         );
     }
 }
+
+#[test]
+fn a_helper_that_writes_its_callers_namespace_blocks() {
+    let helpers = [
+        "put <- function(n, v) assign(n, v, envir = parent.env(parent.frame()))",
+        "put <- function(n, v) assign(n, v, envir = topenv(parent.frame()))",
+        "put <- function(n, v) assign(n, v, pos = parent.env(parent.frame()))",
+        "put <- function(n, v) assign(n, v, envir = parent.frame(), inherits = TRUE)",
+        "put <- function(n, v) { space <- parent.env(parent.frame()); space[[n]] <- v }",
+        "put <- function(n, v) { frame <- parent.frame(); space <- topenv(frame); space$worker <- v }",
+        "put <- function(n, v, space = parent.env(parent.frame())) assign(n, v, envir = space)",
+        "put <- function(n, v) list2env(stats::setNames(list(v), n), parent.env(parent.frame()))",
+        "space <- function(frame) parent.env(frame)\nput <- function(n, v) assign(n, v, envir = space(parent.frame()))",
+        "space <- function(frame) topenv(frame)\nput <- function(n, v) { target <- space(parent.frame()); target$worker <- v }",
+        "put <- function(n, v) assign(n, v, envir = environment(sys.function(-1)))",
+    ];
+    let mut accepted = Vec::new();
+    for helper in helpers {
+        for name in ["'worker'", "paste0('wor', 'ker')"] {
+            for (moment, body, outcome) in [
+                (
+                    "call",
+                    format!(
+                        "run <- function() {{ put({name}, 'hidden'); do.call(worker, list()) }}"
+                    ),
+                    "error",
+                ),
+                (
+                    "load",
+                    format!(
+                        ".onLoad <- function(libname, pkgname) put({name}, 'hidden')\nrun <- function() do.call(worker, list())"
+                    ),
+                    "new",
+                ),
+            ] {
+                let fixture = fixture(&format!(
+                    "hidden <- function() 'new'\nworker <- function() 'old'\n{helper}\n{body}\n"
+                ));
+                fixture.assert_original_behavior(&format!(
+                    "stopifnot(identical(tryCatch(linkroot::use(), error = function(e) 'error'), '{outcome}'))"
+                ));
+                let result = fixture.build();
+                if result.status.success() {
+                    accepted.push(format!("{moment} {name}: {helper}"));
+                } else {
+                    assert!(!fixture.output().exists());
+                }
+            }
+        }
+    }
+    assert!(accepted.is_empty(), "accepted:\n{}", accepted.join("\n"));
+}
