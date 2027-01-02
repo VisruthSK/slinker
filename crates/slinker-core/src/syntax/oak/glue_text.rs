@@ -310,7 +310,7 @@ pub(crate) struct LiteralText {
 
 pub(crate) enum TextCode {
     Absent,
-    Written(ParsedRFile),
+    Written { code: String, facts: ParsedRFile },
     Blocked(&'static str),
 }
 
@@ -358,12 +358,19 @@ fn written_code(
     if !names_keep_their_meaning(&index, literal) {
         return Err(NAMES_MAY_CHANGE);
     }
-    let (inside, around) = split_at(with_code, literal.span);
-    let (_, expected) = split_at(without_code, literal.span);
+    let block = TextRange::new(
+        literal.span.start + WrittenText::BEFORE_BLOCK.len(),
+        literal.span.end,
+    );
+    let (inside, around) = split_at(with_code, block);
+    let (_, expected) = split_at(without_code, block);
     if around != expected {
         return Err(CHANGES_ITS_FUNCTION);
     }
-    Ok(TextCode::Written(inside))
+    Ok(TextCode::Written {
+        code,
+        facts: inside,
+    })
 }
 
 #[derive(PartialEq)]
@@ -485,6 +492,8 @@ impl WrittenCode {
 }
 
 impl WrittenText {
+    const BEFORE_BLOCK: &'static str = "!";
+
     fn read(literal: &str) -> Option<Self> {
         let quote = literal
             .chars()
@@ -504,7 +513,9 @@ impl WrittenText {
     }
 
     fn as_empty_block(&self) -> String {
-        format!("{{{}}}", " ".repeat(self.length - 2))
+        let before = Self::BEFORE_BLOCK;
+        let padding = self.length - before.len() - "{}".len();
+        format!("{before}{{{}}}", " ".repeat(padding))
     }
 
     fn as_block(&self) -> String {

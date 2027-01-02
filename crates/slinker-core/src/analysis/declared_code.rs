@@ -177,25 +177,28 @@ impl<P: PackageProvider> AnalyzerState<P> {
             .lock()
             .joined
             .iter()
-            .map(|text| text.span.in_source(text.source))
+            .cloned()
             .collect::<Vec<_>>();
-        let unwritable = self.relocations.lock().take_within(&texts);
-        for relocation in unwritable {
-            let place = relocation.source();
-            let code = self
-                .parses
+        for text in texts {
+            let code = self.code_of(&text)?;
+            let TextCode::Written { code, .. } = &*code else {
+                continue;
+            };
+            let unwritable = self
+                .relocations
                 .lock()
-                .sources()
-                .text(place)
-                .unwrap_or_default()
-                .to_owned();
-            self.block_glue_text(
-                place.source,
-                Some(place.range()),
-                format!(
-                    "code inside `{{}}` uses `{code}`, which only works once slinker rewrites it, and slinker cannot rewrite text"
-                ),
-            )?;
+                .take_within(text.span.in_source(text.source));
+            for relocation in unwritable {
+                let place = relocation.source().range();
+                let rewritten = code.get(place.start..place.end).unwrap_or_default();
+                self.block_glue_text(
+                    text.source,
+                    Some(place),
+                    format!(
+                        "code inside `{{}}` uses `{rewritten}`, which only works once slinker rewrites it, and slinker cannot rewrite text"
+                    ),
+                )?;
+            }
         }
         Ok(())
     }
@@ -221,12 +224,13 @@ impl<P: PackageProvider> AnalyzerState<P> {
 
     fn join_glue_code(&self, text: &GlueText) -> Result<()> {
         let code = self.code_of(text)?;
-        let (TextCode::Written(parsed), Some(place)) = (&*code, self.code_place(text.source)?)
+        let (TextCode::Written { facts, .. }, Some(place)) =
+            (&*code, self.code_place(text.source)?)
         else {
             return Ok(());
         };
         if let SourceKey::Binding(binding) = &place.key {
-            self.check_linked_onload_libname(place.node, place.package, binding, parsed);
+            self.check_linked_onload_libname(place.node, place.package, binding, facts);
         }
         let binding = place.key.to_string();
         let site = ParsedSite {
@@ -241,7 +245,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 SourceKey::Binding(_) | SourceKey::Private { .. } => CodeHolder::Binding,
             },
         };
-        self.process_facts(site, parsed)
+        self.process_facts(site, facts)
     }
 
     fn code_of(&self, text: &GlueText) -> Result<Arc<TextCode>> {
@@ -303,11 +307,13 @@ impl<P: PackageProvider> AnalyzerState<P> {
                         let origin = match &*self.code_of(&text)? {
                             TextCode::Absent => continue,
                             TextCode::Blocked(origin) => origin,
-                            TextCode::Written(_) if environment == TextEnvironment::OwnFrame => {
+                            TextCode::Written { .. }
+                                if environment == TextEnvironment::OwnFrame =>
+                            {
                                 found.with_code.push(text);
                                 continue;
                             }
-                            TextCode::Written(_) => {
+                            TextCode::Written { .. } => {
                                 "text that may be evaluated in another frame than the one it is written in"
                             }
                         };

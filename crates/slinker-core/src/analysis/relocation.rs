@@ -277,15 +277,10 @@ impl RelocationPlan {
         &self.relocations
     }
 
-    pub(super) fn take_within(&mut self, places: &[Span]) -> Vec<PendingRelocation> {
-        let (within, elsewhere) =
-            std::mem::take(&mut self.relocations)
-                .into_iter()
-                .partition(|relocation| {
-                    places
-                        .iter()
-                        .any(|place| place.contains(relocation.source()))
-                });
+    pub(super) fn take_within(&mut self, place: Span) -> Vec<PendingRelocation> {
+        let (within, elsewhere) = std::mem::take(&mut self.relocations)
+            .into_iter()
+            .partition(|relocation| place.contains(relocation.source()));
         self.relocations = elsewhere;
         within
     }

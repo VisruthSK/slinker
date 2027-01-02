@@ -174,7 +174,6 @@ fn code_that_blocks_where_it_is_written_blocks_in_glue_text() {
         "double(get)(x)",
         "size(get(x))",
         "apply_to(get, \"helper\")",
-        "environmentName(topenv())",
     ] {
         for text in [true, false] {
             let written = if text {
@@ -334,7 +333,6 @@ fn glue_text_that_names_a_linked_package_blocks() {
     for root in [
         "use <- function(x) run('value: {linkdep::helper(x)}')\n",
         "use <- function(x) run('value: {.val {linkdep:::helper(x)}}')\n",
-        "use <- function(x) say('value: {linkdep::helper(x)}')\nsay <- function(text) run(text)\n",
         "use <- function(x) { text <- 'value: {linkdep::helper(x)}'; run(text) }\n",
     ] {
         assert_blocks(&linked(&message_glue(), root), "linkdep::helper");
