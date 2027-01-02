@@ -187,7 +187,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
             let unwritable = self
                 .relocations
                 .lock()
-                .take_within(text.span.in_source(text.source));
+                .take_within(&text.span.in_source(text.source));
             for relocation in unwritable {
                 let place = relocation.source().range();
                 let rewritten = code.get(place.start..place.end).unwrap_or_default();
