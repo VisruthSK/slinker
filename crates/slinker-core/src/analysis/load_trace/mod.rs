@@ -3,6 +3,7 @@ mod call;
 mod dispatch;
 mod environment;
 mod evaluate;
+mod failure;
 mod internal;
 mod log;
 mod stored;
@@ -14,7 +15,7 @@ use crate::package::{
     Atom, BindingName, ClassName, EnvironmentLabel, ObjectImage, PackageId,
     PrivateEnvironmentImage, ValueData,
 };
-use crate::syntax::code::Code;
+use crate::syntax::code::{Code, FunctionCode};
 use crate::syntax::{SourceKey, Sources, Span};
 use call::{Frame, FrameKey};
 use environment::{
@@ -197,7 +198,7 @@ struct Tracer<'a, P: PackageProvider> {
     frame: Option<FrameId>,
     site_running: Option<Span>,
     evaluations: Vec<Evaluation>,
-    evaluation_at: HashMap<(Arc<Promise>, Option<u64>), EvaluationId>,
+    evaluation_at: HashMap<(Arc<Promise>, Option<u64>, bool), EvaluationId>,
     log: Vec<Entry>,
     hook_logs: Vec<(PackageId, Vec<Entry>)>,
     pass: usize,
@@ -205,6 +206,10 @@ struct Tracer<'a, P: PackageProvider> {
     everything_changed_at: Moment,
     exits: usize,
     handlers: usize,
+    watchers: usize,
+    is_watched: bool,
+    endings: HashMap<(Owner, BindingName), failure::Ending>,
+    may_leave_otherwise: HashMap<Arc<FunctionCode>, bool>,
     cleanups: usize,
     cover: Cover,
     alternatives: usize,
@@ -336,6 +341,10 @@ impl<'a, P: PackageProvider> Tracer<'a, P> {
             everything_changed_at: 0,
             exits: 0,
             handlers: 0,
+            watchers: 0,
+            is_watched: false,
+            endings: HashMap::new(),
+            may_leave_otherwise: HashMap::new(),
             cleanups: 0,
             cover: Cover::None,
             alternatives: 0,
@@ -518,7 +527,7 @@ impl<'a, P: PackageProvider> Tracer<'a, P> {
             .flow
             .as_ref()
             .map(|flow| flow.version);
-        let key = (Arc::clone(promise), version);
+        let key = (Arc::clone(promise), version, self.may_survive_a_failure());
         let id = match self.evaluation_at.get(&key) {
             Some(known) => *known,
             None => {
@@ -583,6 +592,9 @@ impl<'a, P: PackageProvider> Tracer<'a, P> {
         }
         let started_at = self.environments.now();
         let noted = self.environments.begin_noting();
+        let may_survive = self.may_survive_a_failure();
+        let is_watched = std::mem::replace(&mut self.is_watched, may_survive);
+        let watchers = std::mem::take(&mut self.watchers);
         let frame = std::mem::replace(&mut self.frame, promise.frame);
         let site = self.site_running.take();
         let written_in = promise
@@ -608,6 +620,8 @@ impl<'a, P: PackageProvider> Tracer<'a, P> {
         (self.exits, self.exits_elsewhere) = exits;
         self.outside_classes_named = named;
         self.handlers = handlers;
+        self.watchers = watchers;
+        self.is_watched = is_watched;
         self.cleanups = cleanups;
         let log = std::mem::replace(&mut self.log, log);
         self.cover = cover;

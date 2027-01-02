@@ -230,6 +230,48 @@ fn effects_before_an_uncaught_error_do_not_count_and_cleanup_does() {
     );
 }
 
+#[test]
+fn a_function_that_never_returns_is_not_entered_unless_something_can_catch_it() {
+    let clean = "clean <- function() { on.exit(loud()); NULL }";
+    let fails = format!(
+        "{clean}\nfail <- function(m) {{ clean(); if (m == 'again') fail('once'); stop(m) }}\nreject <- function(m) {{ text <- paste('refused', m); fail(text) }}"
+    );
+    let fails = fails.as_str();
+    let when_set =
+        |code: &str| format!("state$seen <- 1; if (nzchar(Sys.getenv('SLINKER_TRACE'))) {code}");
+    for call in ["fail('refused')", "reject('this')"] {
+        assert_accepted(fails, &when_set(call), "1");
+        let fixture = fixture(fails, &when_set(call));
+        assert_success(&fixture.build(), call);
+        let behavior = "Sys.setenv(SLINKER_TRACE = 'set'); message <- tryCatch({ loadNamespace('linkroot'); 'loaded' }, error = conditionMessage); stopifnot(grepl('refused', message))";
+        fixture.assert_original_behavior(behavior);
+        fixture.assert_generated_behavior_in_every_state(behavior);
+    }
+    for survived in [
+        "try(fail('no'))",
+        "tryCatch(fail('no'), error = function(e) NULL)",
+        "withCallingHandlers(fail('no'), error = function(e) NULL)",
+        "withRestarts(fail('no'), go = function() NULL)",
+        "{ leave <- function() { on.exit(loud()); fail('no') }; leave() }",
+        "{ leave <- function() fail(return(1)); leave() }",
+        "{ pass <- function(...) fail(...); leave <- function() pass(return(1)); leave() }",
+    ] {
+        assert_blocks(fails, &when_set(survived), RUNS_CAT);
+    }
+    for seems_to_fail in [
+        "fail <- function(m) { clean(); if (m == 'no') return(1); stop(m) }",
+        "fail <- function(m) { stop <- function(m) NULL; clean(); stop(m) }",
+        "stop <- function(m) NULL\nfail <- function(m) { clean(); stop(m) }",
+        "fail <- function(m) { clean(); if (m == 'no') fail('again') else 1 }",
+    ] {
+        assert_blocks(
+            &format!("{clean}\n{seems_to_fail}"),
+            &when_set("fail('no')"),
+            RUNS_CAT,
+        );
+    }
+}
+
 fn steps(last: &str) -> String {
     let steps = (0..8).map(|depth| {
         let call = format!("step{}(); ", depth + 1);

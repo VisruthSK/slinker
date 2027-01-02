@@ -171,6 +171,9 @@ impl<P: PackageProvider> Tracer<'_, P> {
         site: &Site,
         dispatched: Option<Dispatched>,
     ) -> Traced<Value> {
+        if !self.may_survive_a_failure() && self.never_returns(owner, name)? {
+            return Ok(Value::impossible());
+        }
         let platform = match owner {
             Owner::Base => Some("base".into()),
             Owner::Package(package) if self.state.packages.is_platform(package) => {
@@ -228,6 +231,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
             .map(|environment| (environment, self.environments.flow_version(environment)))
             .collect::<Vec<_>>();
         let (handlers, cleanups) = (self.handlers, self.cleanups);
+        let watchers = (self.watchers, self.is_watched);
         let alternatives = self.alternatives;
         let exits = (self.exits, self.exits_elsewhere);
         let named = self.outside_classes_named;
@@ -238,6 +242,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
             Err(Stop::Unclean) => {
                 self.log.truncate(mark);
                 (self.handlers, self.cleanups) = (handlers, cleanups);
+                (self.watchers, self.is_watched) = watchers;
                 self.alternatives = alternatives;
                 (self.exits, self.exits_elsewhere) = exits;
                 self.outside_classes_named = named;
@@ -1654,6 +1659,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
         };
         let catches = matches!(name, "tryCatch" | "try");
         self.handlers += usize::from(catches);
+        self.watchers += 1;
         self.alternatives += 1;
         let mut result = Value::impossible();
         let expressions = if name == "try" { 1 } else { usize::MAX };
@@ -1666,6 +1672,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
             result = self.domain.join(&result, &value);
         }
         self.handlers -= usize::from(catches);
+        self.watchers -= 1;
         if name == "try" {
             result = self.domain.join(
                 &result,

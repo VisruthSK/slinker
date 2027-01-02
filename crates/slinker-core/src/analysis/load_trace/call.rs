@@ -73,6 +73,7 @@ pub(super) struct FrameKey {
     dispatched: Option<Dispatched>,
     cover: Cover,
     is_certain: bool,
+    is_watched: bool,
     caller: Option<EnvironmentId>,
 }
 
@@ -91,6 +92,7 @@ pub(super) struct Frame {
     pub(super) environment: EnvironmentId,
     callers: Vec<EnvironmentId>,
     shows_callers: bool,
+    is_watched: bool,
     scopes: BTreeSet<EnvironmentId>,
     looks_for_methods: bool,
     above: Option<FrameId>,
@@ -122,7 +124,7 @@ pub(super) struct Frame {
 
 #[derive(Clone, Copy)]
 enum Running<'a> {
-    Function(&'a FunctionCode),
+    Function(&'a Arc<FunctionCode>),
     OnUnknown(&'a OnUnknownObject, &'a Site),
 }
 
@@ -515,6 +517,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
 
     fn active_calls(&self, callee: &Callee, site: &Site, generic: Option<&Atom>) -> Vec<FrameId> {
         let is_base = matches!(callee, Callee::Installed(Owner::Base, _));
+        let is_watched = self.may_survive_a_failure();
         self.stack
             .iter()
             .rev()
@@ -522,6 +525,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
             .filter(|frame| {
                 let frame = &self.frames[frame.0];
                 frame.callee == *callee
+                    && frame.is_watched == is_watched
                     && (!is_base || frame.site == *site)
                     && frame
                         .dispatched
@@ -596,6 +600,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
             dispatched: dispatched.clone(),
             cover,
             is_certain: cover != Cover::None && (self.alternatives == 0 || cover != self.cover),
+            is_watched: self.may_survive_a_failure(),
             caller: self.told_apart_by_caller.contains(callee).then_some(caller),
         };
         let id = match self.frame_at.get(&key) {
@@ -713,6 +718,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
         site: &Site,
     ) -> FrameId {
         let id = FrameId(self.frames.len());
+        let is_watched = key.is_watched;
         let environment = self.environments.at(Place::Frame(id), Some(parent));
         let parameters = code.map_or(&[][..], |code| &code.parameters);
         let mut shared = BTreeSet::new();
@@ -731,6 +737,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
             environment,
             callers: Vec::new(),
             shows_callers: false,
+            is_watched,
             scopes: BTreeSet::new(),
             looks_for_methods: false,
             above: self.frame,
@@ -950,6 +957,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
             dispatched: None,
             cover: Cover::None,
             is_certain: false,
+            is_watched: self.may_survive_a_failure(),
             caller: None,
         };
         let id = match self.frame_at.get(&key) {
@@ -1021,6 +1029,13 @@ impl<P: PackageProvider> Tracer<'_, P> {
         }
         let outer_log = std::mem::take(&mut self.log);
         let handlers = std::mem::take(&mut self.handlers);
+        let may_survive = self.may_survive_a_failure()
+            || match running {
+                Running::Function(code) => self.may_leave_otherwise(code),
+                Running::OnUnknown(..) => false,
+            };
+        let is_watched = std::mem::replace(&mut self.is_watched, may_survive);
+        let watchers = std::mem::take(&mut self.watchers);
         let cleanups = std::mem::take(&mut self.cleanups);
         let exits = (self.exits, self.exits_elsewhere);
         let named = self.outside_classes_named;
@@ -1033,6 +1048,8 @@ impl<P: PackageProvider> Tracer<'_, P> {
         self.frame = above;
         self.cleanups = cleanups;
         self.handlers = handlers;
+        self.watchers = watchers;
+        self.is_watched = is_watched;
         let log = std::mem::replace(&mut self.log, outer_log);
         self.cover = outer_cover;
         self.alternatives = outer_alternatives;
