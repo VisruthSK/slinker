@@ -80,11 +80,35 @@ inform <- function(message, .envir = parent.frame()) {
 }
 ```
 
-Slinker follows the declared parameter to every place that gives it text, through the parameters of other functions, and keeps the functions named between the braces. The code between them may use values by name and call functions of the package or its Linked dependencies by name, as in `{count(items)}`. Any other code blocks, including operators, calls to base R or External functions, and calls to functions defined inside the function that holds the text. `{pkg::name}` blocks when `pkg` is Linked, because evaluating it would need the original package. `...` can be declared this way too.
+The declaration also promises when the code runs: during the call the text is given to, and never after that call returns.
 
-Slinker must be able to read the text. It reads literal strings, and literal strings joined by `c()`, `list()`, `unlist()`, `paste()`, `paste0()` or `as.character()`, held in a local variable or chosen by `if`. Each string must have balanced braces. Any other text blocks, because code inside its braces could use any function. That includes text given by the package's user, by an option, or by a caller slinker cannot see.
+Slinker follows the declared parameter to every place that gives it text, through the parameters of other functions. It analyzes the code between the braces as if it were written in place of the text:
+
+```r
+f <- function(x, user) inform("Found {length(x)} files for {user$name}")
+```
+
+Calls, operators, local functions and S3 generics inside the braces follow the same rules as any other code in `f`, and what blocks there blocks here too. `...` can be declared this way too.
+
+Some code blocks only because it is in text:
+
+- Code slinker would have to rewrite, because it cannot rewrite text. That includes `{pkg::name}` in the Root, and in any text given directly to a call, when `pkg` is Linked.
+- Code that changes the function around it, such as `{x <- 1}`.
+- Text inside the code that is itself declared this way, as in `{inform("{x}")}`.
+
+Slinker must be able to read the text. It reads literal strings, and literal strings joined by `c()`, `list()`, `unlist()`, `paste()`, `paste0()` or `as.character()`, held in a local variable or chosen by `if`. Each opening brace must be closed in the same string, and the code inside must be complete R code without comments. Any other text blocks, because code inside its braces could use any function. That includes text given by the package's user, by an option, or by a caller slinker cannot see.
+
+Text held in a variable may be evaluated later than the line it is written on. It blocks if a name its code uses can be given another value after that line:
+
+```r
+text <- "{label(x)}"
+label <- function(x) toupper(x)
+inform(text)
+```
 
 The text must be evaluated in the frame it is written in. Slinker accepts an environment left to a `parent.frame()` default, given as `environment()`, or passed on through a parameter from one of those. Any other environment blocks, because the names could mean something else there.
+
+Doubled braces are text. So are cli's styles and plurals: `{.cls {x}}` only evaluates `x`, and `{?is/are}` evaluates nothing. A style whose content is also complete R code, such as `{.val -1}`, is analyzed as that code as well.
 
 Values are not code: `inform("Hi {name}")` builds whatever `name` holds.
 

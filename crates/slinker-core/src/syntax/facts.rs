@@ -318,7 +318,7 @@ pub struct SemanticIssue {
     pub span: Option<TextRange>,
 }
 
-#[derive(serde::Serialize, serde::Deserialize, Debug, Clone)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct Calls(Vec<CallSite>);
 
 impl Calls {
@@ -390,7 +390,7 @@ impl<'a> IntoIterator for &'a Calls {
     }
 }
 
-#[derive(serde::Serialize, serde::Deserialize, Debug, Clone)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct ParsedExpression {
     pub span: TextRange,
     pub assigned_value_start: Option<usize>,
@@ -468,7 +468,7 @@ impl ParsedExpression {
     }
 }
 
-#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Default)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Default, PartialEq, Eq)]
 pub struct EnvironmentFlows {
     pub written: Vec<WrittenEnvironment>,
     pub passed: Vec<PassedEnvironment>,
@@ -477,13 +477,13 @@ pub struct EnvironmentFlows {
     pub returned_members: EnvironmentOrigins,
 }
 
-#[derive(serde::Serialize, serde::Deserialize, Debug, Clone)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub enum WrittenName {
     Constant(Atom),
     Parameter(Atom),
 }
 
-#[derive(serde::Serialize, serde::Deserialize, Debug, Clone)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct WrittenEnvironment {
     pub operation: Atom,
     pub names: Vec<WrittenName>,
@@ -491,14 +491,14 @@ pub struct WrittenEnvironment {
     pub origins: EnvironmentOrigins,
 }
 
-#[derive(serde::Serialize, serde::Deserialize, Debug, Clone)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct DefaultEnvironment {
     pub parameter: Atom,
     pub part: ValuePart,
     pub origins: EnvironmentOrigins,
 }
 
-#[derive(serde::Serialize, serde::Deserialize, Debug, Clone)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct PassedEnvironment {
     pub call: CallId,
     pub argument: usize,
@@ -514,7 +514,7 @@ pub enum ValuePart {
     Member,
 }
 
-#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Default)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Default, PartialEq, Eq)]
 pub struct EnvironmentOrigins {
     pub is_caller: bool,
     pub is_own: bool,

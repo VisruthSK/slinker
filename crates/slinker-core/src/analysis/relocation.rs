@@ -277,6 +277,14 @@ impl RelocationPlan {
         &self.relocations
     }
 
+    pub(super) fn take_within(&mut self, place: &Span) -> Vec<PendingRelocation> {
+        let (within, elsewhere) = std::mem::take(&mut self.relocations)
+            .into_iter()
+            .partition(|relocation| place.contains(relocation.source()));
+        self.relocations = elsewhere;
+        within
+    }
+
     pub(super) fn observe(&mut self, observation: SyntaxObservation) {
         self.observations.push(observation);
     }

@@ -59,8 +59,8 @@ use enclosures::{FunctionSources, modified_name, replacement_target, returned_ca
 use environments::Environments;
 use function_checks::mark_checked_functions;
 pub(crate) use glue_text::{
-    TextEnvironment, TextPiece, TextPlace, TextSource, glue_code, local_names, text_environment,
-    text_pieces,
+    LiteralText, TextCode, TextEnvironment, TextPiece, TextPlace, TextSource, code_in_text,
+    text_environment, text_pieces,
 };
 use guards::{apply_guard_regions, hook_guard_regions, if_guard_regions};
 use namespace::{
