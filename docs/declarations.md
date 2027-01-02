@@ -25,6 +25,19 @@ Slinker trusts every well-formed declaration. It does not check that the promise
 
 `callables(pkg::f, pkg:::g, h)` declares the exact functions a binding can hold; a bare name resolves where the declared binding is used. A native routine whose audited summary invokes a callback argument links each declared callable when that argument is a declared binding, instead of blocking because the parameter's value is unknown. A declared binding passed as the function to `do.call` or base `lapply`, `sapply`, `vapply`, `Map`, `Filter`, or `Reduce` likewise retains each declared callable.
 
+## `idempotent()`
+
+`f = idempotent()` declares that running the package's function `f` again leaves the R session as running it once would. Write it inside any function of the package, usually `f` itself:
+
+```r
+.onLoad <- function(libname, pkgname) {
+  declare(slinker(.onLoad = idempotent()))
+  start_timer()
+}
+```
+
+A Linked load hook runs again if the real dependency was already loaded, so effects on the session block. In a declared function, and in everything it calls, they are accepted. So are calls slinker cannot follow, and their results are treated as unknown. Anything else that blocks in that code still blocks. Slinker rejects the declaration if the code always prints. The declaration has no effect on a function that no load hook reaches.
+
 ## `one_of(names())`
 
 `type = one_of(names(app))` declares that `app[[type]]` is one of the functions stored in `app`, a variable of the same function:

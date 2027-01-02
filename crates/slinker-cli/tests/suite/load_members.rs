@@ -71,10 +71,9 @@ fn the_called_member_runs() {
 }
 
 #[test]
-fn a_list_also_used_whole_runs_every_member() {
+fn a_member_reached_another_way_runs() {
     for hook in [
         "tools$quiet(); for (tool in tools) tool()",
-        "tools$quiet(); state$tools <- tools",
         "tools$quiet(); other <- tools$loud; other()",
     ] {
         assert_blocks("", TOOLS, "", hook);
@@ -82,15 +81,23 @@ fn a_list_also_used_whole_runs_every_member() {
 }
 
 #[test]
-fn a_name_that_is_not_one_exact_member_runs_every_member() {
+fn a_member_is_found_by_partial_and_computed_names() {
     assert_blocks("", TOOLS, "", "tools$lou()");
     assert_blocks("", TOOLS, "", "name <- 'loud'; tools[[name]]()");
-    assert_blocks(
+}
+
+#[test]
+fn a_repeated_name_runs_the_first_member() {
+    let repeated = format!("c(list(quiet = function() cat('first\\n')), {TOOLS})");
+    assert_blocks("", &repeated, "", "tools$quiet()");
+    let fixture = fixture(
         "",
-        &format!("c({TOOLS}, list(quiet = function() NULL))"),
+        &format!("c({TOOLS}, list(quiet = function() cat('second\\n')))"),
         "",
         "tools$quiet()",
     );
+    assert_success(&fixture.build(), "build");
+    fixture.assert_behavior("stopifnot(identical(linkroot::use('loud'), c('quiet', 'loud')))");
 }
 
 #[test]

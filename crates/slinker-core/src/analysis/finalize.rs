@@ -5,8 +5,8 @@ use super::need::WorkKey;
 use super::relocation::{AccessedValue, PendingRelocation};
 use super::state::AnalyzerState;
 use crate::analysis::Need;
-use crate::analysis::NodeId;
-use crate::analysis::{Diagnostic, NodeKind, RejectCode};
+use crate::analysis::need::LifecycleHook;
+use crate::analysis::{Diagnostic, RejectCode};
 use crate::ir::CodeIr;
 use crate::ir::GenericId;
 use crate::ir::NamespaceActivationIr;
@@ -31,7 +31,7 @@ use crate::package::{CodeForm, PackageIdentity};
 use crate::package::{EnvironmentLabel, ImportSpec, PackageId, PackageName, PackageProvider};
 use crate::profile::{self, Probe};
 use crate::source::generated_description;
-use crate::syntax::{SourceKey, SourceOrigin, Sources};
+use crate::syntax::{SourceKey, SourceOrigin, Sources, Span};
 use crate::{Error, Result};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
@@ -67,12 +67,11 @@ impl<P: PackageProvider> AnalyzerState<P> {
         self.finalize_syntax_observations();
         self.finalize_s4()?;
         self.finalize_external_callers()?;
-        self.settle_member_calls()?;
         self.settle_environments()?;
         self.finalize_function_arguments()?;
         self.finalize_glue_texts()?;
-        self.finalize_private_options();
-        self.finalize_process_observations()?;
+        let accepted_options = self.finalize_private_options();
+        self.finalize_load_hooks(&accepted_options)?;
         let root = self.root;
         let retained = self
             .encountered
@@ -1231,148 +1230,94 @@ impl<P: PackageProvider> AnalyzerState<P> {
         Ok(())
     }
 
-    fn settle_member_calls(&self) -> Result<()> {
-        if !self.dependencies.lock().has_member_calls() {
-            return Ok(());
-        }
-        let mut methods = HashSet::new();
-        let mut packages = self
-            .encountered
-            .lock()
-            .union(&self.external.lock())
-            .copied()
-            .collect::<BTreeSet<_>>();
-        for name in ["graphics", "grDevices", "methods", "stats", "utils"] {
-            packages.extend(self.packages.resolve(name)?);
-        }
-        packages.retain(|package| self.packages.name(*package) != "base");
-        for package in packages {
-            let index = self.packages.index(package)?;
-            methods.extend(index.binding_names.iter().cloned());
-            methods.extend(index.s3.iter().map(|registration| {
-                BindingName::from(format!(
-                    "{}.{}",
-                    registration.generic.name, registration.class
-                ))
-            }));
-        }
-        let dynamic_names = self.dynamic_names.lock();
-        self.dependencies.lock().settle_member_calls(|method| {
-            methods.contains(method)
-                || self.packages.is_base_binding(method)
-                || dynamic_names.can_create(method)
-        });
-        Ok(())
-    }
-
-    fn finalize_process_observations(&self) -> Result<()> {
-        let observations = {
-            let mut reflection = self.reflection.lock();
-            reflection.observe_replaced_functions();
-            std::mem::take(&mut reflection.process_observations)
-        };
-        if observations.is_empty() {
-            return Ok(());
-        }
-        let outside = self.outside_methods()?;
-        let at_load = {
-            let graph = self.graph.lock();
-            let dependencies = self.dependencies.lock();
-            let mut packages = HashMap::new();
-            for node in &graph.nodes {
-                if !packages.contains_key(&node.package)
-                    && let Some(package) = self.packages.resolve(&node.package)?
-                {
-                    packages.insert(node.package.clone(), package);
-                }
-            }
-            let hooks = graph
-                .nodes
-                .iter()
-                .filter(|node| {
-                    matches!(node.kind, NodeKind::Lifecycle { .. })
-                        && packages.get(&node.package).is_some_and(|package| {
-                            self.packages.role(*package) == LinkedPackageRole::Linked
-                        })
-                })
-                .map(|node| node.id)
-                .collect::<Vec<_>>();
-            let binding_of = |id: NodeId| {
-                let node = &graph.nodes[id.0];
-                let NodeKind::Binding { name } = &node.kind else {
-                    return None;
-                };
-                Some((*packages.get(&node.package)?, name.clone()))
-            };
-            let reach = dependencies
-                .load_reach(&hooks, binding_of, |sources| outside.classes_from(sources));
-            let label = |id: NodeId| {
-                let node = &graph.nodes[id.0];
-                (node.package.clone(), node.kind.load_label())
-            };
-            #[cfg(feature = "profile")]
-            if let Some(path) = std::env::var_os("SLINKER_LOAD_GRAPH") {
-                let document = dependencies.load_graph(
-                    &hooks,
-                    &reach,
-                    |id| {
-                        let (package, name) = label(id);
-                        format!("{package}::{name}")
-                    },
-                    binding_of,
-                    |sources| outside.classes_from(sources),
-                    observations.iter().map(|observation| {
-                        (
-                            observation.node,
-                            observation.operation.clone(),
-                            observation.span.clone(),
-                        )
-                    }),
-                );
-                std::fs::write(path, document.to_string()).expect("write the load graph");
-            }
-            let at_load = observations
-                .into_iter()
-                .filter(|observation| {
-                    dependencies.runs_at_load(&reach, observation.node, &observation.span)
-                })
-                .collect::<Vec<_>>();
-            let reached_from = if at_load.is_empty() {
-                HashMap::new()
-            } else {
-                dependencies.load_chains(&reach, label)
-            };
-            at_load
-                .into_iter()
-                .map(|observation| {
-                    let mut chain = vec![label(observation.node).1];
-                    let mut node = observation.node;
-                    while let Some(from) = reached_from.get(&node) {
-                        chain.push(label(*from).1);
-                        node = *from;
-                    }
-                    chain.reverse();
-                    chain.dedup();
-                    (observation, chain.join(" > "))
+    fn idempotent_functions(&self) -> Result<HashSet<(PackageId, BindingName)>> {
+        let declared = {
+            let parses = self.parses.lock();
+            parses
+                .idempotent_functions()
+                .map(|(key, function)| {
+                    let span = parses
+                        .registered(key)
+                        .map(|(source, _)| function.span.in_source(source));
+                    (key.0, function.name.clone(), span)
                 })
                 .collect::<Vec<_>>()
         };
-        for (observation, chain) in at_load {
+        let mut idempotent = HashSet::new();
+        for (package, name, span) in declared {
+            let image = self.image(package)?;
+            let is_hook = image.index.lifecycle.on_load && name.as_str() == ".onLoad";
+            if is_hook || image.index.binding_names.contains(&name) {
+                idempotent.insert((package, name));
+                continue;
+            }
+            let node = self.need_node(&Need::Activation { package });
             self.diagnostic(
-                observation.node,
-                observation.package,
-                Some(&observation.binding),
+                node,
+                package,
+                None,
+                RejectCode::InvalidDeclaration,
+                format!("`{name}` is declared `idempotent()`, but the package has no binding of that name"),
+                span,
+            );
+        }
+        Ok(idempotent)
+    }
+
+    pub(super) fn in_name_order<'a>(
+        &self,
+        packages: impl IntoIterator<Item = &'a PackageId>,
+    ) -> Vec<PackageId> {
+        let mut packages = packages.into_iter().copied().collect::<Vec<_>>();
+        packages.sort_by_cached_key(|package| self.packages.name(*package));
+        packages
+    }
+
+    fn finalize_load_hooks(&self, accepted_options: &[Span]) -> Result<()> {
+        let mut hooks = Vec::new();
+        let encountered = self.encountered.lock().clone();
+        for package in self.in_name_order(&encountered) {
+            if self.packages.role(package) == LinkedPackageRole::Linked
+                && self.image(package)?.index.lifecycle.on_load
+            {
+                hooks.push(package);
+            }
+        }
+        let idempotent = self.idempotent_functions()?;
+        let passed_by_value = self.reflection.lock().functions_passed_by_value.clone();
+        let trace = self.trace_load_hooks(&hooks, &idempotent, &passed_by_value)?;
+        #[cfg(feature = "profile")]
+        if let Some(path) = std::env::var_os("SLINKER_LOAD_TRACE") {
+            std::fs::write(path, trace.document().to_string()).expect("write the load trace");
+        }
+        for found in trace.findings {
+            let span = found.written.as_ref().and_then(|written| {
+                let name = self.packages.name(written.package);
+                let key = (written.package, written.key.clone());
+                let mut parses = self.parses.lock();
+                parses.register(key.clone(), &name, &written.text);
+                let (source, text) = parses.registered(&key)?;
+                (text == written.text).then(|| Span::new(source, written.start, written.end))
+            });
+            if found.sets_options()
+                && let Some(span) = &span
+                && accepted_options
+                    .iter()
+                    .any(|accepted| accepted.contains(span))
+            {
+                continue;
+            }
+            let node = self.need_node(&Need::Lifecycle {
+                package: found.hook,
+                hook: LifecycleHook::OnLoad,
+            });
+            self.diagnostic(
+                node,
+                found.hook,
+                Some(".onLoad"),
                 RejectCode::UnsupportedRootTransformation,
-                format!(
-                    "Linked load hook runs `{}`, whose effect on the R session slinker does not reproduce, through {chain}{}",
-                    observation.operation,
-                    if &*observation.operation == "options" {
-                        "; `--private-option PKG::OPTION` accepts a statement that sets one option"
-                    } else {
-                        ""
-                    }
-                ),
-                Some(observation.span),
+                found.to_string(),
+                span,
             );
         }
         Ok(())

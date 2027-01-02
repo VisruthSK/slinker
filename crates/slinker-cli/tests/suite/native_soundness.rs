@@ -651,7 +651,7 @@ fn load_hook_that_enters_compiled_code_able_to_run_r_blocks() {
     );
     if !stderr.contains(UNAUDITED_R) {
         assert!(stderr.contains("Linked load hook runs"), "{stderr}");
-        assert!(stderr.contains("Rf_eval"), "{stderr}");
+        assert!(stderr.contains("`.Call(C_run, environment())`"), "{stderr}");
     }
 }
 
@@ -673,20 +673,26 @@ fn a_load_hook_runs_methods_for_the_classes_its_c_code_declares() {
     )
     .unwrap();
     fs::write(fixture.root.join("R/code.R"), "use <- function() run()\n").unwrap();
-    for (facts, blocks) in [
-        ("", true),
-        (r#","returned_classes":["noisy"]"#, true),
-        (r#","returned_classes":["quiet"]"#, false),
-        (r#","returned_classes":[]"#, false),
+    for (facts, blocker) in [
+        ("", Some("cannot follow: `sapply(.Call(C_zero), identity)`")),
+        (
+            r#","returned_classes":["noisy"]"#,
+            Some("cannot follow: `sapply(.Call(C_zero), identity)`"),
+        ),
+        (r#","returned_classes":["quiet"]"#, None),
+        (r#","returned_classes":[]"#, None),
     ] {
         let result = fixture.build_declaring(facts);
         let stderr = String::from_utf8_lossy(&result.stderr);
-        assert_eq!(
-            stderr.contains("Linked load hook runs `cat`"),
-            blocks,
+        assert!(
+            blocker.is_none_or(|blocker| stderr.contains(blocker)),
             "{facts}: {stderr}"
         );
-        assert_eq!(result.status.success(), !blocks, "{facts}: {stderr}");
+        assert_eq!(
+            result.status.success(),
+            blocker.is_none(),
+            "{facts}: {stderr}"
+        );
         if fixture.output.exists() {
             fs::remove_dir_all(&fixture.output).unwrap();
         }
@@ -817,4 +823,48 @@ fn text_from_c_written_into_an_object_cannot_name_a_function() {
         assert!(!fixture.output.exists() || result.status.success());
     }
     assert!(unexpected.is_empty(), "{}", unexpected.join("\n"));
+}
+
+#[test]
+fn a_default_from_compiled_code_rules_out_a_branch_two_functions_down() {
+    let code = |hook: &str| {
+        format!(
+            r"
+            missing_value <- function() .Call(C_run)
+            is_absent <- function(x) missing(x) || identical(x, quote(expr = ))
+            tell <- function(subclass) cat(subclass)
+            check <- function(subclass) if (!is_absent(subclass)) tell(subclass)
+            signal <- function(subclass = missing_value()) check(subclass)
+            .onLoad <- function(libname, pkgname) {{ {hook}; invisible() }}
+            run <- function() {{ signal(); 1L }}
+            "
+        )
+    };
+    let source = |result: &str| {
+        format!(
+            "#include <R.h>\n#include <Rinternals.h>\n#include <R_ext/Rdynload.h>\nSEXP run(void) {{ return {result}; }}\nstatic const R_CallMethodDef methods[] = {{{{\"run\", (DL_FUNC)&run, 0}}, {{NULL, NULL, 0}}}};\nvoid R_init_nativedep(DllInfo *dll) {{\n    R_registerRoutines(dll, NULL, methods, NULL, NULL);\n    R_useDynamicSymbols(dll, FALSE);\n}}\n"
+        )
+    };
+    Fixture::with_source(&code("signal()"), &source("R_MissingArg")).compare(
+        "stopifnot(identical(capture.output(nativeroot::run()), '[1] 1'))",
+        "",
+    );
+    for (hook, result) in [
+        ("signal('loud')", "R_MissingArg"),
+        ("signal()", "R_GlobalEnv"),
+        ("signal()", "R_NilValue"),
+    ] {
+        let fixture = Fixture::with_source(&code(hook), &source(result));
+        let output = fixture.build();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !output.status.success(),
+            "{hook} with {result} was accepted"
+        );
+        assert!(
+            stderr.contains("Linked load hook runs"),
+            "{hook} with {result}: {stderr}"
+        );
+        assert!(!fixture.output.exists());
+    }
 }

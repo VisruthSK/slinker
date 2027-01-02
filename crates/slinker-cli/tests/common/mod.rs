@@ -373,6 +373,20 @@ impl LinkedFixture {
         slinker(&arguments)
     }
 
+    #[cfg(feature = "profile")]
+    pub fn build_with_variable(&self, name: &str, value: &Path) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_slinker"))
+            .arg("build")
+            .arg("--lib")
+            .arg(self.build_library())
+            .arg("--output")
+            .arg(self.output())
+            .arg(&self.root)
+            .env(name, value)
+            .output()
+            .expect("run slinker")
+    }
+
     pub fn generated_code(&self) -> String {
         tree(&self.output().join("R"))
             .into_iter()

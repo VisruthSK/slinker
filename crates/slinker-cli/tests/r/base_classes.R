@@ -1,13 +1,70 @@
-base <- baseenv()
-read_entries <- function(name) {
-  entries <- strsplit(readLines(Sys.getenv(name)), " ", fixed = TRUE)
-  setNames(lapply(entries, `[`, -1L), vapply(entries, `[[`, "", 1L))
-}
-declared <- read_entries("SLINKER_DECLARED")
-families <- read_entries("SLINKER_FAMILIES")
-plain_internals <- readLines(Sys.getenv("SLINKER_PLAIN_INTERNALS"))
-pinned <- read_entries("SLINKER_PINNED")
-class_setters <- c("class<-", "oldClass<-", ".class<-", "attributes<-", "mostattributes<-", "attr<-", "structure")
+known <- readLines(Sys.getenv("SLINKER_KNOWN_CLASSES"))
+with_known_methods <- c("base", "graphics", "grDevices", "methods", "stats", "utils")
+class_setters <- c("class<-", "oldClass<-", ".class<-", "attributes<-", "mostattributes<-", "attr<-")
+computes_a_class <- c(
+  "base::.Date",
+  "base::.decode_numeric_version",
+  "base::.difftime",
+  "base::.make_numeric_version",
+  "base::.POSIXct",
+  "base::.POSIXlt",
+  "base::[.data.frame",
+  "base::[.POSIXlt",
+  "base::[[.POSIXlt",
+  "base::[<-.data.frame",
+  "base::all.equal.factor",
+  "base::as.data.frame.data.frame",
+  "base::c.hexmode",
+  "base::c.octmode",
+  "base::loadNamespace",
+  "base::errorCondition",
+  "base::format.AsIs",
+  "base::I",
+  "base::messageCondition",
+  "base::noquote",
+  "base::print.AsIs",
+  "base::print.noquote",
+  "base::warningCondition",
+  "base::xtfrm.AsIs",
+  "graphics::boxplot.default",
+  "grDevices::pattern",
+  "grid::[.unit",
+  "grid::grob",
+  "grid::gTree",
+  "grid::Ops.unit",
+  "grid::pSummary",
+  "grid::single_unit",
+  "grid::Summary.unit",
+  "grid::unit.c",
+  "grid::unresolvePattern.GridResolvedPattern",
+  "methods::.newSignature",
+  "methods::.simpleCoerceExpr",
+  "methods::fixPre1.8",
+  "methods::makeExtends",
+  "methods::S3Class<-",
+  "methods::S3Part",
+  "methods::S3Part<-",
+  "methods::setDataPart",
+  "methods::tryNew",
+  "parallel::mcfork",
+  "stats::.preformat.ts",
+  "stats::get_all_vars",
+  "stats::glm",
+  "stats::na.omit.ts",
+  "stats::print.mtable",
+  "stats::proj.aovlist",
+  "stats::summary.mlm",
+  "stats::t.ts",
+  "stats::ts",
+  "stats::tsp<-",
+  "tools::.install_package_Rd_objects",
+  "tools::.make_news_db",
+  "tools::as.character.Rd",
+  "utils::.bibentry_elt_fld_gets",
+  "utils::print.ls_str",
+  "utils::str.default",
+  "utils::unlist.relistable"
+)
 
 written <- function(code) {
   parts <- as.list(code)
@@ -47,107 +104,70 @@ assignments <- function(code) {
   found
 }
 
-uses <- function(name, value) {
+classes_set_by <- function(name, value) {
   formals <- as.list(formals(value))
   code <- as.call(c(quote(`{`), body(value), written(unname(formals))))
   scope <- list(name = name, formals = formals, assigned = assignments(code))
-  locals <- c(names(formals), names(scope$assigned))
-  names <- internals <- classes <- character()
-  visit <- function(code, called = FALSE) {
-    if (is.name(code)) {
-      written_name <- as.character(code)
-      if (called || !written_name %in% locals) names <<- c(names, written_name)
-    } else if (is.pairlist(code) || is.expression(code)) {
+  classes <- character()
+  visit <- function(code) {
+    if (is.pairlist(code) || is.expression(code)) {
       for (part in written(code)) visit(part)
     } else if (is.call(code)) {
       head <- if (is.name(code[[1L]])) as.character(code[[1L]]) else ""
-      if (head == ".Internal") {
-        internals <<- c(internals, as.character(code[[2L]][[1L]]))
-        for (part in written(code[[2L]])[-1L]) visit(part)
-      } else if (head %in% c("$", "@")) {
-        visit(code[[2L]])
-      } else if (head == "structure") {
+      if (head == "structure") {
         classes <<- c(classes, literal_classes(as.list(code)[["class"]], scope))
-        for (part in written(code)[-1L]) visit(part)
       } else if (head %in% c("<-", "=") && is.call(code[[2L]])) {
         target <- code[[2L]]
         setter <- as.character(target[[1L]])[1L]
-        if (setter %in% c("class", "oldClass")) {
-          classes <<- c(classes, literal_classes(code[[3L]], scope))
-        } else if (setter != "attr" || !is.character(target[[3L]]) || target[[3L]] == "class") {
-          names <<- c(names, paste0(setter, "<-"))
-        }
-        for (part in written(target)[-1L]) visit(part)
-        visit(code[[3L]])
-      } else {
-        visit(code[[1L]], called = TRUE)
-        for (part in written(code)[-1L]) visit(part)
+        sets_class <- setter %in% c("class", "oldClass") ||
+          setter == "attr" && (!is.character(target[[3L]]) || target[[3L]] == "class")
+        if (sets_class) classes <<- c(classes, literal_classes(code[[3L]], scope))
+      } else if (head %in% class_setters) {
+        classes <<- c(classes, opaque(paste0(name, ":", deparse(code)[1L])))
       }
+      for (part in written(code)) visit(part)
     } else if (!is.null(attributes(code))) {
       classes <<- c(classes, attr(code, "class"))
     }
   }
   visit(code)
-  list(names = unique(names), internals = unique(internals), classes = classes)
-}
-
-checksum <- function(name) {
-  file <- tempfile()
-  on.exit(unlink(file))
-  code <- paste(deparse(get(name, base, inherits = FALSE)), collapse = "\n")
-  writeBin(charToRaw(enc2utf8(code)), file)
-  unname(tools::md5sum(file))
-}
-
-reached <- character()
-created_by <- function(name) {
-  pending <- name
-  seen <- classes <- character()
-  while (length(pending)) {
-    current <- pending[1L]
-    pending <- pending[-1L]
-    if (current %in% seen || !exists(current, base, inherits = FALSE)) next
-    seen <- c(seen, current)
-    value <- get(current, base, inherits = FALSE)
-    if (current != name && current %in% names(declared)) {
-      classes <- c(classes, declared[[current]])
-    } else if (current %in% names(pinned)) {
-      if (current %in% names(declared)) classes <- c(classes, declared[[current]])
-    } else if (current %in% class_setters) {
-      classes <- c(classes, opaque(current))
-    } else if (is.primitive(value)) {
-    } else if (is.function(value)) {
-      found <- uses(current, value)
-      classes <- c(classes, found$classes, opaque(sprintf(".Internal(%s)", setdiff(found$internals, plain_internals))))
-      pending <- c(pending, setdiff(found$names, seen))
-    } else if (is.environment(value)) {
-      classes <- c(classes, attr(value, "class"))
-    } else {
-      classes <- c(classes, unlist(rapply(list(value), function(part) attr(part, "class"), how = "unlist")), attr(value, "class"))
-    }
-  }
-  reached <<- union(reached, seen)
   unique(classes)
 }
-family_of <- function(classes) unique(c(classes, unlist(families[vapply(families, function(family) any(classes %in% family), NA)])))
+
+packages <- rownames(installed.packages(.Library, priority = "base"))
+functions <- lapply(setNames(nm = packages), function(package) {
+  if (package == "base") return(baseenv())
+  code <- file.path(.Library, package, "R", package)
+  held <- new.env()
+  if (file.exists(paste0(code, ".rdb"))) lazyLoad(code, held)
+  held
+})
+registered <- function(package) {
+  if (package == "base") return(ls(baseenv(), all.names = TRUE))
+  parseNamespaceFile(package, .Library)$S3methods[, 2L]
+}
+suffixes <- function(name) {
+  dots <- gregexpr(".", name, fixed = TRUE)[[1L]]
+  if (dots[1L] > 0L) substring(name, dots + 1L)
+}
+known <- c(known, unlist(lapply(with_known_methods, function(package) {
+  if (package == "base") unlist(lapply(registered(package), suffixes)) else registered(package)
+})))
 
 problems <- character()
-report <- function(name, created, allowed) {
-  undeclared <- setdiff(created, allowed)
-  if (length(undeclared)) problems <<- c(problems, paste0(name, " can create undeclared ", toString(undeclared)))
-}
-for (name in intersect(names(pinned), ls(base, all.names = TRUE))) {
-  if (!checksum(name) %in% pinned[[name]]) problems <- c(problems, paste("reread", name, "and pin", checksum(name)))
-}
-always <- families[["condition"]]
-for (name in names(declared)) report(name, created_by(name), c(family_of(declared[[name]]), always))
-
-generics <- c(reached, ls(.GenericArgsEnv), "Math", "Ops", "Summary")
-for (family in families) for (class in family) {
-  for (method in intersect(paste0(generics, ".", class), ls(base, all.names = TRUE))) {
-    report(method, created_by(method), c(family, always))
+for (package in packages) for (name in ls(functions[[package]], all.names = TRUE)) {
+  value <- get(name, functions[[package]], inherits = FALSE)
+  if (!is.function(value) || is.primitive(value)) next
+  classes <- classes_set_by(name, value)
+  is_computed <- startsWith(classes, "?")
+  label <- paste0(package, "::", name)
+  unlisted <- setdiff(classes[!is_computed], known)
+  if (length(unlisted)) problems <- c(problems, paste(label, "creates unlisted", toString(unlisted)))
+  if (any(is_computed) && !label %in% computes_a_class) {
+    problems <- c(problems, paste(label, "computes a class:", toString(classes[is_computed])))
   }
 }
+
 libraries <- c(
   file.path(R.home("bin"), "R.dll"),
   file.path(R.home("lib"), c("libR.so", "libR.dylib")),
@@ -179,7 +199,13 @@ c_symbols <- c(
 )
 raised <- setdiff(raised, c_symbols)
 stopifnot("subscriptOutOfBoundsError" %in% raised)
-report(library, raised, always)
+connections <- list(
+  file("x"), gzfile("x"), bzfile("x"), xzfile("x"), unz("x:y", "y"), url("http://localhost"), pipe("exit"),
+  textConnection("x"), rawConnection(raw()), stdin()
+)
+made_in_c <- unlist(lapply(connections, class))
+unlisted <- setdiff(c(raised, made_in_c), known)
+if (length(unlisted)) problems <- c(problems, paste("compiled code creates unlisted", toString(unlisted)))
 
 writeLines(problems)
 if (length(problems)) quit(status = 1L)

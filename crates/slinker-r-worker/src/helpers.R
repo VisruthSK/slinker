@@ -288,6 +288,36 @@ invisible(loadNamespace("tools", lib.loc = R.home("library")))
   .slinker_deparse_code(call("<-", as.name(name), definition))
 }
 
+.slinker_exact_code <- function(code) {
+  text <- .slinker_deparse_code(code)
+  parsed <- tryCatch(str2lang(text), error = function(error) NULL)
+  if (identical(parsed, code)) text
+}
+
+.slinker_is_ascii <- function(strings) {
+  strings <- strings[!is.na(strings)]
+  all(as.integer(unlist(lapply(strings, charToRaw))) < 128L)
+}
+
+.slinker_primitive_name <- function(value) str2lang(deparse(value))[[2L]]
+
+.slinker_evaluate <- function(name, internal, arguments, names, missing) {
+  arguments[missing] <- list(quote(expr = ))
+  if (any(nzchar(names))) {
+    names(arguments) <- names
+  }
+  call <- if (internal) {
+    as.call(list(as.name(".Internal"), as.call(c(list(as.name(name)), arguments))))
+  } else {
+    as.call(c(list(get(name, envir = baseenv())), arguments))
+  }
+  tryCatch(
+    list(eval(call, baseenv())),
+    warning = function(condition) "warning",
+    error = function(condition) "error"
+  )
+}
+
 .slinker_normalize_source <- function(source) {
   expressions <- parse(text = source, keep.source = FALSE)
   paste(
@@ -701,12 +731,47 @@ invisible(loadNamespace("tools", lib.loc = R.home("library")))
   ))
 }
 
+.slinker_folded_by_the_compiler <- function() {
+  folded <- get0("foldFuns", envir = asNamespace("compiler"), inherits = FALSE)
+  if (!is.character(folded)) {
+    return(character())
+  }
+  is_primitive <- function(name) is.primitive(get0(name, envir = baseenv(), inherits = FALSE))
+  folded[vapply(folded, is_primitive, NA)]
+}
+
 .slinker_base_values <- function() {
   names <- ls(baseenv(), all.names = TRUE)
   names[!vapply(
     names, exists, logical(1L),
     envir = baseenv(), mode = "function", inherits = FALSE
   )]
+}
+
+.slinker_base_generics <- function() {
+  named <- function(code) {
+    if (is.call(code) && identical(code[[1L]], quote(UseMethod))) {
+      if (length(code) < 2L || !is.character(code[[2L]])) {
+        stop("a base function computes the name of its generic", call. = FALSE)
+      }
+      return(code[[2L]])
+    }
+    if (!is.call(code)) {
+      return(character())
+    }
+    unlist(lapply(as.list(code), function(part) {
+      if (missing(part)) character() else named(part)
+    }))
+  }
+  functions <- Filter(
+    function(value) typeof(value) == "closure" && "UseMethod" %in% all.names(body(value)),
+    mget(ls(baseenv(), all.names = TRUE), envir = baseenv())
+  )
+  unique(c(
+    unlist(lapply(functions, function(value) named(body(value))), use.names = FALSE),
+    tools:::.get_internal_S3_generics(),
+    names(.slinker_s3_groups)
+  ))
 }
 
 .slinker_stored_promise <- function(database, name) {

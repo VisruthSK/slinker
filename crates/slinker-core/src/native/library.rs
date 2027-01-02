@@ -26,15 +26,15 @@ pub(super) struct CompiledLibrary {
     pub(super) loaded_data: Vec<Vec<u8>>,
 }
 
-type Read<T> = Result<T, String>;
+pub(super) type Read<T> = Result<T, String>;
 
-fn text(bytes: &[u8]) -> Read<String> {
+pub(super) fn text(bytes: &[u8]) -> Read<String> {
     std::str::from_utf8(bytes)
         .map(str::to_owned)
         .map_err(|error| error.to_string())
 }
 
-fn invalid(error: object::Error) -> String {
+pub(super) fn invalid(error: object::Error) -> String {
     error.to_string()
 }
 

@@ -1,7 +1,6 @@
 use super::arguments::{
-    affects_or_reads_the_session, assigns_into_the_global_environment, attached_provider,
-    builds_code_from_unread_names, call_affects_or_reads_the_session, declared_callables,
-    declared_strings, default_function, evaluates_its_arguments, has_call_rules, matched_arg_index,
+    attached_provider, builds_code_from_unread_names, declared_callables, declared_strings,
+    default_function, evaluates_its_arguments, has_call_rules, matched_arg_index,
     matched_static_arg, namespace_formal, only_package_argument, queries_the_library_or_session,
     reflective_name_formals, returns_a_namespace, static_package_arg, static_string_arg,
     takes_a_function, takes_a_package_name,
@@ -11,7 +10,6 @@ use super::declared_code::evaluates_declared_code;
 use super::discovery::Discovered;
 use super::dynamic_names::{CreatedName, CreatorOperation, NameCreator};
 use super::invocation::{FunctionObligation, HeldFunction};
-use super::process::writes_only_its_environment;
 use super::reflection::{ImportRecordsOf, LinkedRead, ProcessObservation};
 use super::relocation::{NamespaceCall, PendingRelocation, SyntaxObservation};
 use super::resolution::{BindingTarget, OpenReason, ReferenceUse, Resolution};
@@ -25,7 +23,7 @@ use crate::ir::{NamespaceOperation, PackageQuestion};
 use crate::package::BindingName;
 use crate::package::EnvironmentLabel;
 use crate::package::PackageRole;
-use crate::package::{NativeSafety, PackageId, PackageImage, PackageProvider};
+use crate::package::{PackageId, PackageImage, PackageProvider};
 use crate::syntax::{
     CallSite, CalledFunction, FunctionOrigin, ParsedExpression, ParsedRFile, Span, StaticArg,
 };
@@ -901,18 +899,6 @@ impl<P: PackageProvider> AnalyzerState<P> {
             operation: name.into(),
             span: span.clone(),
         };
-        if affects_or_reads_the_session(provider, name)
-            || provider == "base"
-                && matches!(
-                    name,
-                    "<<-" | "assign" | "delayedAssign" | "list2env" | "makeActiveBinding"
-                )
-        {
-            self.reflection
-                .lock()
-                .process_observations
-                .push(observation());
-        }
         if queries_the_library_or_session(provider, name) {
             self.reflection.lock().observe_registry(observation());
         }
@@ -1104,21 +1090,6 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 },
             );
         }
-        if call_affects_or_reads_the_session("base", &call.callee, call)
-            || assigns_into_the_global_environment(&expression.calls, call)
-            || call.callee == "assign" && !writes_only_its_environment(call)
-        {
-            self.reflection
-                .lock()
-                .process_observations
-                .push(ProcessObservation {
-                    node: from,
-                    package: current,
-                    binding: binding.into(),
-                    operation: call.callee.as_str().into(),
-                    span: call.span.in_source(site.source),
-                });
-        }
         Ok(())
     }
 
@@ -1194,18 +1165,6 @@ impl<P: PackageProvider> AnalyzerState<P> {
         provider: &str,
         external_binding: &str,
     ) -> Result<()> {
-        if call_affects_or_reads_the_session(provider, external_binding, call) {
-            self.reflection
-                .lock()
-                .process_observations
-                .push(ProcessObservation {
-                    node: site.node,
-                    package: site.package,
-                    binding: site.binding.into(),
-                    operation: external_binding.into(),
-                    span: call.span.in_source(site.source),
-                });
-        }
         match provider {
             "utils"
                 if external_binding == "packageVersion"
@@ -1707,29 +1666,6 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 ),
                 Some(call.span.in_source(site.source)),
             );
-            if let Some(NativeSafety::Safe(facts)) = image
-                .index
-                .dynlibs
-                .iter()
-                .find(|native| native.name == component)
-                .map(|native| &native.safety)
-                && !facts.session_effects.is_empty()
-            {
-                self.reflection
-                    .lock()
-                    .process_observations
-                    .push(ProcessObservation {
-                        node: from,
-                        package: current,
-                        binding: binding.into(),
-                        operation: format!(
-                            "{} into compiled code that can use {}",
-                            call.callee,
-                            facts.session_effects.join(", ")
-                        ),
-                        span: call.span.in_source(site.source),
-                    });
-            }
             self.process_native_routine_callbacks(NativeCallbackContext {
                 owner: from,
                 package: current,

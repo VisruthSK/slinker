@@ -138,6 +138,10 @@ impl<P: PackageResolver> TargetUniverse<P> {
         self.is_base_binding(name) && !self.target_environment().base_values.contains(name)
     }
 
+    pub fn is_base_generic(&self, name: &str) -> bool {
+        self.target_environment().base_generics.contains(name)
+    }
+
     pub fn is_base_binding(&self, name: &str) -> bool {
         self.target_environment().base_bindings.contains(name)
     }
@@ -186,6 +190,14 @@ impl<P: PackageProvider> TargetUniverse<P> {
 
     pub fn binding_image(&self, id: PackageId, name: &str) -> Result<Arc<PackageImage>> {
         self.store.binding_image(&self.entry(id).package, name)
+    }
+
+    pub fn base_binding(&self, name: &str) -> Result<Arc<super::ObjectImage>> {
+        self.store.base_binding(name)
+    }
+
+    pub fn evaluate(&self, call: &super::ConstantCall) -> Result<super::Evaluation> {
+        self.store.evaluate(call)
     }
 
     pub fn observe_callable(&self, callee: DispatchCallee<'_>) -> Result<CallableObservation> {

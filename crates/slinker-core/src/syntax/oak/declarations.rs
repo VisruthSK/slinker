@@ -3,8 +3,8 @@ use super::context::OakParseContext;
 use super::{ast_span, callee_kind, callee_name, lexical_binding, lexical_scope, text_offset};
 use crate::package::{BindingName, PackageName};
 use crate::syntax::facts::{
-    BindingDeclaration, CallableName, CalleeKind, DeclaredDomain, LexicalBindingId, LexicalScopeId,
-    SemanticIssue, SemanticIssueKind, StaticArg,
+    BindingDeclaration, CallableName, CalleeKind, DeclaredDomain, IdempotentFunction,
+    LexicalBindingId, LexicalScopeId, SemanticIssue, SemanticIssueKind, StaticArg,
 };
 use crate::syntax::source::TextRange;
 use air_r_syntax::{AnyRExpression, RCall};
@@ -14,6 +14,7 @@ use std::collections::BTreeSet;
 
 pub(super) struct Declarations {
     pub(super) declarations: Vec<BindingDeclaration>,
+    pub(super) idempotent: Vec<IdempotentFunction>,
     pub(super) inert: Vec<std::ops::Range<usize>>,
     pub(super) issues: Vec<SemanticIssue>,
 }
@@ -31,6 +32,7 @@ pub(super) fn collect_declarations(
 ) -> Declarations {
     let mut collected = Declarations {
         declarations: Vec::new(),
+        idempotent: Vec::new(),
         inert: Vec::new(),
         issues: Vec::new(),
     };
@@ -104,8 +106,19 @@ pub(super) fn collect_slinker_declaration(
             .name_clause()
             .and_then(|clause| clause.name().ok())
             .and_then(|name| argument_name(&name));
-        let domain = argument
-            .value()
+        let value = argument.value();
+        if let Some(name) = &name
+            && value.as_ref().is_some_and(is_idempotent)
+            && lexical_binding(index, name, scope)
+                .is_none_or(|binding| is_whole_file(index, binding.defining_scope))
+        {
+            collected.idempotent.push(IdempotentFunction {
+                name: name.as_str().into(),
+                span,
+            });
+            continue;
+        }
+        let domain = value
             .and_then(|value| declared_domain(&value, |name| lexical_binding(index, name, scope)));
         let issue = match (name, domain) {
             (Some(name), Some(domain)) => match lexical_binding(index, &name, scope) {
@@ -131,7 +144,7 @@ pub(super) fn collect_slinker_declaration(
             },
             (None, _) => "slinker() declarations must name the binding they constrain".to_owned(),
             (Some(name), None) => format!(
-                "declaration for `{name}` must be s3(\"class\", ...), one_of(s3(...), ...), or strings(\"value\", ...) with literal strings, callables(pkg::f, g, ...), one_of(names(x)), evaluated_in(x), or evaluated_as_glue_in(x) with a variable of this function, or used_only_in_error_messages()"
+                "declaration for `{name}` must be s3(\"class\", ...), one_of(s3(...), ...), strings(\"value\", ...) with literal strings, callables(pkg::f, g, ...), one_of(names(x)), evaluated_in(x) or evaluated_as_glue_in(x) with a variable of this function, used_only_in_error_messages(), or idempotent() for a function of the package"
             ),
         };
         collected.issues.push(SemanticIssue {
@@ -140,6 +153,15 @@ pub(super) fn collect_slinker_declaration(
             span: Some(span),
         });
     }
+}
+
+fn is_whole_file(index: &SemanticIndex, scope: LexicalScopeId) -> bool {
+    index.scope_ids().next().map(lexical_scope) == Some(scope)
+}
+
+fn is_idempotent(value: &AnyRExpression) -> bool {
+    declaration_call(value)
+        .is_some_and(|(callee, arguments)| callee == "idempotent" && arguments.is_empty())
 }
 
 pub(super) fn declared_domain(

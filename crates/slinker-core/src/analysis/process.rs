@@ -1,7 +1,5 @@
-use super::arguments::{looks_up_functions, matched_arg_index, matched_static_arg};
-use super::dependencies::{MemberExecution, StoredFunctionUse};
+use super::arguments::looks_up_functions;
 use super::dynamic_names::{CreatedName, CreatorOperation, NameCreator};
-use super::load_classes::S3Method;
 use super::need::WorkKey;
 use super::parse_cache::ParseState;
 use super::reflection::{ImportRecordsOf, LinkedRead, ProcessObservation, WritePastNamespaces};
@@ -20,9 +18,9 @@ use crate::package::{
 };
 use crate::profile::{self, Counter, Probe};
 use crate::syntax::{
-    ActiveBindingDef, CallSite, FunctionSource, NameRefKind, NamespaceInfoReceiver,
-    ParsedExpression, ParsedRFile, QuotedName, SemanticIssueKind, SourceId, SourceKey, Span,
-    StaticArg, StaticEnvironment, SyntaxEffect, SyntaxEffectKind, TextRange,
+    ActiveBindingDef, FunctionSource, NameRefKind, NamespaceInfoReceiver, ParsedExpression,
+    ParsedRFile, QuotedName, SemanticIssueKind, SourceId, SourceKey, Span, StaticEnvironment,
+    SyntaxEffect, SyntaxEffectKind, TextRange,
 };
 use crate::{Error, Result};
 use std::sync::Arc;
@@ -121,7 +119,6 @@ impl<P: PackageProvider> AnalyzerState<P> {
             },
             &binding_image.object,
         );
-        self.observe_object_classes(node, &image, &binding_image.object);
         self.retain_primitive_dispatch(node, id, binding, &binding_image.object)?;
         self.require_member_closures(
             node,
@@ -583,7 +580,6 @@ impl<P: PackageProvider> AnalyzerState<P> {
             },
             &binding_image.object,
         );
-        self.observe_object_classes(node, &image, &binding_image.object);
         self.retain_primitive_dispatch(node, id, binding, &binding_image.object)?;
         self.require_member_closures(
             node,
@@ -611,8 +607,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
         self.record_glue_parameters(site, parsed);
         for expression in &parsed.expressions {
             self.register_active_bindings(site, expression)?;
-            self.register_stored_functions(site, expression)?;
-            self.register_member_calls(site, expression)?;
+            self.observe_active_bindings(site, expression)?;
             self.process_package_refs(site, expression)?;
             for call in &expression.calls {
                 if self.guards_active(site, &call.guards, &call.span.in_source(site.source))? {
@@ -747,213 +742,35 @@ impl<P: PackageProvider> AnalyzerState<P> {
         Ok(())
     }
 
-    fn register_stored_functions(
+    fn observe_active_bindings(
         &self,
         site: ParsedSite<'_>,
         expression: &ParsedExpression,
     ) -> Result<()> {
-        for call in &expression.calls {
-            let (formals, target): (&[&str], &str) = match call.callee.as_str() {
-                "makeActiveBinding" => (&["sym", "fun", "env"], "fun"),
-                "addTaskCallback" => (&["f", "data", "name"], "f"),
-                "registerS3method" => (&["genname", "class", "method", "envir"], "method"),
-                _ => continue,
-            };
-            let Some(argument) = matched_arg_index(call, formals, target)
-                .and_then(|index| call.arguments.get(index))
+        for active in &expression.active_bindings {
+            let Some(call) = expression
+                .calls
+                .iter()
+                .find(|call| call.span == active.span)
             else {
                 continue;
             };
-            let Some(range) = argument.span.filter(|_| {
-                argument.is_function_literal || matches!(argument.value, Some(StaticArg::Symbol(_)))
-            }) else {
-                continue;
-            };
-            if !self.call_resolves_definitely_to_base(
+            if self.call_resolves_definitely_to_base(
                 site.source,
                 site.package,
                 site.image,
                 site.lexical_environment,
                 call,
-            )? {
-                continue;
-            }
-            let mut usage = StoredFunctionUse::Later;
-            if target == "fun" {
-                let Some(active) = expression
-                    .active_bindings
-                    .iter()
-                    .find(|active| active.span == call.span)
-                else {
-                    continue;
-                };
-                if !self.active_binding_targets_current_namespace(
-                    site.package,
-                    site.image,
-                    site.lexical_environment,
-                    active,
-                )? {
-                    continue;
-                }
-                usage = StoredFunctionUse::ActiveBinding(site.package, active.name.as_str().into());
-            }
-            if target == "method" {
-                let literal = |formal| match matched_static_arg(call, formals, formal) {
-                    Some(StaticArg::String(value)) => Some(value),
-                    _ => None,
-                };
-                let (Some(generic), Some(class)) = (literal("genname"), literal("class")) else {
-                    continue;
-                };
-                usage = StoredFunctionUse::S3Method(S3Method::new(generic, class));
-            }
-            self.dependencies
-                .lock()
-                .store_function(range.in_source(site.source), usage);
-        }
-        Ok(())
-    }
-
-    fn register_member_calls(
-        &self,
-        site: ParsedSite<'_>,
-        expression: &ParsedExpression,
-    ) -> Result<()> {
-        if registers_extraction_method(expression) {
-            self.dependencies.lock().extract_members_dynamically();
-        }
-        for member_call in &expression.member_calls {
-            let Some(reference) = expression.references.iter().find(|reference| {
-                reference.span == member_call.receiver && reference.kind == NameRefKind::External
-            }) else {
-                continue;
-            };
-            let span = reference.span.in_source(site.source);
-            if !self.guards_active(site, &reference.guards, &span)? {
-                continue;
-            }
-            let extracts_with_base = match expression
-                .calls
-                .iter()
-                .find(|call| call.id() == member_call.accessor)
-            {
-                Some(accessor) => self.call_resolves_definitely_to_base(
-                    site.source,
-                    site.package,
-                    site.image,
-                    site.lexical_environment,
-                    accessor,
-                )?,
-                None => false,
-            };
-            if !extracts_with_base {
-                continue;
-            }
-            let resolved = self.resolve_lexical_name(
+            )? && self.active_binding_targets_current_namespace(
                 site.package,
                 site.image,
                 site.lexical_environment,
-                &reference.name,
-            )?;
-            let (package, owner, receiver) = match resolved {
-                Resolution::Static(
-                    BindingTarget::Namespace { package, binding }
-                    | BindingTarget::Imported { package, binding },
-                ) => (
-                    package,
-                    SourceKey::Binding(binding.clone()),
-                    Need::Binding { package, binding },
-                ),
-                Resolution::Static(BindingTarget::Private {
-                    package,
-                    environment,
-                    binding,
-                }) => (
-                    package,
-                    SourceKey::private(environment.clone(), binding.clone()),
-                    Need::PrivateBinding {
-                        package,
-                        environment,
-                        binding,
-                    },
-                ),
-                _ => continue,
-            };
-            if self.packages.is_external(package) {
-                continue;
+                active,
+            )? {
+                self.dependencies
+                    .lock()
+                    .make_active(site.package, active.name.as_str().into());
             }
-            let image = match &receiver {
-                Need::Binding { binding, .. } => {
-                    self.binding_image(package, binding, Counter::BindingLoadProcess)?
-                }
-                _ => self.image(package)?,
-            };
-            let object = match &receiver {
-                Need::Binding { binding, .. } => {
-                    image.binding(binding).map(|binding| &binding.object)
-                }
-                Need::PrivateBinding {
-                    environment,
-                    binding,
-                    ..
-                } => image
-                    .private_binding(environment, binding)
-                    .map(|binding| &binding.object),
-                _ => None,
-            };
-            let Some((object, closures)) = object.and_then(|object| {
-                Some((object, object.closures_run_by_calling(&member_call.member)?))
-            }) else {
-                continue;
-            };
-            let extraction_methods = if object.classes.is_empty() {
-                Vec::new()
-            } else {
-                object
-                    .classes
-                    .iter()
-                    .map(ToString::to_string)
-                    .chain(std::iter::once("default".to_owned()))
-                    .map(|class| {
-                        BindingName::from(format!("{}.{class}", member_call.accessor.callee))
-                    })
-                    .collect::<Vec<_>>()
-            };
-            let mut has_lexical_method = !extraction_methods.is_empty()
-                && (member_call.defines_accessor_method || exposes_own_frame(expression));
-            for method in &extraction_methods {
-                has_lexical_method |= !matches!(
-                    self.resolve_lexical_name(
-                        site.package,
-                        site.image,
-                        site.lexical_environment,
-                        method,
-                    )?,
-                    Resolution::OpenDynamic(OpenReason::Unresolved(_))
-                );
-            }
-            if has_lexical_method {
-                continue;
-            }
-            let members = closures
-                .into_iter()
-                .map(|closure| {
-                    self.need_node(&Need::ClosureExecution {
-                        package,
-                        owner: owner.clone(),
-                        path: closure.path.clone(),
-                        enclosure: closure.environment.clone(),
-                    })
-                })
-                .collect();
-            let receiver = self.need_node(&receiver);
-            self.dependencies.lock().call_member(MemberExecution {
-                caller: site.node,
-                receiver,
-                span,
-                members,
-                extraction_methods,
-            });
         }
         Ok(())
     }
@@ -1049,16 +866,6 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     ReferenceUse::Unrecorded,
                 );
             }
-            self.observe_value_classes(
-                site,
-                expression,
-                &reference.name,
-                &resolved,
-                reference.span,
-            );
-            if matches!(resolved, Resolution::Static(BindingTarget::Base)) {
-                self.observe_enclosure_use(site, expression, &reference.name, reference.span);
-            }
             if reference.name == "environment<-"
                 && matches!(resolved, Resolution::Static(BindingTarget::Base))
             {
@@ -1128,30 +935,6 @@ impl<P: PackageProvider> AnalyzerState<P> {
         Ok(())
     }
 
-    fn observe_enclosure_use(
-        &self,
-        site: ParsedSite<'_>,
-        expression: &ParsedExpression,
-        name: &str,
-        span: crate::syntax::TextRange,
-    ) {
-        let uses = match name {
-            "topenv" | "parent.env" => true,
-            "assign" => !expression
-                .calls
-                .starting_at(span.start)
-                .any(|call| call.callee == "assign" && writes_only_its_environment(call)),
-            _ => false,
-        };
-        if uses {
-            self.dependencies.lock().read_enclosure(
-                site.node,
-                site.package,
-                &span.in_source(site.source),
-            );
-        }
-    }
-
     fn process_package_refs(
         &self,
         site: ParsedSite<'_>,
@@ -1164,14 +947,6 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 &reference.span.in_source(site.source),
             )? {
                 continue;
-            }
-            if reference.package.as_str() == "base" {
-                self.observe_enclosure_use(
-                    site,
-                    expression,
-                    reference.symbol.as_str(),
-                    reference.span,
-                );
             }
             let direct = expression
                 .calls
@@ -1191,25 +966,6 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 },
                 text,
             )?;
-            let resolved = match self.program_package(site.package, &reference.package)? {
-                Some(package) if !self.packages.is_external(package) => None,
-                _ if reference.package.as_str() == "base" => {
-                    Some(Resolution::Static(BindingTarget::Base))
-                }
-                _ => Some(Resolution::OpenDynamic(OpenReason::MissingPackage {
-                    package: reference.package.clone(),
-                    binding: None,
-                })),
-            };
-            if let Some(resolved) = resolved {
-                self.observe_value_classes(
-                    site,
-                    expression,
-                    &reference.symbol,
-                    &resolved,
-                    reference.span,
-                );
-            }
             let platform_value = match reference.package.as_str() {
                 "base" => Some(BindingTarget::Base),
                 "methods" | "stats" | "utils" => {
@@ -1269,7 +1025,6 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 let invocation = self.invocation_of(site, parsed, expression, call, |_| true)?;
                 self.record_use(callable, Some(invocation))?;
             }
-            self.observe_call_classes(site, expression, call)?;
             self.retain_lexical_s3_methods(site, expression, call)?;
             if matches!(call.callee.as_str(), "UseMethod" | "NextMethod")
                 && self
@@ -1682,31 +1437,16 @@ impl<P: PackageProvider> AnalyzerState<P> {
             Resolution::Static(BindingTarget::Namespace {
                 package: owner,
                 binding: target_binding,
-            }) => {
-                if effect.value_may_be_text {
-                    self.reflection.lock().replace_with_possible_text(
-                        owner,
-                        target_binding.clone(),
-                        ProcessObservation {
-                            node: from,
-                            package,
-                            binding: binding.to_owned(),
-                            operation: format!("{target_binding} <<- ..."),
-                            span: effect.span.in_source(source_id),
-                        },
-                    );
-                }
-                self.require_at(
-                    from,
-                    Need::Binding {
-                        package: owner,
-                        binding: target_binding.clone(),
-                    },
-                    EdgeKind::Effect,
-                    format!("superassignment mutates enclosing binding `{target_binding}`"),
-                    Some(effect.span.in_source(source_id)),
-                );
-            }
+            }) => self.require_at(
+                from,
+                Need::Binding {
+                    package: owner,
+                    binding: target_binding.clone(),
+                },
+                EdgeKind::Effect,
+                format!("superassignment mutates enclosing binding `{target_binding}`"),
+                Some(effect.span.in_source(source_id)),
+            ),
             Resolution::Static(BindingTarget::Private {
                 package: owner,
                 environment,
@@ -1734,11 +1474,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     operation,
                     span: span.clone(),
                 };
-                let mut reflection = self.reflection.lock();
-                reflection
-                    .process_observations
-                    .push(observation("<<-".to_owned()));
-                reflection.writes_past_namespaces.push(WritePastNamespaces {
+                self.reflection.lock().writes_past_namespaces.push(WritePastNamespaces {
                     name: target.as_str().into(),
                     observation: observation(format!(
                         "superassignment target `{target}` is also a binding of a Linked package"
@@ -1758,59 +1494,6 @@ impl<P: PackageProvider> AnalyzerState<P> {
         }
         Ok(())
     }
-}
-
-fn exposes_own_frame(expression: &ParsedExpression) -> bool {
-    expression
-        .calls
-        .iter()
-        .any(|call| match call.callee.as_str() {
-            "environment" => match call.arguments.first() {
-                Some(argument) => {
-                    !matches!(argument.value, Some(StaticArg::Symbol(_)))
-                        || argument.binding.is_some()
-                }
-                None => true,
-            },
-            "as.environment" | "eval" | "evalq" | "local" | "parent.frame" | "pos.to.env"
-            | "sys.frame" | "sys.frames" | "sys.function" | "with" | "within" => true,
-            _ => false,
-        })
-}
-
-fn registers_extraction_method(expression: &ParsedExpression) -> bool {
-    let registers =
-        |name: &str| matches!(name, "registerS3method" | "registerS3methods" | ".S3method");
-    let extracts = |call: &CallSite| {
-        let (formals, generic): (&[&str], &str) = match call.callee.as_str() {
-            "registerS3method" => (&["genname", "class", "method", "envir"], "genname"),
-            ".S3method" => (&["generic", "class", "method"], "generic"),
-            _ => return true,
-        };
-        match matched_static_arg(call, formals, generic) {
-            Some(StaticArg::String(generic)) => matches!(generic.as_str(), "$" | "[["),
-            _ => true,
-        }
-    };
-    let mentions = expression
-        .references
-        .iter()
-        .map(|reference| (reference.name.as_str(), reference.span.start))
-        .chain(
-            expression
-                .package_refs
-                .iter()
-                .map(|reference| (reference.symbol.as_str(), reference.span.start)),
-        );
-    mentions
-        .filter(|(name, _)| registers(name))
-        .any(|(name, start)| {
-            expression
-                .calls
-                .starting_at(start)
-                .find(|call| call.callee.as_str() == name)
-                .is_none_or(extracts)
-        })
 }
 
 fn is_r_constant(name: &str) -> bool {
@@ -1871,16 +1554,4 @@ fn is_applied_to_elements(expression: &ParsedExpression, function: TextRange) ->
                 .iter()
                 .any(|argument| argument.span == Some(function))
     })
-}
-
-pub(super) fn writes_only_its_environment(call: &CallSite) -> bool {
-    const FORMALS: &[&str] = &["x", "value", "pos", "envir", "inherits", "immediate"];
-    let passes_dots = call.arguments.iter().any(|argument| {
-        matches!(&argument.value, Some(StaticArg::Symbol(name)) if name.as_str() == "...")
-    });
-    !passes_dots
-        && match matched_arg_index(call, FORMALS, "inherits") {
-            Some(index) => matches!(call.static_arg(index), Some(StaticArg::Logical(false))),
-            None => call.arguments.len() < 5,
-        }
 }

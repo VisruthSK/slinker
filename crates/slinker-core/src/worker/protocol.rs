@@ -1,9 +1,10 @@
 use crate::ir::ObjectStep;
 use crate::package::{
-    BindingImage, BindingName, CallableObservation, DataSetId, DataStorage, DatasetName, Digest,
-    EnvironmentLabel, ExportMap, ImportSpec, NativeComponent, ObjectIssue, PackageName,
-    PrivateEnvironmentImage, S3Registration, S4Directives,
+    BindingImage, BindingName, CallableObservation, ConstantCall, DataSetId, DataStorage,
+    DatasetName, Digest, EnvironmentLabel, Evaluation, ExportMap, ImportSpec, NativeComponent,
+    ObjectIssue, PackageName, PrivateEnvironmentImage, S3Registration, S4Directives,
 };
+use crate::{Target, TargetEnvironment};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
@@ -98,7 +99,28 @@ pub struct WorkerTarget {
     pub libraries: Vec<PathBuf>,
     pub base_bindings: Vec<BindingName>,
     pub base_values: Vec<BindingName>,
+    pub base_generics: Vec<BindingName>,
+    pub folded_by_the_compiler: Vec<BindingName>,
     pub compiler_names: Vec<BindingName>,
+}
+
+impl From<WorkerTarget> for TargetEnvironment {
+    fn from(target: WorkerTarget) -> Self {
+        Self {
+            r_home: target.r_home,
+            target: Target {
+                r_version: target.r_version,
+                os: target.os,
+                arch: target.arch,
+            },
+            libraries: target.libraries,
+            base_bindings: target.base_bindings.into_iter().collect(),
+            base_values: target.base_values.into_iter().collect(),
+            base_generics: target.base_generics.into_iter().collect(),
+            folded_by_the_compiler: target.folded_by_the_compiler.into_iter().collect(),
+            compiler_names: target.compiler_names.into_iter().collect(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -120,9 +142,7 @@ pub struct WorkerPackageIndex {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct WorkerBinding {
-    pub package_name: PackageName,
-    pub package_version: String,
-    pub image_fingerprint: Digest,
+    pub package: Option<WorkerPackageIdentity>,
     pub binding: BindingImage,
     pub private_environments: HashMap<EnvironmentLabel, PrivateEnvironmentImage>,
     #[serde(default)]
@@ -163,12 +183,12 @@ pub enum WorkerRequest {
     },
     Binding {
         request_id: u64,
-        package: PackageSpec,
+        package: Option<PackageSpec>,
         name: BindingName,
     },
     BindingBatch {
         request_id: u64,
-        package: PackageSpec,
+        package: Option<PackageSpec>,
         names: Vec<BindingName>,
     },
     ObserveCallable {
@@ -191,6 +211,10 @@ pub enum WorkerRequest {
         request_id: u64,
         namespaces: Vec<NamespaceImageSpec>,
         payloads: Vec<PayloadSpec>,
+    },
+    Evaluate {
+        request_id: u64,
+        calls: Vec<ConstantCall>,
     },
     ValidateSyntax {
         request_id: u64,
@@ -256,6 +280,10 @@ pub enum WorkerResponse {
         request_id: u64,
         serialization: PayloadSerialization,
     },
+    Evaluated {
+        request_id: u64,
+        results: Vec<Evaluation>,
+    },
     SyntaxValidation {
         request_id: u64,
         accepted: bool,
@@ -284,6 +312,7 @@ impl WorkerResponse {
             | Self::DataLibrary { request_id, .. }
             | Self::DatasetInspection { request_id, .. }
             | Self::Payloads { request_id, .. }
+            | Self::Evaluated { request_id, .. }
             | Self::SyntaxValidation { request_id, .. }
             | Self::NormalizedSyntax { request_id, .. } => Some(*request_id),
             Self::Hello { .. } | Self::Error { .. } | Self::Shutdown => None,
@@ -295,11 +324,11 @@ impl WorkerRequest {
     pub(crate) fn images(&self) -> Vec<&PackageSpec> {
         match self {
             Self::PackageIndex { package, .. }
-            | Self::Binding { package, .. }
-            | Self::BindingBatch { package, .. }
             | Self::InspectDataset { package, .. }
             | Self::DataLibrary { package, .. } => vec![package],
-            Self::ObserveCallable { package, .. } => package.iter().collect(),
+            Self::Binding { package, .. }
+            | Self::BindingBatch { package, .. }
+            | Self::ObserveCallable { package, .. } => package.iter().collect(),
             Self::RegisterImages { packages, .. } => packages.iter().collect(),
             Self::SerializePayloads {
                 namespaces,
@@ -326,6 +355,7 @@ impl WorkerRequest {
             | Self::ObserveCallable { request_id, .. }
             | Self::DataLibrary { request_id, .. }
             | Self::SerializePayloads { request_id, .. }
+            | Self::Evaluate { request_id, .. }
             | Self::ValidateSyntax { request_id, .. }
             | Self::NormalizeSyntax { request_id, .. }
             | Self::VerifyRelocation { request_id, .. } => Some(*request_id),

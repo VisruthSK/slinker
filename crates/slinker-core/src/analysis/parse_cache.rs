@@ -1,5 +1,5 @@
 use crate::package::{Digest, PackageId};
-use crate::syntax::{ParsedRFile, SourceId, SourceKey, Sources};
+use crate::syntax::{IdempotentFunction, ParsedRFile, SourceId, SourceKey, Sources};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -22,6 +22,18 @@ pub(super) struct ParseCache {
 impl ParseCache {
     pub(super) fn state(&self, key: &ParseKey) -> Option<&ParseState> {
         self.states.get(key)
+    }
+
+    pub(super) fn idempotent_functions(
+        &self,
+    ) -> impl Iterator<Item = (&ParseKey, &IdempotentFunction)> {
+        self.states.iter().flat_map(|(key, state)| {
+            let declared = match state {
+                ParseState::Parsed(parsed) => parsed.idempotent.as_slice(),
+                ParseState::Blocked => &[],
+            };
+            declared.iter().map(move |function| (key, function))
+        })
     }
 
     pub(super) fn register(&mut self, key: ParseKey, package: &str, text: &Arc<str>) -> SourceId {

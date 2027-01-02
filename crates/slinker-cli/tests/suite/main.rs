@@ -31,6 +31,7 @@ mod known_callees;
 mod load_hooks;
 mod load_members;
 mod load_methods;
+mod load_traces;
 mod native_soundness;
 mod non_function_callees;
 mod package_questions;

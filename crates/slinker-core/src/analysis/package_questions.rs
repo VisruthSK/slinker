@@ -1,5 +1,4 @@
 use super::arguments::matched_static_arg;
-use super::reflection::ProcessObservation;
 use super::relocation::PendingRelocation;
 use super::s3::CallableId;
 use super::state::{AnalyzerState, ParsedSite, SettledProgram};
@@ -248,18 +247,6 @@ impl<P: PackageProvider> AnalyzerState<P> {
             }
             if linked.is_empty() {
                 continue;
-            }
-            if asked.question != PackageQuestion::Version {
-                self.reflection
-                    .lock()
-                    .process_observations
-                    .push(ProcessObservation {
-                        node: asked.node,
-                        package: asked.package,
-                        binding: asked.binding.clone(),
-                        operation: asked.call.callee.as_str().into(),
-                        span,
-                    });
             }
             self.relocations
                 .lock()

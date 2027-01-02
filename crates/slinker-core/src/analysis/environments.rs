@@ -1,10 +1,9 @@
 use super::arguments::{MatchScope, match_arguments};
 use super::invocation::{InvocationModel, OwnFormal};
-use super::reflection::ProcessObservation;
 use super::s3::{CallableId, callable_target};
 use super::state::{AnalyzerState, ParsedSite};
 use crate::Result;
-use crate::analysis::{Need, NodeId};
+use crate::analysis::Need;
 use crate::package::{Atom, PackageId, PackageProvider};
 use crate::syntax::{
     CallArgument, CallId, CallSite, CalledFunction, CalleeKind, EnvironmentOrigins, FunctionOrigin,
@@ -20,7 +19,6 @@ pub(super) struct EnvironmentModel {
 }
 
 struct FunctionEnvironments {
-    node: NodeId,
     package: PackageId,
     binding: String,
     formals: Vec<String>,
@@ -32,7 +30,6 @@ struct FunctionEnvironments {
 }
 
 struct Write {
-    operation: Atom,
     names: Vec<WrittenName>,
     span: Span,
     sources: Sources,
@@ -69,7 +66,6 @@ enum Frame {
 #[derive(Clone, Default)]
 struct Reach {
     frames: BTreeSet<Frame>,
-    is_global: bool,
 }
 
 impl Reach {
@@ -78,20 +74,17 @@ impl Reach {
         let caller = origins.is_caller.then_some(Frame::CallerOf(source));
         Self {
             frames: own.into_iter().chain(caller).collect(),
-            is_global: origins.is_global,
         }
     }
 
     fn absorb(&mut self, other: &Self) -> bool {
         let known = self.frames.len();
         self.frames.extend(&other.frames);
-        let widened = self.frames.len() > known || other.is_global && !self.is_global;
-        self.is_global |= other.is_global;
-        widened
+        self.frames.len() > known
     }
 
     fn is_empty(&self) -> bool {
-        self.frames.is_empty() && !self.is_global
+        self.frames.is_empty()
     }
 }
 
@@ -361,7 +354,6 @@ impl<P: PackageProvider> AnalyzerState<P> {
                 continue;
             }
             written.push(Write {
-                operation: write.operation.clone(),
                 names: write.names.clone(),
                 span: write.span.in_source(site.source),
                 sources: self.environment_sources(site, &mut call_flows, &write.origins)?,
@@ -436,7 +428,6 @@ impl<P: PackageProvider> AnalyzerState<P> {
             .lock()
             .functions
             .push(FunctionEnvironments {
-                node: site.node,
                 package: site.package,
                 binding: site.binding.into(),
                 formals: expression
@@ -531,18 +522,6 @@ impl<P: PackageProvider> AnalyzerState<P> {
                     for frame in reach.frames {
                         written.entry(frame).or_default().extend(names.clone());
                     }
-                }
-                if reach.is_global {
-                    self.reflection
-                        .lock()
-                        .process_observations
-                        .push(ProcessObservation {
-                            node: function.node,
-                            package: function.package,
-                            binding: function.binding.clone(),
-                            operation: write.operation.as_str().into(),
-                            span: write.span.clone(),
-                        });
                 }
             }
         }

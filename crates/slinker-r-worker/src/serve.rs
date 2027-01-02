@@ -20,10 +20,10 @@ impl RequestContext {
     fn of(request: &WorkerRequest) -> Self {
         let (package, binding) = match request {
             WorkerRequest::PackageIndex { package, .. }
-            | WorkerRequest::DataLibrary { package, .. }
-            | WorkerRequest::BindingBatch { package, .. } => (Some(package), None),
-            WorkerRequest::Binding { package, name, .. } => (Some(package), Some(name.clone())),
-            WorkerRequest::ObserveCallable { package, name, .. } => {
+            | WorkerRequest::DataLibrary { package, .. } => (Some(package), None),
+            WorkerRequest::BindingBatch { package, .. } => (package.as_ref(), None),
+            WorkerRequest::Binding { package, name, .. }
+            | WorkerRequest::ObserveCallable { package, name, .. } => {
                 (package.as_ref(), Some(name.clone()))
             }
             _ => (None, None),

@@ -1,17 +1,17 @@
 use super::runtime::DelayedBinding;
+use super::value::ValueReader;
 use super::{InspectionError, InspectionResult};
 use harp::RFunctionExt;
 use harp::environment_iter::BindingValue;
 use harp::object::RObject;
 use slinker_core::package::{
     BindingImage, BindingName, BindingOrigin, BindingRepresentation, ClassName, ClosureSource,
-    EmbeddedClosureSource, EmbeddedEnvironmentRef, EnvironmentLabel, HeldClasses, MemberPath,
-    MemberStep, ObjectImage, ObjectIssue, ObjectIssueKind, ObjectKind, PrivateBindingImage,
-    PrivateEnvironmentImage, UnsupportedObject,
+    EmbeddedClosureSource, EmbeddedEnvironmentRef, EnvironmentLabel, MemberPath, MemberStep,
+    ObjectImage, ObjectIssue, ObjectIssueKind, ObjectKind, PrivateBindingImage,
+    PrivateEnvironmentImage, StoredValue, UnsupportedObject,
 };
 use slinker_core::worker::protocol::{NormalizedSource, WorkerNormalization};
-use std::collections::{BTreeMap, HashMap, HashSet};
-use std::num::NonZeroUsize;
+use std::collections::{HashMap, HashSet};
 
 const MAX_DEPTH: usize = 128;
 
@@ -378,14 +378,19 @@ impl<'a> ObjectScanner<'a> {
         let mut image =
             self.scan_value(object.sexp, &MemberPath::root(), Site::Binding(name), 0)?;
         image.representation = representation;
+        image.value = self.stored_value(object.sexp)?;
         image.classes = object
             .class()?
             .unwrap_or_default()
             .into_iter()
             .map(ClassName::from)
             .collect();
-        image.uniquely_named_closures = uniquely_named_closures(&object);
         Ok(image)
+    }
+
+    fn stored_value(&mut self, value: libr::SEXP) -> InspectionResult<StoredValue> {
+        let mut label_of = |environment| self.environment_ref(environment).map(Some);
+        ValueReader::new(&mut label_of).read(value)
     }
 
     fn scan_value(
@@ -416,7 +421,6 @@ impl<'a> ObjectScanner<'a> {
             image.issues = altrep_issues(path, &harp::utils::r_altrep_class(value));
         }
         if RObject::view(value).is_s4() {
-            image.held_classes = HeldClasses::Unknown;
             image.holds_s4 = true;
         }
         let mut parsed_code = false;
@@ -460,12 +464,7 @@ impl<'a> ObjectScanner<'a> {
             if parsed_code && matches!(step, MemberStep::Formals | MemberStep::Body) {
                 continue;
             }
-            if let MemberStep::Attribute { name, .. } = &step {
-                image.has_attributes = true;
-                if &**name == "class" {
-                    image.held_classes.absorb(classes_named_by(child));
-                }
-            }
+            image.has_attributes |= matches!(step, MemberStep::Attribute { .. });
             let member = self.scan_value(child, &path.child(step), Site::Member, depth + 1)?;
             image.absorb_members(member);
         }
@@ -623,35 +622,6 @@ impl<'a> ObjectScanner<'a> {
         );
         Ok(())
     }
-}
-
-fn classes_named_by(attribute: libr::SEXP) -> HeldClasses {
-    match Vec::<String>::try_from(RObject::view(attribute)) {
-        Ok(classes) => HeldClasses::Known(classes.into_iter().map(ClassName::from).collect()),
-        Err(_) => HeldClasses::Unknown,
-    }
-}
-
-fn uniquely_named_closures(object: &RObject) -> BTreeMap<BindingName, NonZeroUsize> {
-    if harp::utils::r_typeof(object.sexp) != libr::VECSXP || object.is_s4() || object.is_altrep() {
-        return BTreeMap::new();
-    }
-    let names = object.names().unwrap_or_default();
-    let mut uses = HashMap::<&str, usize>::new();
-    for name in names.iter().flatten() {
-        *uses.entry(name).or_default() += 1;
-    }
-    names
-        .iter()
-        .zip(0..harp::object::r_length(object.sexp))
-        .filter_map(|(name, index)| {
-            let name = name.as_deref().filter(|name| !name.is_empty())?;
-            let is_closure =
-                harp::utils::r_typeof(harp::object::list_get(object.sexp, index)) == libr::CLOSXP;
-            let position = NonZeroUsize::new(usize::try_from(index).ok()?.checked_add(1)?)?;
-            (is_closure && uses[name] == 1).then(|| (BindingName::from(name), position))
-        })
-        .collect()
 }
 
 fn member_issue(path: &MemberPath, kind: ObjectIssueKind, detail: &str) -> ObjectIssue {

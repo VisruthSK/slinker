@@ -24,18 +24,18 @@ fn stale_protocol_files_do_not_block_worker_startup() {
 fn worker_crash_context_identifies_exact_binding_request() {
     let request = WorkerRequest::Binding {
         request_id: 41,
-        package: PackageSpec {
+        package: Some(PackageSpec {
             name: "fixture".into(),
             version: "1.0.0".into(),
             image_fingerprint: "abc123".into(),
             root: "fixture".into(),
-        },
+        }),
         name: "bad".into(),
     };
 
     assert_eq!(
         request_context(&request),
-        "request 41 binding fixture::bad 1.0.0 abc123"
+        "request 41 binding bad of fixture 1.0.0 abc123"
     );
 }
 

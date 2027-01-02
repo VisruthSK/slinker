@@ -1,16 +1,17 @@
+mod fixed;
 mod library;
 mod r_functions;
 
 use crate::analysis::s4::class_named_by;
 use crate::package::{
-    BindingName, NativeFacts, NativeObstacle, NativeSafety, PackageName, SymbolName,
+    BindingName, FixedObject, NativeFacts, NativeObstacle, NativeSafety, PackageName, SymbolName,
 };
 use crate::{Error, Result, Target, TargetEnvironment};
 use aho_corasick::AhoCorasick;
 use library::{CompiledLibrary, Import, ImportedSymbol};
 use object::BinaryFormat;
 use r_functions::{AuditedFunctions, Behavior};
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -301,6 +302,34 @@ fn file_name(path: &Path) -> String {
         .unwrap_or(path.as_os_str())
         .to_string_lossy()
         .into_owned()
+}
+
+pub(crate) fn fixed_results(library: &Path) -> BTreeMap<SymbolName, FixedObject> {
+    std::fs::read(library)
+        .map_err(|error| error.to_string())
+        .and_then(|data| fixed::fixed_results(&data))
+        .unwrap_or_default()
+}
+
+pub(crate) fn names_in_code(
+    library: &Path,
+    mut names: BTreeSet<BindingName>,
+) -> Result<BTreeSet<BindingName>> {
+    names.insert("return".into());
+    names.remove("");
+    let names = names.into_iter().collect::<Vec<_>>();
+    let search = search_for(
+        &names
+            .iter()
+            .map(|name| format!("{name}\0"))
+            .collect::<Vec<_>>(),
+    )?;
+    let data = read(library).map_or_else(|_| Vec::new(), |library| library.loaded_data);
+    Ok(data
+        .iter()
+        .flat_map(|segment| search.find_overlapping_iter(segment))
+        .map(|matched| names[matched.pattern().as_usize()].clone())
+        .collect())
 }
 
 fn read(path: &Path) -> std::result::Result<CompiledLibrary, NativeObstacle> {

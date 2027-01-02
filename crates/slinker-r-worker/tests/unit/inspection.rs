@@ -2,24 +2,30 @@ use crate::protocol::*;
 use crate::runtime::WorkerRuntime;
 use crate::scan::ObjectScanner;
 use crate::serve::write_response;
+use crate::value::ValueReader;
 use crate::*;
 use harp::RFunctionExt;
+use slinker_core::TargetEnvironment;
 use slinker_core::package::BindingName;
 use slinker_core::package::BindingOrigin;
 use slinker_core::package::BindingRepresentation;
 use slinker_core::package::EnvironmentLabel;
+use slinker_core::package::{
+    Atom, BaseFunctionKind, ConstantArgument, ConstantCall, Evaluation, KnownValue, StoredValue,
+    ValueData,
+};
 use std::collections::{HashMap, HashSet};
 
 #[test]
 fn protocol_round_trips_binding_request() {
     let request = WorkerRequest::Binding {
         request_id: 7,
-        package: PackageSpec {
+        package: Some(PackageSpec {
             name: "fixture".into(),
             version: "1.0.0".into(),
             image_fingerprint: "image".into(),
             root: "/tmp/fixture".into(),
-        },
+        }),
         name: "foo".into(),
     };
     let json = serde_json::to_string(&request).unwrap();
@@ -272,8 +278,166 @@ fn harp_inspection_preserves_lazy_active_altrep_and_private_state() {
         initial_target.libraries
     );
     payload_identity_stays_within_one_bundle(&mut runtime, &package, &fixture_temp);
+    stored_values_keep_what_r_holds();
+    constant_calls_answer_as_r_does(&runtime.target().expect("target").into());
     drop(runtime);
     std::fs::remove_dir_all(fixture_temp).expect("remove installed fixture");
+}
+
+fn stored_values_keep_what_r_holds() {
+    let read = |code: &str| {
+        let value = harp::parse_eval_base(code).expect(code);
+        let mut label_of = |_| Ok(Some(EnvironmentLabel::private("somewhere")));
+        ValueReader::new(&mut label_of)
+            .read(value.sexp)
+            .expect(code)
+    };
+    let known = |code: &str| read(code).known().expect(code).clone();
+    assert_eq!(known("NULL"), KnownValue::null());
+    assert_eq!(
+        known("c(TRUE, NA)").data,
+        ValueData::Logical(vec![Some(true), None])
+    );
+    assert_eq!(
+        known("1:3").data,
+        ValueData::Integer(vec![Some(1), Some(2), Some(3)])
+    );
+    assert_eq!(
+        known("c('a', NA)").data,
+        ValueData::Character(vec![Some("a".into()), None])
+    );
+    assert!(matches!(known("NA_real_").data, ValueData::Double(bits) if bits[0].is_missing()));
+    assert!(matches!(known("NaN").data, ValueData::Double(bits) if !bits[0].is_missing()));
+    assert_eq!(
+        known("quote(f(x, 1))").data,
+        ValueData::Code("f(x, 1)".into())
+    );
+    assert_eq!(known("quote(x)").data, ValueData::Symbol("x".into()));
+    assert_eq!(known("base::`[[`").data, ValueData::Primitive("[[".into()));
+    let list = known("structure(list(a = 1L, function() 1, emptyenv()), class = 'k')");
+    assert_eq!(list.classes(), Some(vec!["k".into()]));
+    let ValueData::List(parts) = &list.data else {
+        panic!("a list is stored as {:?}", list.data);
+    };
+    assert!(matches!(
+        &parts[1].known().expect("function").data,
+        ValueData::Function(path) if !path.is_root()
+    ));
+    assert!(matches!(
+        &parts[2].known().expect("environment").data,
+        ValueData::Environment(_)
+    ));
+    let long = known("list(short = 1L, long = structure(as.integer(rep(1, 300)), class = 'k'))");
+    let ValueData::List(parts) = &long.data else {
+        panic!("a list is stored as {:?}", long.data);
+    };
+    assert!(parts[0].known().is_some());
+    let unsent = parts[1].known().expect("vector");
+    assert_eq!(unsent.data, ValueData::UnsentVector);
+    assert_eq!(unsent.classes(), Some(vec!["k".into()]));
+    assert_eq!(known("'\\u00e9'").data, ValueData::UnsentVector);
+    let options = known("pairlist(width = 80L, 2L)");
+    assert_eq!(
+        options.attribute("names").and_then(StoredValue::known),
+        Some(&KnownValue::plain(ValueData::Character(vec![
+            Some("width".into()),
+            Some("".into())
+        ])))
+    );
+}
+
+fn constant_calls_answer_as_r_does(target: &TargetEnvironment) {
+    let argument = |name: Option<&str>, code: Option<&str>| ConstantArgument {
+        name: name.map(Atom::from),
+        value: code.map(|code| {
+            let value = harp::parse_eval_base(code).expect(code);
+            let mut label_of = |_| Ok(None);
+            ValueReader::new(&mut label_of)
+                .read(value.sexp)
+                .expect(code)
+                .known()
+                .expect(code)
+                .clone()
+        }),
+    };
+    let ask = |kind, function: &str, arguments| {
+        ConstantCall::new(target, kind, function, arguments)
+            .map(|call| crate::value::evaluate(&call).expect("evaluate a constant call"))
+    };
+    let answer = |function: &str, arguments| ask(BaseFunctionKind::Primitive, function, arguments);
+    let value = |code: &str| {
+        let argument = argument(None, Some(code));
+        Some(Evaluation::Value(StoredValue::Known(
+            argument.value.expect(code),
+        )))
+    };
+    let frame = "data.frame(a = 1:2, b = c('x', 'y'))";
+    assert_eq!(
+        answer(
+            "[",
+            vec![
+                argument(None, Some(frame)),
+                argument(None, Some("2L")),
+                argument(None, None),
+            ]
+        ),
+        value("data.frame(a = 1:2, b = c('x', 'y'))[2L, ]")
+    );
+    assert_eq!(
+        answer(
+            "attr",
+            vec![argument(None, Some(frame)), argument(None, Some("'class'"))]
+        ),
+        value("'data.frame'")
+    );
+    assert_eq!(
+        answer("as.integer", vec![argument(None, Some("3000000000"))]),
+        Some(Evaluation::Warns)
+    );
+    assert_eq!(
+        answer(
+            "[[",
+            vec![argument(None, Some("list(1L)")), argument(None, Some("5L"))]
+        ),
+        Some(Evaluation::Fails)
+    );
+    for (pattern, fixed, depends_on_the_locale) in [
+        ("^a.c$", false, false),
+        ("[[:alpha:]]", false, true),
+        ("[a-z]", false, true),
+        ("\\\\w", false, true),
+        ("[[:alpha:]]", true, false),
+    ] {
+        let fixed = if fixed { "TRUE" } else { "FALSE" };
+        let pattern = format!("'{pattern}'");
+        let arguments = [
+            &pattern, "'abc'", "FALSE", "FALSE", "FALSE", fixed, "FALSE", "FALSE",
+        ]
+        .map(|code| argument(None, Some(code)))
+        .into();
+        assert_eq!(
+            ask(BaseFunctionKind::Internal, "grepl", arguments).is_none(),
+            depends_on_the_locale,
+            "{pattern}"
+        );
+    }
+    assert_eq!(
+        answer(
+            "<",
+            vec![argument(None, Some("'a'")), argument(None, Some("'b'"))]
+        ),
+        None
+    );
+    assert_eq!(
+        answer(
+            "names",
+            vec![argument(
+                None,
+                Some("structure(list(a = 1L), class = 'package_class')")
+            )]
+        ),
+        None
+    );
 }
 
 fn payload_identity_stays_within_one_bundle(

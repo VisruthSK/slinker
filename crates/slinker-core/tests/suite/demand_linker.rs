@@ -3,13 +3,13 @@ use slinker_core::analysis::{
 };
 use slinker_core::package::{
     BindingImage, BindingName, BindingOrigin, BindingRepresentation, CallableObservation,
-    CanonicalSyntax, ClosureSource, DatasetName, Digest, DispatchObservation, DispatchSubject,
-    EmbeddedClosureSource, ExportMap, GenericName, ImportBinding, ImportSpec, InstalledPackage,
-    LifecycleMetadata, NativeComponent, NativeFacts, NativeLibrary, NativeRegistration,
-    NativeRoutineSummary, NativeSafety, NativeSymbolBinding, ObjectImage, ObjectIssue, ObjectKind,
-    PackageData, PackageIdentity, PackageImage, PackageIndex, PackageLocation, PackageProvider,
-    PackageResolver, PrivateBindingImage, PrivateEnvironmentImage, S3Registration,
-    SyntaxValidation,
+    CanonicalSyntax, ClosureSource, ConstantCall, DatasetName, Digest, DispatchObservation,
+    DispatchSubject, EmbeddedClosureSource, Evaluation, ExportMap, GenericName, ImportBinding,
+    ImportSpec, InstalledPackage, LifecycleMetadata, NativeComponent, NativeFacts, NativeLibrary,
+    NativeRegistration, NativeRoutineSummary, NativeSafety, NativeSymbolBinding, ObjectImage,
+    ObjectIssue, ObjectKind, PackageData, PackageIdentity, PackageImage, PackageIndex,
+    PackageLocation, PackageProvider, PackageResolver, PrivateBindingImage,
+    PrivateEnvironmentImage, S3Registration, SyntaxValidation,
 };
 use slinker_core::package::{EnvironmentLabel, MemberPath, ObjectIssueKind, UnsupportedObject};
 use slinker_core::{Description, Error, Result, Target, TargetEnvironment};
@@ -47,6 +47,8 @@ impl FakeProvider {
                 },
                 libraries: Vec::new(),
                 base_values: Default::default(),
+                base_generics: Default::default(),
+                folded_by_the_compiler: Default::default(),
                 compiler_names: Default::default(),
                 base_bindings: [
                     "library",
@@ -225,6 +227,17 @@ impl PackageProvider for FakeProvider {
             exposes_arguments: !generics.is_empty(),
             dispatch: DispatchObservation::from_generics(generics),
         })
+    }
+
+    fn base_binding(&self, name: &str) -> Result<Arc<ObjectImage>> {
+        Err(Error::Analysis(format!("missing fake base binding {name}")))
+    }
+
+    fn evaluate(&self, call: &ConstantCall) -> Result<Evaluation> {
+        Err(Error::Analysis(format!(
+            "missing fake answer to {}",
+            call.function()
+        )))
     }
 
     fn validate_syntax(&self, _source: &str) -> Result<SyntaxValidation> {
@@ -422,6 +435,8 @@ fn test_target() -> TargetEnvironment {
         libraries: Vec::new(),
         base_bindings: Default::default(),
         base_values: Default::default(),
+        base_generics: Default::default(),
+        folded_by_the_compiler: Default::default(),
         compiler_names: Default::default(),
     }
 }
@@ -1494,6 +1509,8 @@ fn registered_native_symbol_is_not_an_unresolved_r_binding() {
                 symbol: "root_f".into(),
             }],
             library: NativeLibrary::Missing,
+            fixed_results: Default::default(),
+            names_in_code: Default::default(),
             safety: NativeSafety::Safe(NativeFacts {
                 callbacks: Vec::new(),
                 returned_classes: None,
@@ -1521,6 +1538,8 @@ fn opaque_registered_component() -> NativeComponent {
         }),
         symbols: Vec::new(),
         library: NativeLibrary::Missing,
+        fixed_results: Default::default(),
+        names_in_code: Default::default(),
         safety: NativeSafety::Unproven(Vec::new()),
     }
 }
@@ -1682,6 +1701,8 @@ fn string_native_selector_matches_routine_symbol_not_r_binding() {
             symbol: "root_f".into(),
         }],
         library: NativeLibrary::Missing,
+        fixed_results: Default::default(),
+        names_in_code: Default::default(),
         safety: NativeSafety::Safe(NativeFacts {
             callbacks: Vec::new(),
             returned_classes: None,
@@ -1724,6 +1745,8 @@ fn string_native_selector_matches_routine_symbol_not_r_binding() {
             symbol: "root_f".into(),
         }],
         library: NativeLibrary::Missing,
+        fixed_results: Default::default(),
+        names_in_code: Default::default(),
         safety: NativeSafety::Safe(NativeFacts {
             callbacks: Vec::new(),
             returned_classes: None,
@@ -1763,6 +1786,8 @@ fn registered_native_symbol_can_be_assigned_into_namespace_state() {
             symbol: "root_tick".into(),
         }],
         library: NativeLibrary::Missing,
+        fixed_results: Default::default(),
+        names_in_code: Default::default(),
         safety: NativeSafety::Safe(NativeFacts {
             callbacks: Vec::new(),
             returned_classes: None,
@@ -1806,6 +1831,8 @@ fn opaque_registration_without_symbol_facts_still_blocks_onload() {
         }),
         symbols: Vec::new(),
         library: NativeLibrary::Missing,
+        fixed_results: Default::default(),
+        names_in_code: Default::default(),
         safety: NativeSafety::Unproven(Vec::new()),
     }])
     .build();
@@ -1842,6 +1869,8 @@ fn native_activation_keeps_component_without_widening_r_bindings() {
         registration: None,
         symbols: Vec::new(),
         library: NativeLibrary::Missing,
+        fixed_results: Default::default(),
+        names_in_code: Default::default(),
         safety: NativeSafety::Safe(NativeFacts {
             callbacks: Vec::new(),
             returned_classes: None,
@@ -1876,6 +1905,8 @@ fn known_native_callback_adds_binding_edge() {
         registration: None,
         symbols: Vec::new(),
         library: NativeLibrary::Missing,
+        fixed_results: Default::default(),
+        names_in_code: Default::default(),
         safety: NativeSafety::Safe(NativeFacts {
             callbacks: vec!["callback".into()],
             returned_classes: None,
@@ -1924,6 +1955,8 @@ fn declared_callables_link_a_native_callback_parameter() {
                 symbol: "root_a".into(),
             }],
             library: NativeLibrary::Missing,
+            fixed_results: Default::default(),
+            names_in_code: Default::default(),
             safety: NativeSafety::Summarized(vec![NativeRoutineSummary {
                 selector: "root_a".into(),
                 callback_arguments: vec![2],
@@ -2003,6 +2036,8 @@ fn native_callback_argument_summary_adds_a_targeted_call_site_edge() {
             symbol: "root_a".into(),
         }],
         library: NativeLibrary::Missing,
+        fixed_results: Default::default(),
+        names_in_code: Default::default(),
         safety: NativeSafety::Summarized(vec![NativeRoutineSummary {
             selector: "root_a".into(),
             callback_arguments: vec![2],
@@ -2058,6 +2093,8 @@ fn native_summary_accepts_oak_proven_local_closure_callback() {
             symbol: "root_a".into(),
         }],
         library: NativeLibrary::Missing,
+        fixed_results: Default::default(),
+        names_in_code: Default::default(),
         safety: NativeSafety::Summarized(vec![NativeRoutineSummary {
             selector: "root_a".into(),
             callback_arguments: vec![1],
@@ -2114,6 +2151,8 @@ fn native_callback_positions_ignore_named_package_and_match_named_selector() {
             symbol: "root_a".into(),
         }],
         library: NativeLibrary::Missing,
+        fixed_results: Default::default(),
+        names_in_code: Default::default(),
         safety: NativeSafety::Summarized(vec![NativeRoutineSummary {
             selector: "root_a".into(),
             callback_arguments: vec![2],
@@ -2153,6 +2192,8 @@ fn summarized_native_callbacks_are_not_global_component_roots() {
             symbol: "root_a".into(),
         }],
         library: NativeLibrary::Missing,
+        fixed_results: Default::default(),
+        names_in_code: Default::default(),
         safety: NativeSafety::Summarized(vec![NativeRoutineSummary {
             selector: "root_a".into(),
             callback_arguments: vec![2],
@@ -2180,6 +2221,8 @@ fn missing_native_routine_summary_is_an_effect_blocker_not_lookup_failure() {
                 symbol: "root_a".into(),
             }],
             library: NativeLibrary::Missing,
+            fixed_results: Default::default(),
+            names_in_code: Default::default(),
             safety: NativeSafety::Summarized(Vec::new()),
         }])
         .build();
@@ -2214,6 +2257,8 @@ fn unsupported_native_lookup_rejects_without_widening_r_namespace() {
         registration: None,
         symbols: Vec::new(),
         library: NativeLibrary::Missing,
+        fixed_results: Default::default(),
+        names_in_code: Default::default(),
         safety: NativeSafety::Unsupported(vec!["dynamic R lookup".into()]),
     }])
     .build();
@@ -4710,6 +4755,8 @@ fn graph_export_is_deterministic_semantic_and_count_consistent() {
         libraries: Vec::new(),
         base_bindings: Default::default(),
         base_values: Default::default(),
+        base_generics: Default::default(),
+        folded_by_the_compiler: Default::default(),
         compiler_names: Default::default(),
     };
 
@@ -4760,6 +4807,8 @@ fn graph_export_survives_blocked_analysis() {
         libraries: Vec::new(),
         base_bindings: Default::default(),
         base_values: Default::default(),
+        base_generics: Default::default(),
+        folded_by_the_compiler: Default::default(),
         compiler_names: Default::default(),
     };
     let export = ExplanationDag::from_plan(&plan, &target, "root").unwrap();
@@ -6213,6 +6262,8 @@ mod schedule_equivalence {
                 },
             ],
             library: NativeLibrary::Missing,
+            fixed_results: Default::default(),
+            names_in_code: Default::default(),
             safety: NativeSafety::Safe(NativeFacts {
                 callbacks: Vec::new(),
                 returned_classes: None,

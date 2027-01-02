@@ -90,10 +90,6 @@ impl DynamicNames {
         self.creators.iter().filter_map(NameCreator::created_name)
     }
 
-    pub(super) fn can_create(&self, name: &BindingName) -> bool {
-        self.creators.iter().any(|creator| creator.can_bind(name))
-    }
-
     pub(super) fn observe_skipped_value(&mut self, value: SkippedValue) {
         self.skipped.insert(value);
     }

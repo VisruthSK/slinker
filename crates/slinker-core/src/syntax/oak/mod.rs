@@ -9,7 +9,7 @@ use crate::syntax::facts::{
 };
 use crate::syntax::source::{SourceId, TextRange};
 use air_r_parser::{RParserOptions, parse};
-use air_r_syntax::{AnyRExpression, AnyRValue, RCall, RExtractExpression, RRoot};
+use air_r_syntax::{AnyRExpression, RCall, RExtractExpression, RRoot};
 use biome_rowan::{AstNode, AstSeparatedList};
 use local_callers::resolve_functions_passed_to_parameters;
 use oak_semantic::build_index;
@@ -26,6 +26,7 @@ use census::{
     FunctionCall, IfRegion, IndexedNodes, expressions, function_calls, if_regions, node_name,
     node_range, parameter_name, statement_expressions, static_arg_of,
 };
+mod code;
 mod context;
 mod contradictions;
 mod declarations;
@@ -45,6 +46,7 @@ mod removal;
 #[path = "../../../tests/unit/syntax/oak/parser.rs"]
 mod tests;
 
+pub use code::{UnreadableCode, read_code};
 pub(crate) use context::Lookups;
 pub use context::OakParseContext;
 pub(crate) use context::SharedNames;
@@ -91,7 +93,6 @@ struct LiveUse<'a> {
 struct SuperAssignmentParts {
     span: TextRange,
     value_symbol: Option<(Atom, usize, usize)>,
-    value_may_be_text: bool,
 }
 
 impl OakParser {
@@ -447,6 +448,7 @@ fn translate_index(
         &expressions,
         &if_regions,
     );
+    let member_calls = collect_member_calls(&expressions);
     let option_settings = collect_option_settings(root, context, &calls);
     let replacement_values = collect_replacement_values(&expressions);
     let slot_writes = collect_slot_writes(&expressions);
@@ -454,7 +456,6 @@ fn translate_index(
     let namespace_uses =
         collect_namespace_uses(&expressions, &function_sources, &calls, &declarations);
     let returned_frame = function_sources.returned_frame(root, &calls, &declarations);
-    let member_calls = collect_member_calls(&expressions, &calls, index);
     drop(guards_span);
 
     let effects_span = profile::span(Probe::ParseEffects);
@@ -573,6 +574,7 @@ fn translate_index(
                 .collect(),
             error_message_code: error_message_code(index, &declarations.declarations),
             declarations: exact(declarations.declarations),
+            idempotent: exact(declarations.idempotent),
         },
     })
 }
@@ -1089,7 +1091,6 @@ fn collect_superassignments(
             }
             let (site, _) = index.scope_at(range.start());
             let parts = superassignment_parts(root, definition.kind(), target_start, target_end);
-            let value_may_be_text = parts.as_ref().is_none_or(|parts| parts.value_may_be_text);
             let (span_start, span_end, value_symbol) = match parts {
                 Some(parts) => {
                     if let Some((name, start, end)) = &parts.value_symbol {
@@ -1111,7 +1112,6 @@ fn collect_superassignments(
                 target: Some(Atom::from(target)),
                 target_enclosing_local,
                 value_symbol,
-                value_may_be_text,
                 phase: phase_for_scope(index, site),
                 guards: Vec::new(),
                 span: TextRange::new(span_start, span_end),
@@ -1330,19 +1330,7 @@ fn superassignment_parts(
         Some(StaticArg::Symbol(name)) => Some((name, value.start, value.end)),
         _ => None,
     };
-    let value_may_be_text = match &expression {
-        AnyRExpression::AnyRValue(value) => matches!(value, AnyRValue::RStringValue(_)),
-        AnyRExpression::RFunctionDefinition(_)
-        | AnyRExpression::RNullExpression(_)
-        | AnyRExpression::RTrueExpression(_)
-        | AnyRExpression::RFalseExpression(_) => false,
-        _ => true,
-    };
-    Some(SuperAssignmentParts {
-        span,
-        value_symbol,
-        value_may_be_text,
-    })
+    Some(SuperAssignmentParts { span, value_symbol })
 }
 
 pub(super) fn outer_function(

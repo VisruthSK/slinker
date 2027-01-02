@@ -1,5 +1,8 @@
 use crate::package::{CallableObservation, SyntaxValidation};
-use crate::package::{CanonicalSyntax, DataSetId, DatasetName, FrozenPackages, InstalledPackage};
+use crate::package::{
+    CanonicalSyntax, ConstantCall, DataSetId, DatasetName, Evaluation, FrozenPackages,
+    InstalledPackage,
+};
 use crate::profile::{self, Counter, Probe};
 use crate::worker::protocol::WorkerPackageIndex;
 use crate::worker::protocol::{
@@ -7,8 +10,8 @@ use crate::worker::protocol::{
     PayloadSite, PayloadSpec, RelocationSiteSpec, TargetSpec, WorkerRequest, WorkerResponse,
 };
 use crate::worker::protocol::{RESPONSE_READY, WorkerBinding};
-use crate::{Error, Result, Target, TargetEnvironment, WorkerExecutable};
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use crate::{Error, Result, TargetEnvironment, WorkerExecutable};
+use std::collections::{BTreeMap, HashSet};
 use std::fs::File;
 use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
@@ -122,18 +125,7 @@ impl WorkerClient {
                 harp_worker: true,
                 target,
             } => {
-                let target = TargetEnvironment {
-                    r_home: target.r_home,
-                    target: Target {
-                        r_version: target.r_version,
-                        os: target.os,
-                        arch: target.arch,
-                    },
-                    libraries: target.libraries,
-                    base_bindings: target.base_bindings.into_iter().collect::<BTreeSet<_>>(),
-                    base_values: target.base_values.into_iter().collect(),
-                    compiler_names: target.compiler_names.into_iter().collect(),
-                };
+                let target = TargetEnvironment::from(target);
                 Ok((
                     Self {
                         connection: client,
@@ -264,7 +256,7 @@ impl WorkerClient {
 
     pub(crate) fn bindings(
         &mut self,
-        package: &InstalledPackage,
+        package: Option<&InstalledPackage>,
         names: &[&str],
     ) -> Result<Vec<WorkerBinding>> {
         profile::add(Counter::RBatchItems, names.len() as u64);
@@ -272,7 +264,7 @@ impl WorkerClient {
             "binding batch",
             |request_id| WorkerRequest::BindingBatch {
                 request_id,
-                package: package_spec(package),
+                package: package.map(package_spec),
                 names: names.iter().map(|name| (*name).into()).collect(),
             },
             |response| match response {
@@ -284,6 +276,22 @@ impl WorkerClient {
                             .all(|(binding, name)| binding.binding.name == *name) =>
                 {
                     Some(bindings)
+                }
+                _ => None,
+            },
+        )
+    }
+
+    pub(crate) fn evaluate(&mut self, calls: &[ConstantCall]) -> Result<Vec<Evaluation>> {
+        self.call(
+            "constant evaluation",
+            |request_id| WorkerRequest::Evaluate {
+                request_id,
+                calls: calls.to_vec(),
+            },
+            |response| match response {
+                WorkerResponse::Evaluated { results, .. } if results.len() == calls.len() => {
+                    Some(results)
                 }
                 _ => None,
             },
@@ -320,18 +328,7 @@ impl WorkerClient {
                 libraries,
             },
             |response| match response {
-                WorkerResponse::Configured { target, .. } => Some(TargetEnvironment {
-                    r_home: target.r_home,
-                    target: Target {
-                        r_version: target.r_version,
-                        os: target.os,
-                        arch: target.arch,
-                    },
-                    libraries: target.libraries,
-                    base_bindings: target.base_bindings.into_iter().collect(),
-                    base_values: target.base_values.into_iter().collect(),
-                    compiler_names: target.compiler_names.into_iter().collect(),
-                }),
+                WorkerResponse::Configured { target, .. } => Some(TargetEnvironment::from(target)),
                 _ => None,
             },
         )?;
@@ -575,6 +572,18 @@ fn request_opcode(payload: &[u8]) -> &str {
         .unwrap_or("unknown")
 }
 
+fn described(package: Option<&PackageSpec>) -> String {
+    package.map_or_else(
+        || "base".to_owned(),
+        |package| {
+            format!(
+                "{} {} {}",
+                package.name, package.version, package.image_fingerprint
+            )
+        },
+    )
+}
+
 fn request_context(request: &WorkerRequest) -> String {
     match request {
         WorkerRequest::Hello { .. } => "target startup".into(),
@@ -596,19 +605,17 @@ fn request_context(request: &WorkerRequest) -> String {
             package,
             name,
         } => format!(
-            "request {request_id} binding {}::{name} {} {}",
-            package.name, package.version, package.image_fingerprint
+            "request {request_id} binding {name} of {}",
+            described(package.as_ref())
         ),
         WorkerRequest::BindingBatch {
             request_id,
             package,
             names,
         } => format!(
-            "request {request_id} {} bindings of {} {} {}",
+            "request {request_id} {} bindings of {}",
             names.len(),
-            package.name,
-            package.version,
-            package.image_fingerprint
+            described(package.as_ref())
         ),
         WorkerRequest::ObserveCallable {
             request_id,
@@ -655,6 +662,12 @@ fn request_context(request: &WorkerRequest) -> String {
                 .collect::<Vec<_>>()
                 .join(", ")
         ),
+        WorkerRequest::Evaluate { request_id, calls } => {
+            format!(
+                "request {request_id} evaluation of {} constant calls",
+                calls.len()
+            )
+        }
         WorkerRequest::ValidateSyntax { request_id, .. } => {
             format!("request {request_id} target syntax validation")
         }

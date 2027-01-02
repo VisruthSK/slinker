@@ -94,9 +94,11 @@ fn malformed_object_observations_do_not_become_package_images() {
     let identity = index.identity.clone();
     let index = Arc::new(index);
     let mut worker = WorkerBinding {
-        package_name: identity.name.clone(),
-        package_version: identity.version.to_string(),
-        image_fingerprint: identity.image_fingerprint.clone(),
+        package: Some(crate::worker::protocol::WorkerPackageIdentity {
+            name: identity.name.clone(),
+            version: identity.version.to_string(),
+            image_fingerprint: identity.image_fingerprint.clone(),
+        }),
         binding: BindingImage {
             name: "value".into(),
             origin: BindingOrigin::Code,
@@ -152,6 +154,8 @@ fn package_index() -> PackageIndex {
             symbols: Vec::new(),
             library: NativeLibrary::Missing,
             safety: NativeSafety::Unproven(Vec::new()),
+            fixed_results: BTreeMap::new(),
+            names_in_code: Default::default(),
         }],
         lifecycle: LifecycleMetadata::default(),
         binding_names: BindingNames::default(),

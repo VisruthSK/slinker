@@ -20,15 +20,16 @@ fn fixture(namespace: &str, code: &str, hook: &str) -> LinkedFixture {
 }
 
 fn assert_blocks(code: &str, hook: &str) {
+    assert_blocks_with(code, hook, "Linked load hook runs `cat`");
+}
+
+fn assert_blocks_with(code: &str, hook: &str, reason: &str) {
     let fixture = fixture(NAMESPACE, &format!("{METHOD}\n{code}"), hook);
     let result = fixture.build();
     let stderr = String::from_utf8_lossy(&result.stderr);
     assert!(!result.status.success(), "{hook} was accepted");
     assert!(!fixture.output().exists());
-    assert!(
-        stderr.contains("Linked load hook runs `cat`"),
-        "{hook}: {stderr}"
-    );
+    assert!(stderr.contains(reason), "{hook}: {stderr}");
 }
 
 fn assert_accepts(code: &str, hook: &str) {
@@ -163,27 +164,43 @@ fn a_function_given_by_name_runs_the_method() {
 }
 
 #[test]
-fn a_value_from_an_external_function_runs_the_method() {
-    assert_blocks("", "sapply(utils::head(list(1)), identity)");
+fn a_value_from_another_package_runs_the_method_only_with_its_class() {
+    assert_accepts("", "sapply(utils::head(list(1)), identity)");
+    assert_accepts(
+        "",
+        "sapply(utils::head(structure(list(1), class = 'noisy')), identity)",
+    );
+    assert_blocks_with(
+        "",
+        "sapply(stats::setNames(structure(list(1), class = 'noisy'), 'a'), identity)",
+        "through .onLoad > sapply > as.list > as.list.noisy",
+    );
 }
 
 #[test]
-fn a_value_from_an_unlisted_base_function_runs_the_method() {
-    assert_blocks("", "sapply(get('x', list(x = list(1))), identity)");
+fn a_value_looked_up_in_a_list_is_unknown() {
+    assert_blocks_with(
+        "",
+        "sapply(get('x', list(x = list(1))), identity)",
+        "cannot follow: `sapply(",
+    );
 }
 
 #[test]
-fn an_option_runs_only_the_methods_its_reader_can_call() {
+fn an_unset_option_runs_only_the_methods_of_its_default() {
     assert_accepts("", "if (isTRUE(getOption('slinker.example'))) stop('set')");
-    assert_blocks("", "sapply(getOption('slinker.example'), identity)");
-    assert_blocks("", "x <- getOption('slinker.example'); sapply(x, identity)");
+    assert_accepts("", "sapply(getOption('slinker.example'), identity)");
+    assert_blocks(
+        "",
+        "sapply(getOption('slinker.example', structure(list(1), class = 'noisy')), identity)",
+    );
 }
 
 #[test]
 fn an_option_read_through_the_calling_frame_runs_the_method() {
     assert_blocks(
         "helper <- function() sapply(parent.frame()$x, identity)",
-        "x <- getOption('slinker.example'); if (is.null(x)) NULL; helper()",
+        "x <- getOption('slinker.example', structure(list(1), class = 'noisy')); helper()",
     );
 }
 
@@ -218,7 +235,7 @@ fn an_error_r_raises_runs_its_method() {
         let stderr = String::from_utf8_lossy(&result.stderr);
         assert!(!result.status.success(), "{class} was accepted");
         assert!(
-            stderr.contains("Linked load hook runs `cat`"),
+            stderr.contains("slinker cannot follow: `as.character(x)`"),
             "{class}: {stderr}"
         );
     }
@@ -236,13 +253,14 @@ fn a_method_that_changes_its_dispatch_class_runs_the_other_method() {
     let result = fixture.build();
     let stderr = String::from_utf8_lossy(&result.stderr);
     assert!(!result.status.success(), "the method was accepted");
-    assert!(stderr.contains("Linked load hook runs `cat`"), "{stderr}");
+    assert!(stderr.contains("`NextMethod()`"), "{stderr}");
 }
 
 #[test]
-fn a_method_registered_under_a_computed_class_runs() {
-    assert_blocks(
+fn a_method_registered_under_a_class_read_from_the_session_blocks() {
+    assert_blocks_with(
         "",
-        "registerS3method('as.list', paste0('lo', 'ud'), function(x, ...) { cat('ran\\n'); unclass(x) }, envir = baseenv())",
+        "registerS3method('as.list', Sys.getenv('SLINKER_CLASS', 'loud'), function(x, ...) x, envir = baseenv())",
+        "cannot follow",
     );
 }

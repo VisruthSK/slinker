@@ -360,9 +360,6 @@ impl<'a> Environments<'a> {
                 }
             }
         }
-        if part == ValuePart::Whole && name == ".GlobalEnv" {
-            traced.origins.is_global = true;
-        }
         if self.nested_parameters.contains(name) {
             traced.origins.extend(match part {
                 ValuePart::Whole => self.passed_to_nested.clone(),
@@ -421,22 +418,18 @@ impl<'a> Environments<'a> {
                 }
             }
             ("environment", ValuePart::Whole) if values.is_empty() => traced.origins.is_own = true,
-            ("globalenv", ValuePart::Whole) => traced.origins.is_global = true,
             ("sys.frame", ValuePart::Whole) => match values.first() {
                 Some(value) if value.syntax().text_trimmed() == "sys.nframe()" => {
                     traced.origins.is_own = true;
                 }
                 Some(value) if is_minus_one(value) => self.trace_direct_caller(call, traced),
-                Some(value) if value.syntax().text_trimmed() != "0" => {}
-                _ => traced.origins.is_global = true,
+                _ => {}
             },
             ("as.environment" | "pos.to.env", ValuePart::Whole) => {
-                if let Some(value) = values.first() {
-                    if matches!(value, AnyRExpression::AnyRValue(_)) {
-                        traced.origins.is_global = true;
-                    } else {
-                        self.trace(value, part, traced);
-                    }
+                if let Some(value) = values.first()
+                    && !matches!(value, AnyRExpression::AnyRValue(_))
+                {
+                    self.trace(value, part, traced);
                 }
             }
             ("parent.env", ValuePart::Whole) => {}
@@ -532,7 +525,6 @@ impl<'a> Environments<'a> {
                 && !matches!(replaced, AnyRExpression::RCall(_))
             {
                 written.push(WrittenEnvironment {
-                    operation: "<-".into(),
                     names: self.member_written(&replaced).into_iter().collect(),
                     span: ast_span(expression),
                     origins: self.of(object),
@@ -543,6 +535,7 @@ impl<'a> Environments<'a> {
         if let AnyRExpression::RCall(call) = expression
             && let Some(site) = self.calls.spanning(ast_span(expression))
             && is_base_call(self.context, site)
+            && site.callee != "with"
         {
             let mut origins = EnvironmentOrigins::default();
             for argument in environment_arguments(site) {
@@ -550,14 +543,7 @@ impl<'a> Environments<'a> {
                     origins.extend(self.of(&value));
                 }
             }
-            if site.callee == "with" {
-                origins = EnvironmentOrigins {
-                    is_global: origins.is_global,
-                    ..EnvironmentOrigins::default()
-                };
-            }
             written.push(WrittenEnvironment {
-                operation: site.callee.clone(),
                 names: self.names_written(call, site),
                 span: site.span,
                 origins,

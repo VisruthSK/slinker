@@ -173,6 +173,8 @@ pub struct TargetEnvironment {
     pub libraries: Vec<PathBuf>,
     pub base_bindings: BTreeSet<BindingName>,
     pub base_values: BTreeSet<BindingName>,
+    pub base_generics: BTreeSet<BindingName>,
+    pub folded_by_the_compiler: BTreeSet<BindingName>,
     pub compiler_names: BTreeSet<BindingName>,
 }
 

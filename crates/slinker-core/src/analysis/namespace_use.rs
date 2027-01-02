@@ -809,50 +809,11 @@ impl<P: PackageProvider> AnalyzerState<P> {
                         problem =
                             Some("namespace mutation has no established binding target".into());
                     } else if let Some(name) = name {
-                        let assigns_a_function = match &usage.operation {
-                            NamespaceUseKind::Argument { call, .. } => {
-                                self.calls
-                                    .lock()
-                                    .get(&(observation.source, call.clone()))
-                                    .is_some_and(|call| {
-                                        call.name().is_some_and(|name| name == "assign")
-                                            && matched_arg_index(
-                                                call.syntax(),
-                                                &[
-                                                    "x",
-                                                    "value",
-                                                    "pos",
-                                                    "envir",
-                                                    "inherits",
-                                                    "immediate",
-                                                ],
-                                                "value",
-                                            )
-                                            .is_some_and(|value| {
-                                                call.syntax().arguments[value].is_function_literal
-                                            })
-                                    })
-                            }
-                            _ => false,
-                        };
-                        let span = usage.span.in_source(observation.source);
-                        let mut reflection = self.reflection.lock();
-                        if !assigns_a_function {
-                            reflection.replace_with_possible_text(
-                                package,
-                                name.as_str().into(),
-                                ProcessObservation {
-                                    node: observation.node,
-                                    package: observation.owner,
-                                    binding: observation.binding.clone(),
-                                    operation: format!("{name} <- ..."),
-                                    span: span.clone(),
-                                },
-                            );
-                        }
-                        reflection
-                            .written_callables
-                            .push((package, name.into(), span));
+                        self.reflection.lock().written_callables.push((
+                            package,
+                            name.into(),
+                            usage.span.in_source(observation.source),
+                        ));
                     }
                 }
                 (NamespaceTarget::Package(package), action)

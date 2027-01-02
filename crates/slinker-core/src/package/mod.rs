@@ -8,6 +8,7 @@ mod names;
 mod resource;
 pub(crate) mod store;
 mod universe;
+mod value;
 
 pub use dispatch::{CallableObservation, DispatchObservation};
 pub use identity::{
@@ -15,12 +16,11 @@ pub use identity::{
 };
 pub use image::{
     BindingImage, BindingOrigin, BindingRepresentation, ClosureSource, CodeForm, Definition,
-    EmbeddedClosureSource, EmbeddedEnvironmentRef, HeldClasses, ObjectImage, ObjectIssue,
-    ObjectIssueKind, ObjectKind, PackageImage, PrivateBindingImage, PrivateEnvironmentImage,
-    UnsupportedObject,
+    EmbeddedClosureSource, EmbeddedEnvironmentRef, ObjectImage, ObjectIssue, ObjectIssueKind,
+    ObjectKind, PackageImage, PrivateBindingImage, PrivateEnvironmentImage, UnsupportedObject,
 };
 pub use index::{
-    BindingNames, DataStorage, ExportMap, GenericSpec, ImportBinding, ImportSpec,
+    BindingNames, DataStorage, ExportMap, FixedObject, GenericSpec, ImportBinding, ImportSpec,
     LifecycleMetadata, NameLookup, NativeComponent, NativeFacts, NativeInterface, NativeLibrary,
     NativeObstacle, NativeRegistration, NativeRoutine, NativeRoutineSummary, NativeRoutines,
     NativeSafety, NativeSymbolBinding, PackageData, PackageIndex, S3Registration, S4Directives,
@@ -34,6 +34,11 @@ pub use store::{
     SyntaxValidation,
 };
 pub use universe::{DispatchCallee, PackageSources, TargetUniverse};
+pub use value::{
+    BaseFunctionKind, ConstantArgument, ConstantCall, DoubleBits, Evaluation,
+    INTERNALS_SETTLED_BY_HAND, KnownValue, PRIMITIVES_SETTLED_BY_HAND, STORED_STRING_BYTES,
+    STORED_VALUE_PARTS, StoredValue, ValueData, is_settled,
+};
 
 pub use names::{
     Atom, BindingName, ClassName, ComponentName, DataSetId, DatasetName, EnvironmentLabel,

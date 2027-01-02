@@ -67,19 +67,22 @@ fn a_package_has_no_exports_while_its_load_hook_runs() {
     let fixture = LinkedFixture::new(
         (
             "export(run, on_ready)\n",
-            "state <- new.env()\n.onLoad <- function(libname, pkgname) state$seen <- tryCatch(getOption('linkdep.callback')(), error = conditionMessage)\nrun <- function() state$seen\non_ready <- function() 'exported'\n",
+            "state <- new.env()\n.onLoad <- function(libname, pkgname) state$seen <- tryCatch(linkdep::on_ready(), error = function(e) 'not exported yet')\nrun <- function() state$seen\non_ready <- function() 'exported'\n",
         ),
         (
-            "export(use, callback)\n",
-            "use <- function() linkdep::run()\ncallback <- function() linkdep::on_ready()\n",
+            "export(use, ready)\n",
+            "use <- function() linkdep::run()\nready <- function() linkdep::on_ready()\n",
         ),
     );
-    assert_success(&fixture.build(), "build a load hook that calls back");
-    fixture.assert_original_behavior(REENTERED);
-    fixture.assert_generated_behavior(REENTERED);
+    assert_success(
+        &fixture.build(),
+        "build a load hook that asks for its own export",
+    );
+    fixture.assert_original_behavior(EXPORTS_AFTER_LOADING);
+    fixture.assert_generated_behavior(EXPORTS_AFTER_LOADING);
 }
 
-const REENTERED: &str = "options(linkdep.callback = linkroot::callback); stopifnot(identical(linkroot::use(), \"'on_ready' is not an exported object from 'namespace:linkdep'\"), identical(linkroot::callback(), 'exported'))";
+const EXPORTS_AFTER_LOADING: &str = "stopifnot(identical(linkroot::use(), 'not exported yet'), identical(linkroot::ready(), 'exported'))";
 
 #[test]
 fn a_load_hook_loads_the_package_it_uses() {

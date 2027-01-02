@@ -199,6 +199,20 @@ impl WorkerRuntime {
                 .into_iter()
                 .map(BindingName::from)
                 .collect(),
+            base_generics: harp::RFunction::new("", ".slinker_base_generics")
+                .call()
+                .and_then(Vec::<String>::try_from)
+                .map_err(|error| format!("failed to inspect base R: {error}"))?
+                .into_iter()
+                .map(BindingName::from)
+                .collect(),
+            folded_by_the_compiler: harp::RFunction::new("", ".slinker_folded_by_the_compiler")
+                .call()
+                .and_then(Vec::<String>::try_from)
+                .map_err(|error| format!("failed to inspect R's compiler: {error}"))?
+                .into_iter()
+                .map(BindingName::from)
+                .collect(),
             compiler_names: harp::RFunction::new("", ".slinker_compiler_names")
                 .call()
                 .and_then(Vec::<String>::try_from)
@@ -282,6 +296,17 @@ impl WorkerRuntime {
         }
         self.binding_value(package, name)
             .coded(WorkerErrorCode::BindingForce)
+    }
+
+    fn any_binding(
+        &mut self,
+        package: Option<&protocol::PackageSpec>,
+        name: &str,
+    ) -> OperationResult<protocol::WorkerBinding> {
+        match package {
+            Some(package) => self.binding(package, name),
+            None => base_binding(name).coded(WorkerErrorCode::BindingForce),
+        }
     }
 
     pub(super) fn data_library(
@@ -447,9 +472,11 @@ impl WorkerRuntime {
             .into());
         }
         Ok(protocol::WorkerBinding {
-            package_name: package.name.clone(),
-            package_version: package.version.clone(),
-            image_fingerprint: package.image_fingerprint.clone(),
+            package: Some(protocol::WorkerPackageIdentity {
+                name: package.name.clone(),
+                version: package.version.clone(),
+                image_fingerprint: package.image_fingerprint.clone(),
+            }),
             binding,
             private_environments: outcome.private_environments,
             normalizations: outcome.normalizations,
@@ -500,6 +527,14 @@ impl WorkerRuntime {
                 }
                 WorkerResponse::ImagesRegistered { request_id }
             }
+            WorkerRequest::Evaluate { request_id, calls } => WorkerResponse::Evaluated {
+                request_id,
+                results: calls
+                    .iter()
+                    .map(super::value::evaluate)
+                    .collect::<InspectionResult<_>>()
+                    .coded(WorkerErrorCode::BindingForce)?,
+            },
             WorkerRequest::ValidateSyntax { request_id, source } => {
                 syntax_verdict(request_id, self.validate_syntax(&source))
             }
@@ -543,7 +578,7 @@ impl WorkerRuntime {
                 name,
             } => WorkerResponse::Binding {
                 request_id,
-                binding: Box::new(self.binding(&package, name.as_str())?),
+                binding: Box::new(self.any_binding(package.as_ref(), name.as_str())?),
             },
             WorkerRequest::BindingBatch {
                 request_id,
@@ -553,7 +588,7 @@ impl WorkerRuntime {
                 request_id,
                 bindings: names
                     .iter()
-                    .map(|name| self.binding(&package, name.as_str()))
+                    .map(|name| self.any_binding(package.as_ref(), name.as_str()))
                     .collect::<OperationResult<Vec<_>>>()?,
             },
             WorkerRequest::DataLibrary {
@@ -599,6 +634,26 @@ impl WorkerRuntime {
             }
         })
     }
+}
+
+fn base_binding(name: &str) -> InspectionResult<protocol::WorkerBinding> {
+    let environment = Environment::new(harp::object::RObject::view(R_ENVS.base));
+    let binding = harp::environment_iter::Binding::new(&environment, name.into())?;
+    let mut identify = |_| {
+        Ok(EnvironmentLabel::unsupported(
+            "private environment of base R",
+        ))
+    };
+    let delivered = HashSet::new();
+    let mut scanner = ObjectScanner::new(R_ENVS.base_ns, "base", &mut identify, &delivered);
+    let binding = scanner.top_binding(name, BindingOrigin::Code, binding.value)?;
+    let outcome = scanner.finish();
+    Ok(protocol::WorkerBinding {
+        package: None,
+        binding,
+        private_environments: HashMap::new(),
+        normalizations: outcome.normalizations,
+    })
 }
 
 fn strings<T: ToString>(values: impl IntoIterator<Item = T>) -> Vec<String> {
