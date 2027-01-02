@@ -35,7 +35,7 @@ work. Test with CI, and run only the counts locally.
 ## Where things are
 
 - PR: https://github.com/VisruthSK/slinker/pull/172, draft.
-- Branch `claude/glue-code-510b4a`, last pushed commit `5fa6952`, nothing uncommitted.
+- Branch `claude/glue-code-510b4a`, last pushed commit `626068f`, nothing uncommitted.
 - Worktree: `.claude\worktrees\adversarial-dispatch-a02512`.
 - `message-code-both-causes.patch`, in this folder: the throwaway experiment that makes slinker
   follow both cli causes, for counting only. It applies to `5fa6952` (checked with
@@ -83,14 +83,10 @@ declared parameters in `process_closure`, so joined code does not record them tw
 Done: the second parse, the joining, PR 171's rules deleted, first version of the tests and of
 `docs/declarations.md`, the cli causes reported.
 
-Half done: commit `5fa6952` is meant to fix the false blocks. Nobody has seen it pass or fail a
-test. It compiles without errors (the MSRV job passed), but Clippy fails on one line:
-`take_within(&mut self, place: Span)` in `relocation.rs:280` must take `&Span`, and its one caller
-in `declared_code.rs` must pass a reference. The Test jobs were still running when work stopped;
-read them on the PR. The local counts for this commit were cancelled before they started.
+Half done: commit `5fa6952` is meant to fix the false blocks. Its tests had no result when this was written. `626068f` on top of it only fixes the Clippy error, so read the tests of `626068f`.
 
 Not started, in order:
-1. Fix the Clippy error, read the Test jobs for `5fa6952` and fix what is left. Then run the
+1. Read the Test jobs for `626068f` and fix what is left. Then run the
    counts below, which also compare text with ordinary code.
 2. Add behaviour tests for newly building cases: `{environmentName(topenv())}`,
    `{get("helper")(x)}`, `{do.call("helper", list(x))}`.
