@@ -1,0 +1,55 @@
+diff --git a/crates/slinker-core/src/analysis/invocation.rs b/crates/slinker-core/src/analysis/invocation.rs
+index 18dca06..6142993 100644
+--- a/crates/slinker-core/src/analysis/invocation.rs
++++ b/crates/slinker-core/src/analysis/invocation.rs
+@@ -410,10 +410,13 @@ impl<P: PackageProvider> AnalyzerState<P> {
+             let forwarded = self.invocation_of(site, parsed, expression, call, |index| {
+                 family.forwards_extras && !own.contains(&index) && !named(index, family.control)
+             })?;
+-            return Ok(Some(Invocation::through_apply(
+-                forwarded,
+-                family.positional_elements,
+-            )));
++            let mut applied = Invocation::through_apply(forwarded, family.positional_elements);
++            if std::env::var("EXP").is_ok_and(|e| e.contains("apply"))
++                && let Some(data) = matched_arg_index(call, family.own_formals, "X")
++            {
++                applied.arguments[0].span = call.arg_span(data).copied();
++            }
++            return Ok(Some(applied));
+         }
+         Ok(None)
+     }
+diff --git a/crates/slinker-core/src/analysis/process.rs b/crates/slinker-core/src/analysis/process.rs
+index 71cc7b9..5894411 100644
+--- a/crates/slinker-core/src/analysis/process.rs
++++ b/crates/slinker-core/src/analysis/process.rs
+@@ -1092,8 +1092,19 @@ impl<P: PackageProvider> AnalyzerState<P> {
+                             && call.callee.as_str() == reference.name.as_str()
+                     })
+             {
+-                let invocation =
++                let mut invocation =
+                     self.base_apply_invocation(site, parsed, expression, &reference.span)?;
++                if invocation.is_none() && std::env::var("EXP").is_ok_and(|e| e.contains("held")) {
++                    for call in &expression.calls {
++                        let named = call.callee_functions.as_ref().is_some_and(|functions| functions.iter().any(|f| matches!(f, crate::syntax::CalledFunction::Written(crate::syntax::FunctionOrigin::Named(n)) if n.package.is_none() && n.name == reference.name)));
++                        if named {
++                            invocation = Some(self.invocation_of(site, parsed, expression, call, |_| true)?);
++                        }
++                    }
++                }
++                if invocation.is_none() {
++                    eprintln!("EXPOPEN {}::{} as a value in {}::{} at {}", self.packages.name(callable.package), callable.binding, self.packages.name(site.package), site.binding, reference.span.start);
++                }
+                 self.record_use(callable, invocation)?;
+             }
+             if !expression
+@@ -1234,6 +1245,7 @@ impl<P: PackageProvider> AnalyzerState<P> {
+                     .starting_at(reference.span.start)
+                     .any(|call| call.qualification.is_some())
+             {
++                eprintln!("EXPOPEN {}::{} qualified value in {}::{} at {}", reference.package, reference.symbol, self.packages.name(site.package), site.binding, reference.span.start);
+                 self.record_escape(CallableId {
+                     package: foreign,
+                     binding: reference.symbol.clone(),
