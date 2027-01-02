@@ -299,6 +299,18 @@ fn a_function_that_can_be_made_to_return_from_outside_is_entered() {
             RUNS_CAT,
         );
     }
+    for (fail, call) in [
+        (
+            "fail <- function(f, frame) { f(frame); stop('no') }",
+            "pass <- function() fail(leave, environment()); pass(); loud()",
+        ),
+        (
+            "fail <- function(f) { f(); stop('no') }",
+            "pass <- function() { frame <- environment(); throw <- function() { delayedAssign('gone', return(NULL), frame, frame); gone }; fail(throw) }; pass(); loud()",
+        ),
+    ] {
+        assert_blocks(&format!("{leave}\n{fail}"), &when_set(call), RUNS_CAT);
+    }
 }
 
 fn steps(last: &str) -> String {

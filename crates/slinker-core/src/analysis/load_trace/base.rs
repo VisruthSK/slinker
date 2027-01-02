@@ -171,7 +171,10 @@ impl<P: PackageProvider> Tracer<'_, P> {
         site: &Site,
         dispatched: Option<Dispatched>,
     ) -> Traced<Value> {
-        if !self.may_survive_a_failure() && self.never_returns(owner, name)? {
+        if !self.may_survive_a_failure()
+            && self.never_returns(owner, name)?
+            && !self.are_given_an_outside_return(arguments, caller)?
+        {
             return Ok(Value::impossible());
         }
         let platform = match owner {

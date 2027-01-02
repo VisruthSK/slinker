@@ -1,3 +1,4 @@
+use super::environment::{Argument, Content, EnvironmentId};
 use super::failure::Function;
 use super::stored::Imported;
 use super::value::Owner;
@@ -82,8 +83,27 @@ struct Writer<'a> {
 
 impl<P: PackageProvider> Tracer<'_, P> {
     pub(super) fn reaches_an_outside_return(&mut self, function: &Function) -> Traced<bool> {
-        let mut seen = BTreeSet::from([function.clone()]);
-        let mut pending = vec![function.clone()];
+        self.reach_an_outside_return(vec![function.clone()])
+    }
+
+    pub(super) fn are_given_an_outside_return(
+        &mut self,
+        arguments: &[Argument],
+        caller: EnvironmentId,
+    ) -> Traced<bool> {
+        let mut mentioned = Mentioned::default();
+        for argument in arguments {
+            if let Content::Waiting(promise) = &argument.content {
+                mentioned.read(&promise.code);
+            }
+        }
+        let owner = self.owner_of(caller);
+        let given = self.functions_mentioned(owner, &mentioned)?;
+        self.reach_an_outside_return(given.into_iter().collect())
+    }
+
+    fn reach_an_outside_return(&mut self, mut pending: Vec<Function>) -> Traced<bool> {
+        let mut seen = pending.iter().cloned().collect::<BTreeSet<_>>();
         while let Some(next) = pending.pop() {
             if self.without_outside_return.contains(&next) {
                 continue;
@@ -143,6 +163,15 @@ impl<P: PackageProvider> Tracer<'_, P> {
                 );
             }
         }
+        let named = self.functions_mentioned(owner, &mentioned)?;
+        Ok(Some(named.into_iter().collect()))
+    }
+
+    fn functions_mentioned(
+        &mut self,
+        owner: Owner,
+        mentioned: &Mentioned,
+    ) -> Traced<BTreeSet<Function>> {
         let mut named = BTreeSet::new();
         for name in &mentioned.names {
             named.extend(self.installed_function_named(owner, name)?);
@@ -163,7 +192,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
                 named.extend(self.installed_function_named(owner, &binding)?);
             }
         }
-        Ok(Some(named.into_iter().collect()))
+        Ok(named)
     }
 
     fn installed_function_named(&mut self, owner: Owner, name: &str) -> Traced<Option<Function>> {
@@ -181,7 +210,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
     }
 }
 
-fn makes_another_frame_return(owner: Owner, function: &FunctionCode) -> bool {
+pub(super) fn makes_another_frame_return(owner: Owner, function: &FunctionCode) -> bool {
     let mut functions = BTreeMap::new();
     find_functions(&function.body, &mut functions);
     Writer { owner, functions }.keeps_a_return_in(function)

@@ -1035,7 +1035,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
         let handlers = std::mem::take(&mut self.handlers);
         let may_survive = self.may_survive_a_failure()
             || match running {
-                Running::Function(code) => self.may_leave_otherwise(code),
+                Running::Function(code) => self.may_leave_otherwise(self.frames[id.0].owner, code),
                 Running::OnUnknown(..) => false,
             };
         let is_watched = std::mem::replace(&mut self.is_watched, may_survive);

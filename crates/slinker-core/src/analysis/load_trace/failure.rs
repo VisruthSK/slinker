@@ -1,4 +1,5 @@
 use super::environment::EnvironmentId;
+use super::outside_return::makes_another_frame_return;
 use super::value::{Owner, Part, Value};
 use super::{Traced, Tracer};
 use crate::package::{Atom, BindingName, PackageProvider};
@@ -89,11 +90,16 @@ impl<P: PackageProvider> Tracer<'_, P> {
         Ok(result)
     }
 
-    pub(super) fn may_leave_otherwise(&mut self, function: &Arc<FunctionCode>) -> bool {
+    pub(super) fn may_leave_otherwise(
+        &mut self,
+        owner: Owner,
+        function: &Arc<FunctionCode>,
+    ) -> bool {
         if let Some(known) = self.may_leave_otherwise.get(function) {
             return *known;
         }
-        let may_leave = leaves_through_an_argument(&function.body, false)
+        let may_leave = makes_another_frame_return(owner, function)
+            || leaves_through_an_argument(&function.body, false)
             || function
                 .parameters
                 .iter()
@@ -150,7 +156,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
                 .iter()
                 .filter_map(|parameter| parameter.default.as_ref())
                 .any(|default| names_assigned(default, &mut names_of_its_own));
-        if may_change || self.may_leave_otherwise(&closure.code) {
+        if may_change || self.may_leave_otherwise(function.0, &closure.code) {
             self.endings.insert(function, Ending::MayReturn);
             return Ok(false);
         }
