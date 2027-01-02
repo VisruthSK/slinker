@@ -1,3 +1,5 @@
+use super::call::{Argument, Content};
+use super::environment::EnvironmentId;
 use super::failure::Function;
 use super::stored::Imported;
 use super::value::Owner;
@@ -24,7 +26,23 @@ const EVALUATE_IN_PLACE: [&str; 15] = [
     "{",
     "||",
 ];
+const CHANGE_A_FRAME: [&str; 8] = [
+    "assign",
+    "eval",
+    "evalq",
+    "list2env",
+    "makeActiveBinding",
+    "source",
+    "sys.source",
+    "within",
+];
 const SHOW_A_CALL: [&str; 3] = ["match.call", "substitute", "sys.call"];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Frames {
+    AnyButTheRunningOne,
+    AnyButThoseOfTheFunctionsItIsWrittenIn,
+}
 
 #[derive(Default)]
 struct Mentioned {
@@ -77,13 +95,34 @@ impl Mentioned {
 
 struct Writer<'a> {
     owner: Owner,
+    outermost: &'a FunctionCode,
+    frames: Frames,
     functions: BTreeMap<Atom, Vec<Option<&'a FunctionCode>>>,
 }
 
 impl<P: PackageProvider> Tracer<'_, P> {
     pub(super) fn reaches_an_outside_return(&mut self, function: &Function) -> Traced<bool> {
-        let mut seen = BTreeSet::from([function.clone()]);
-        let mut pending = vec![function.clone()];
+        self.reach_an_outside_return(vec![function.clone()])
+    }
+
+    pub(super) fn are_given_an_outside_return(
+        &mut self,
+        arguments: &[Argument],
+        caller: EnvironmentId,
+    ) -> Traced<bool> {
+        let mut mentioned = Mentioned::default();
+        for argument in arguments {
+            if let Content::Waiting(promise) = &argument.content {
+                mentioned.read(&promise.code);
+            }
+        }
+        let owner = self.owner_of(caller);
+        let given = self.functions_mentioned(owner, &mentioned)?;
+        self.reach_an_outside_return(given.into_iter().collect())
+    }
+
+    fn reach_an_outside_return(&mut self, mut pending: Vec<Function>) -> Traced<bool> {
+        let mut seen = pending.iter().cloned().collect::<BTreeSet<_>>();
         while let Some(next) = pending.pop() {
             if self.without_outside_return.contains(&next) {
                 continue;
@@ -122,7 +161,11 @@ impl<P: PackageProvider> Tracer<'_, P> {
         let Some(closure) = self.installed_function(owner, &function.1)? else {
             return Ok(Some([].into()));
         };
-        if makes_another_frame_return(owner, &closure.code) {
+        if makes_a_frame_return(
+            owner,
+            &closure.code,
+            Frames::AnyButThoseOfTheFunctionsItIsWrittenIn,
+        ) {
             return Ok(None);
         }
         let mut mentioned = Mentioned::in_function(&closure.code);
@@ -143,6 +186,15 @@ impl<P: PackageProvider> Tracer<'_, P> {
                 );
             }
         }
+        let named = self.functions_mentioned(owner, &mentioned)?;
+        Ok(Some(named.into_iter().collect()))
+    }
+
+    fn functions_mentioned(
+        &mut self,
+        owner: Owner,
+        mentioned: &Mentioned,
+    ) -> Traced<BTreeSet<Function>> {
         let mut named = BTreeSet::new();
         for name in &mentioned.names {
             named.extend(self.installed_function_named(owner, name)?);
@@ -163,7 +215,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
                 named.extend(self.installed_function_named(owner, &binding)?);
             }
         }
-        Ok(Some(named.into_iter().collect()))
+        Ok(named)
     }
 
     fn installed_function_named(&mut self, owner: Owner, name: &str) -> Traced<Option<Function>> {
@@ -181,10 +233,16 @@ impl<P: PackageProvider> Tracer<'_, P> {
     }
 }
 
-fn makes_another_frame_return(owner: Owner, function: &FunctionCode) -> bool {
+pub(super) fn makes_a_frame_return(owner: Owner, function: &FunctionCode, frames: Frames) -> bool {
     let mut functions = BTreeMap::new();
     find_functions(&function.body, &mut functions);
-    Writer { owner, functions }.keeps_a_return_in(function)
+    Writer {
+        owner,
+        outermost: function,
+        frames,
+        functions,
+    }
+    .keeps_a_return_in(function)
 }
 
 impl Writer<'_> {
@@ -224,7 +282,10 @@ impl Writer<'_> {
             return false;
         };
         let Some(functions) = self.functions.get(name) else {
-            return name == "delayedAssign" && assigns_in_its_own_frame(call);
+            return name == "delayedAssign"
+                && (assigns_in_its_own_frame(call)
+                    || self.frames == Frames::AnyButThoseOfTheFunctionsItIsWrittenIn
+                        && self.evaluates_in_a_frame_it_is_written_in(call));
         };
         let are_in_order = call.arguments[..=position]
             .iter()
@@ -240,6 +301,38 @@ impl Writer<'_> {
                         })
                 })
             })
+    }
+
+    fn evaluates_in_a_frame_it_is_written_in(&self, call: &CodeCall) -> bool {
+        let named = call
+            .arguments
+            .iter()
+            .find(|argument| argument.name.as_deref() == Some("eval.env"));
+        let are_in_order = call
+            .arguments
+            .iter()
+            .take(3)
+            .all(|argument| argument.name.is_none());
+        let environment = match named {
+            Some(argument) => argument,
+            None if are_in_order => match call.arguments.get(2) {
+                Some(argument) => argument,
+                None => return false,
+            },
+            None => return false,
+        };
+        let Some(Code::Name(variable)) = &environment.value else {
+            return false;
+        };
+        let mentioned = Mentioned::in_function(self.outermost);
+        self.functions
+            .get(variable)
+            .is_some_and(|assigned| assigned.len() == 1)
+            && !self.functions.contains_key("environment")
+            && !CHANGE_A_FRAME
+                .iter()
+                .any(|name| mentioned.names.contains(*name))
+            && starts_by_keeping_its_frame(self.outermost, variable, call)
     }
 
     fn is_only_evaluated(&self, parameter: &str, code: &Code, is_in_place: bool) -> bool {
@@ -276,6 +369,42 @@ fn assigns_in_its_own_frame(call: &CodeCall) -> bool {
                 None => argument.value.is_some(),
                 Some(name) => matches!(name, "x" | "value"),
             })
+}
+
+fn starts_by_keeping_its_frame(function: &FunctionCode, variable: &str, within: &CodeCall) -> bool {
+    let first = match &function.body {
+        Code::Call(block) if name_called(block) == Some("{") => arguments_of(block).next(),
+        _ => None,
+    };
+    if let Some(Code::Call(first)) = first
+        && matches!(name_called(first), Some("<-" | "="))
+        && matches!(arguments_of(first).next(), Some(Code::Name(name)) if name == variable)
+        && let Some(Code::Call(value)) = arguments_of(first).nth(1)
+        && name_called(value) == Some("environment")
+        && value.arguments.is_empty()
+    {
+        return calls_in(&function.body).any(|call| call.span == within.span);
+    }
+    calls_in(&function.body).any(|call| {
+        std::iter::once(&call.function)
+            .chain(arguments_of(call))
+            .any(|code| {
+                matches!(code, Code::Function(inner)
+                    if starts_by_keeping_its_frame(inner, variable, within))
+            })
+    })
+}
+
+fn calls_in(code: &Code) -> Box<dyn Iterator<Item = &CodeCall> + '_> {
+    match code {
+        Code::Call(call) => Box::new(
+            std::iter::once(call.as_ref())
+                .chain(calls_in(&call.function))
+                .chain(arguments_of(call).flat_map(calls_in)),
+        ),
+        Code::Function(function) => Box::new(calls_in(&function.body)),
+        _ => Box::new(std::iter::empty()),
+    }
 }
 
 fn find_functions<'a>(

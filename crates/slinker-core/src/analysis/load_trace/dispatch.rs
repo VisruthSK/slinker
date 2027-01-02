@@ -148,7 +148,7 @@ pub(super) struct Methods {
     platform: BTreeMap<Atom, Vec<Method>>,
     platform_classes: BTreeSet<ClassName>,
     classes: BTreeSet<ClassName>,
-    reached_from_base: BTreeSet<ClassName>,
+    pub(super) reached_from_base: BTreeSet<ClassName>,
     pub(super) replace_base: bool,
 }
 
@@ -634,6 +634,64 @@ impl<P: PackageProvider> Tracer<'_, P> {
         caller: EnvironmentId,
         site: &Site,
     ) -> Traced<Value> {
+        if generic.owner == Owner::Base
+            && let Some(path) = std::env::var_os("SLINKER_DBG")
+        {
+            let why = if object.may_be_anything() {
+                "ANY"
+            } else if object.parts().iter().any(|p| matches!(p, Part::Inert(_)))
+                && !self.cannot_reach_packages(std::slice::from_ref(object))
+            {
+                "PKG"
+            } else {
+                ""
+            };
+            if !why.is_empty() {
+                static SEEN: std::sync::Mutex<BTreeSet<String>> =
+                    std::sync::Mutex::new(BTreeSet::new());
+                let labels = self
+                    .stack
+                    .iter()
+                    .map(|f| self.frames[f.0].label.to_string())
+                    .collect::<Vec<_>>();
+                let at = format!(
+                    "{} {}",
+                    generic.name,
+                    labels.last().cloned().unwrap_or_default()
+                );
+                let mut seen = SEEN.lock().unwrap();
+                if seen.len() < 400 && seen.insert(at) {
+                    use std::io::Write as _;
+                    let mut out = std::fs::OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(path)
+                        .unwrap();
+                    let shown = format!("{object:?}").chars().take(160).collect::<String>();
+                    let call = site
+                        .span
+                        .as_ref()
+                        .map(|s| self.text_of_call(s).to_string())
+                        .unwrap_or_default();
+                    writeln!(
+                        out,
+                        "FIRST {why} {} `{call}` {} inputs of {:?} :: {} :: {shown}",
+                        generic.name,
+                        self.frames.len(),
+                        self.frame
+                            .map(|f| self.variants.get(&self.frames[f.0].callee).copied()),
+                        labels
+                            .iter()
+                            .rev()
+                            .take(9)
+                            .cloned()
+                            .collect::<Vec<_>>()
+                            .join("<")
+                    )
+                    .unwrap();
+                }
+            }
+        }
         if !object.may_be_anything() {
             return self.dispatch_on(generic, object, arguments, caller, site);
         }

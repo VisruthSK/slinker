@@ -296,6 +296,20 @@ impl<P: PackageProvider> Tracer<'_, P> {
     }
 
     pub(super) fn finish(&self) -> LoadTrace {
+        if let Some(path) = std::env::var_os("SLINKER_DBG")
+            && self.frames.len() < 500
+        {
+            use std::io::Write as _;
+            let mut out = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+                .unwrap();
+            for frame in &self.frames {
+                let text = format!("{} = {:?} ;; {:?}", frame.label, frame.returned, frame.log);
+                writeln!(out, "FRAME {}", text.chars().take(1500).collect::<String>()).unwrap();
+            }
+        }
         let mut walk = Walk::new(self, Sought::Findings);
         walk.every_hook();
         let mut findings = walk.findings();

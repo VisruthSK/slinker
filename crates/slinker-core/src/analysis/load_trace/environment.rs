@@ -543,6 +543,76 @@ impl Environments {
         }
     }
 
+    pub(super) fn dbg_why(&self, noted: &Noted) -> String {
+        noted
+            .environments
+            .iter()
+            .filter_map(|(id, seen)| {
+                let e = &self.all[id.0];
+                let at = if seen
+                    .bindings_at
+                    .is_some_and(|at| e.bindings_changed_at > at)
+                {
+                    Moment::MAX
+                } else {
+                    e.changed_at
+                };
+                (at > seen.at).then(|| {
+                    format!(
+                        "{:?} at {at} seen {} names {:?}",
+                        e.place,
+                        seen.at,
+                        e.bindings.keys().take(6).collect::<Vec<_>>()
+                    )
+                })
+            })
+            .chain(
+                noted
+                    .names
+                    .iter()
+                    .filter(|(id, at)| self.all[id.0].named_at > **at)
+                    .map(|(id, _)| format!("names of {:?}", self.all[id.0].place)),
+            )
+            .chain(
+                noted
+                    .variables
+                    .iter()
+                    .filter(|((id, n), seen)| {
+                        let e = &self.all[id.0];
+                        e.opened_at > seen.at
+                            || e.bindings.get(n).is_some_and(|b| {
+                                seen.given_at.is_some_and(|at| b.given_at > at)
+                                    || seen.assigned_at.is_some_and(|at| b.assigned_at > at)
+                            })
+                    })
+                    .map(|((id, n), _)| format!("variable {n} of {:?}", self.all[id.0].place)),
+            )
+            .chain(
+                noted
+                    .current
+                    .iter()
+                    .filter(|((id, n), seen)| !self.current_still(*id, n, seen))
+                    .map(|((id, n), _)| {
+                        format!(
+                            "current {n} of {:?} {}",
+                            self.all[id.0].place,
+                            self.all[id.0].flow.is_some()
+                        )
+                    }),
+            )
+            .chain(
+                noted
+                    .assigned
+                    .iter()
+                    .filter(|(id, n)| {
+                        self.all[id.0].flow.is_some() && !self.all[id.0].assigned.contains(n)
+                    })
+                    .map(|(id, n)| format!("assigned {:?} {n}", self.all[id.0].place)),
+            )
+            .collect::<Vec<_>>()
+            .join(" ; ")
+    }
+
     pub(super) fn are_unchanged(&mut self, noted: &Noted) -> bool {
         let mut are_unchanged = noted.environments.iter().all(|(id, seen)| {
             let environment = &self.all[id.0];

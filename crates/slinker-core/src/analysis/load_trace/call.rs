@@ -101,7 +101,7 @@ pub(super) struct Frame {
     pub(super) omitted: BTreeSet<Atom>,
     pub(super) given: Vec<Summary>,
     pub(super) given_names: BTreeSet<Atom>,
-    returned: Value,
+    pub(super) returned: Value,
     assigned_at_exits: Option<BTreeSet<Atom>>,
     assigned_before: BTreeSet<Atom>,
     pub(super) on_exit: Vec<Code>,
@@ -120,6 +120,7 @@ pub(super) struct Frame {
     changed_at: Moment,
     checked_in: usize,
     outdated_in: usize,
+    pub(super) dbg_runs: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -687,6 +688,48 @@ impl<P: PackageProvider> Tracer<'_, P> {
             self.frames[id.0].site = site.clone();
             loop {
                 self.run_frame(id, Running::Function(&closure.code), cover)?;
+                if self.frames[id.0].dbg_runs > 60
+                    && self.frames[id.0].dbg_runs % 97 < 3
+                    && !self.has_settled(id)
+                    && let Some(path) = std::env::var_os("SLINKER_DBG")
+                {
+                    let f = &self.frames[id.0];
+                    let b = self
+                        .environments
+                        .get(f.environment)
+                        .bindings
+                        .iter()
+                        .map(|(n, b)| {
+                            let t = format!("{:?}", b.value);
+                            format!(
+                                "{n}[{}]={}",
+                                t.len(),
+                                t.chars().take(700).collect::<String>()
+                            )
+                        })
+                        .collect::<Vec<_>>();
+                    let text = format!(
+                        "LOOP {} {:?} runs {} env {} own {:?}/{} returned {} B {:?}",
+                        f.label,
+                        id,
+                        f.dbg_runs,
+                        self.environments.dbg_why(&f.noted),
+                        f.noted.calls.get(&id),
+                        f.changed_at,
+                        format!("{:?}", f.returned)
+                            .chars()
+                            .take(500)
+                            .collect::<String>(),
+                        b
+                    );
+                    use std::io::Write as _;
+                    let mut out = std::fs::OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(path)
+                        .unwrap();
+                    writeln!(out, "{text}").unwrap();
+                }
                 if self.has_settled(id) {
                     break;
                 }
@@ -769,6 +812,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
             changed_at: 0,
             checked_in: 0,
             outdated_in: 0,
+            dbg_runs: 0,
         });
         *self.variants.entry(key.callee.clone()).or_default() += 1;
         self.frame_at.insert(key, id);
@@ -892,8 +936,223 @@ impl<P: PackageProvider> Tracer<'_, P> {
     }
 
     fn may_reuse(&mut self, id: FrameId) -> bool {
+        if self.frames[id.0].dbg_runs > 100
+            && self.frames[id.0].dbg_runs % 200 == 1
+            && !self.frames[id.0].is_active
+            && let Some(path) = std::env::var_os("SLINKER_DBG")
+        {
+            let f = &self.frames[id.0];
+            let calls = f
+                .noted
+                .calls
+                .iter()
+                .filter(|(c, at)| self.frames[c.0].changed_at > **at)
+                .map(|(c, _)| format!("newer {} {:?}", self.frames[c.0].label, c))
+                .chain(
+                    f.noted
+                        .calls
+                        .keys()
+                        .filter(|c| {
+                            self.frames[c.0].checked_in != self.pass && !self.frames[c.0].is_active
+                        })
+                        .map(|c| {
+                            format!(
+                                "unchecked {} {:?} in {} out {} ev {} env {}",
+                                self.frames[c.0].label,
+                                c,
+                                self.frames[c.0].checked_in,
+                                self.frames[c.0].outdated_in,
+                                self.frames[c.0].started_at < self.everything_changed_at,
+                                self.environments.dbg_why(&self.frames[c.0].noted)
+                            )
+                        }),
+                )
+                .collect::<Vec<_>>();
+            let text = format!(
+                "WHY {} {:?} runs {} in {} out {} ev {} env {} calls {:?} own {:?}/{} above {:?}",
+                f.label,
+                id,
+                f.dbg_runs,
+                f.checked_in,
+                f.outdated_in,
+                f.started_at < self.everything_changed_at,
+                self.environments.dbg_why(&f.noted),
+                calls,
+                f.noted.calls.get(&id),
+                f.changed_at,
+                self.frame.map(|f| self.frames[f.0].label.to_string())
+            );
+            use std::io::Write as _;
+            let mut out = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+                .unwrap();
+            writeln!(out, "{text}").unwrap();
+        }
         let frame = &self.frames[id.0];
         frame.is_active || self.is_current(id) && self.has_settled(id)
+    }
+
+    fn dbg_report(&self) {
+        use std::io::Write as _;
+        let Some(path) = std::env::var_os("SLINKER_DBG") else {
+            return;
+        };
+        let mut by = BTreeMap::<Atom, (usize, usize)>::new();
+        for frame in &self.frames {
+            let entry = by.entry(frame.label.clone()).or_default();
+            entry.0 += 1;
+            entry.1 += frame.dbg_runs;
+        }
+        let mut by = by.into_iter().collect::<Vec<_>>();
+        by.sort_by_key(|(_, (_, runs))| std::cmp::Reverse(*runs));
+        let mut out = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .unwrap();
+        writeln!(
+            out,
+            "pass {} runs {} frames {} evals {} ms {} now {} depth {} classes {} route {:?}",
+            self.pass,
+            self.runs,
+            self.frames.len(),
+            self.evaluations.len(),
+            DBG_START
+                .get_or_init(std::time::Instant::now)
+                .elapsed()
+                .as_millis(),
+            self.environments.now(),
+            self.stack.len(),
+            self.domain.0.len(),
+            self.stack
+                .iter()
+                .map(|f| self.frames[f.0].label.to_string())
+                .collect::<Vec<_>>()
+                .join(">")
+        )
+        .unwrap();
+        let mut kinds = BTreeMap::<Atom, std::collections::HashSet<Callee>>::new();
+        for frame in &self.frames {
+            kinds
+                .entry(frame.label.clone())
+                .or_default()
+                .insert(frame.callee.clone());
+        }
+        let mut many = by
+            .iter()
+            .map(|(name, (frames, _))| (*frames, kinds[name].len(), name.to_string()))
+            .collect::<Vec<_>>();
+        many.sort_by_key(|entry| std::cmp::Reverse(entry.0));
+        fn brief(value: &Value, depth: usize) -> String {
+            let parts = value
+                .parts()
+                .iter()
+                .map(|part| match part {
+                    Part::Inert(classes) => format!("Inert#{}", classes.len()),
+                    Part::Object(object) => format!(
+                        "Obj{:?}{}",
+                        object
+                            .classes
+                            .iter()
+                            .map(|c| c.to_string())
+                            .collect::<Vec<_>>(),
+                        if depth == 0 {
+                            String::new()
+                        } else {
+                            format!(
+                                "[{}|{}]",
+                                object
+                                    .contents
+                                    .values()
+                                    .iter()
+                                    .take(4)
+                                    .map(|v| brief(v, depth - 1))
+                                    .collect::<Vec<_>>()
+                                    .join(","),
+                                brief(&object.attributes, depth - 1)
+                            )
+                        }
+                    ),
+                    Part::Constant(value) => format!("{:?}", value.data).chars().take(40).collect(),
+                    Part::Installed(_, name) => format!("fn {name}"),
+                    Part::Function(closure) => {
+                        format!("fn<{}>@{:?}", closure.label, closure.environment)
+                    }
+                    part => format!("{part:?}").chars().take(28).collect(),
+                })
+                .collect::<Vec<_>>();
+            format!(
+                "{}{}",
+                parts.join("+"),
+                if value.may_be_anything() { "+ANY" } else { "" }
+            )
+        }
+        if self.runs % 10000 == 0 {
+            for (_, _, name) in many.iter().take(9) {
+                for (key, _) in self
+                    .frame_at
+                    .iter()
+                    .filter(|(key, id)| {
+                        self.frames[id.0].label.as_str() == name
+                            && !matches!(key.callee, Callee::OnUnknown(_))
+                    })
+                    .take(9)
+                {
+                    let facts = match &key.inputs {
+                        Inputs::Exactly(facts) => facts
+                            .iter()
+                            .map(|(name, fact)| {
+                                format!(
+                                    "{}={}",
+                                    name.as_ref().map_or("", |n| n.as_str()),
+                                    match fact {
+                                        Fact::Value(value, marks) => format!(
+                                            "{} {}",
+                                            brief(value, 2),
+                                            format!("{marks:?}")
+                                                .replace(": false", "-")
+                                                .replace(": true", "!")
+                                                .chars()
+                                                .take(60)
+                                                .collect::<String>()
+                                        ),
+                                        Fact::AnyNumberOf(value) => format!("*{}", brief(value, 1)),
+                                        Fact::Code(_) => "code".into(),
+                                        Fact::Empty => "empty".into(),
+                                    }
+                                )
+                            })
+                            .collect::<Vec<_>>()
+                            .join(" ; "),
+                        Inputs::Any => "SHARED".into(),
+                    };
+                    writeln!(
+                        out,
+                        "VARIANT {name} disp {:?} cover {:?} certain {} caller {} :: {}",
+                        key.dispatched.as_ref().map(|d| format!(
+                            "{} {} {}",
+                            d.generic,
+                            brief(&d.object, 1),
+                            format!("{:?}", d.remaining)
+                                .chars()
+                                .take(50)
+                                .collect::<String>()
+                        )),
+                        key.cover,
+                        key.is_certain,
+                        key.caller.is_some(),
+                        facts.chars().take(420).collect::<String>()
+                    )
+                    .unwrap();
+                }
+            }
+        }
+        writeln!(out, "MANY {:?}", many.iter().take(25).collect::<Vec<_>>()).unwrap();
+        for (name, (frames, runs)) in by.iter().take(12) {
+            writeln!(out, "   {name}: {frames} inputs {runs} runs").unwrap();
+        }
     }
 
     fn has_settled(&mut self, id: FrameId) -> bool {
@@ -1003,7 +1262,38 @@ impl<P: PackageProvider> Tracer<'_, P> {
     }
 
     fn run_frame(&mut self, id: FrameId, running: Running<'_>, cover: Cover) -> Traced<()> {
+        DBG_START.get_or_init(|| std::time::Instant::now());
         self.runs += 1;
+        if matches!(
+            self.frames[id.0].label.as_str(),
+            "Rd2HTML" | "Rd2txt" | "Rd2latex" | "transformMethod" | "parse_Rd"
+        ) && self.frames[id.0].dbg_runs == 0
+            && let Some(path) = std::env::var_os("SLINKER_DBG")
+        {
+            use std::io::Write as _;
+            let mut out = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+                .unwrap();
+            writeln!(
+                out,
+                "HELP {} {}",
+                self.frames.len(),
+                self.stack
+                    .iter()
+                    .rev()
+                    .take(14)
+                    .map(|f| self.frames[f.0].label.to_string())
+                    .collect::<Vec<_>>()
+                    .join("<")
+            )
+            .unwrap();
+        }
+        if self.runs % 2000 == 0 {
+            self.dbg_report();
+        }
+        self.frames[id.0].dbg_runs += 1;
         let environment = self.frames[id.0].environment;
         let shared = &self.environments.get_mut(environment).shared;
         let current = running
@@ -1035,7 +1325,7 @@ impl<P: PackageProvider> Tracer<'_, P> {
         let handlers = std::mem::take(&mut self.handlers);
         let may_survive = self.may_survive_a_failure()
             || match running {
-                Running::Function(code) => self.may_leave_otherwise(code),
+                Running::Function(code) => self.may_leave_otherwise(self.frames[id.0].owner, code),
                 Running::OnUnknown(..) => false,
             };
         let is_watched = std::mem::replace(&mut self.is_watched, may_survive);
@@ -1415,3 +1705,92 @@ pub(super) fn all_names(code: &Code, names: &mut BTreeSet<Atom>) {
         _ => {}
     }
 }
+
+static DBG_START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+
+#[cfg(target_os = "linux")]
+#[allow(suspicious_runtime_symbol_definitions)]
+unsafe extern "C" {
+    fn signal(n: i32, h: extern "C" fn(i32)) -> usize;
+    fn setitimer(w: i32, n: *const [i64; 4], o: *mut [i64; 4]) -> i32;
+    fn backtrace(b: *mut usize, n: i32) -> i32;
+    fn tgkill(p: i32, t: i32, s: i32) -> i32;
+    fn write(fd: i32, b: *const usize, n: usize) -> isize;
+}
+#[cfg(target_os = "linux")]
+static DBG_FD: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
+#[cfg(target_os = "linux")]
+extern "C" fn dbg_tick(_: i32) {
+    let mut b = [0usize; 64];
+    unsafe {
+        backtrace(b.as_mut_ptr(), 64);
+        write(
+            DBG_FD.load(std::sync::atomic::Ordering::Relaxed),
+            b.as_ptr(),
+            512,
+        );
+    }
+}
+#[cfg(target_os = "linux")]
+fn dbg_prof() {
+    use std::os::fd::IntoRawFd as _;
+    let Some(path) = std::env::var_os("SLINKER_PROF") else {
+        return;
+    };
+    let path = std::path::PathBuf::from(format!("{}.{}", path.display(), std::process::id()));
+    std::fs::copy("/proc/self/maps", format!("{}.maps", path.display())).ok();
+    DBG_FD.store(
+        std::fs::File::create(path).unwrap().into_raw_fd(),
+        std::sync::atomic::Ordering::Relaxed,
+    );
+    unsafe {
+        let mut b = [0usize; 64];
+        backtrace(b.as_mut_ptr(), 64);
+        signal(27, dbg_tick);
+        setitimer(2, &[0, 10000, 0, 10000], std::ptr::null_mut());
+    }
+}
+#[cfg(not(target_os = "linux"))]
+fn dbg_prof() {}
+
+#[cfg(target_os = "linux")]
+#[used]
+#[unsafe(link_section = ".init_array")]
+static DBG_INIT: extern "C" fn() = {
+    extern "C" fn init() {
+        dbg_prof();
+        if std::env::var_os("SLINKER_PROF").is_some() {
+            std::thread::spawn(|| {
+                std::thread::sleep(std::time::Duration::from_secs(12));
+                let pid = std::process::id() as i32;
+                let b = [1usize; 64];
+                unsafe {
+                    write(
+                        DBG_FD.load(std::sync::atomic::Ordering::Relaxed),
+                        b.as_ptr(),
+                        512,
+                    )
+                };
+                for t in std::fs::read_dir("/proc/self/task").unwrap() {
+                    let tid = t
+                        .unwrap()
+                        .file_name()
+                        .to_str()
+                        .unwrap()
+                        .parse::<i32>()
+                        .unwrap();
+                    unsafe { tgkill(pid, tid, 27) };
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                unsafe {
+                    write(
+                        DBG_FD.load(std::sync::atomic::Ordering::Relaxed),
+                        b.as_ptr(),
+                        512,
+                    )
+                };
+            });
+        }
+    }
+    init
+};

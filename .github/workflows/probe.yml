@@ -1,0 +1,39 @@
+name: Trace probe
+on:
+  push:
+    branches: [trace-probe]
+concurrency:
+  group: trace-probe
+  cancel-in-progress: true
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: probe
+          cache-on-failure: true
+      - uses: r-lib/actions/setup-r@v2
+        with:
+          r-version: release
+          use-public-rspm: true
+      - uses: r-lib/actions/setup-r-dependencies@v2
+        with:
+          packages: |
+            github::VisruthSK/rlang@slinker
+            any::testthat
+            github::VisruthSK/cli@slinker
+      - run: cargo build --locked --release -p slinker-cli -p slinker-dev --all-features --message-format short 2>&1 | grep -E 'error|warning|Finished' | head -80; test "${PIPESTATUS[0]}" = 0
+        env:
+          CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
+      - run: bash probe/run.sh

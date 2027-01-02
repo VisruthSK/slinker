@@ -255,6 +255,7 @@ impl<P: PackageProvider + Sync> AnalyzerState<P> {
         let mut classes = BTreeSet::new();
         let mut packages = BTreeSet::new();
         loop {
+            let packages_before: BTreeSet<PackageId> = packages.clone();
             let mut tracer =
                 Tracer::new(self, first, hooks, idempotent.clone(), classes, packages)?;
             match tracer.settle_hooks(hooks) {
@@ -272,6 +273,41 @@ impl<P: PackageProvider + Sync> AnalyzerState<P> {
                     ));
                 }
                 Err(Stop::Restart) => {
+                    if let Some(path) = std::env::var_os("SLINKER_DBG") {
+                        use std::io::Write as _;
+                        let mut out = std::fs::OpenOptions::new()
+                            .create(true)
+                            .append(true)
+                            .open(path)
+                            .unwrap();
+                        let known = packages_before.clone();
+                        writeln!(
+                            out,
+                            "RESTART runs {} new classes {:?} packages {:?} route {}",
+                            tracer.runs,
+                            tracer
+                                .domain
+                                .0
+                                .iter()
+                                .filter(|class| !tracer.every_class.contains(*class))
+                                .collect::<Vec<_>>(),
+                            tracer
+                                .found_packages
+                                .iter()
+                                .filter(|package| !known.contains(*package))
+                                .map(|package| self.packages.name(*package).to_string())
+                                .collect::<Vec<_>>(),
+                            tracer
+                                .stack
+                                .iter()
+                                .rev()
+                                .take(9)
+                                .map(|f| tracer.frames[f.0].label.to_string())
+                                .collect::<Vec<_>>()
+                                .join("<")
+                        )
+                        .unwrap();
+                    }
                     classes = tracer.domain.0;
                     packages = tracer.found_packages;
                 }
@@ -301,6 +337,26 @@ impl<'a, P: PackageProvider> Tracer<'a, P> {
             .filter(|class| methods.may_come_from_base(class))
             .cloned()
             .collect::<BTreeSet<_>>();
+        if let Some(path) = std::env::var_os("SLINKER_DBG") {
+            use std::io::Write as _;
+            let mut out = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+                .unwrap();
+            writeln!(
+                out,
+                "COLLIDE replace {} base {} matter {} both {:?}",
+                methods.replace_base,
+                classes_from_base.len(),
+                domain.0.len(),
+                classes_from_base
+                    .iter()
+                    .filter(|class| methods.reached_from_base.contains(*class))
+                    .collect::<Vec<_>>()
+            )
+            .unwrap();
+        }
         Ok(Self {
             state,
             found_packages,

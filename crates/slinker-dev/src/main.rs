@@ -230,6 +230,7 @@ fn slinker() -> Result<PathBuf> {
             "--package",
             "slinker-cli",
             "--all-features",
+            "--release",
         ])
         .args(["--message-format", "json-render-diagnostics"])
         .stderr(std::process::Stdio::inherit())
