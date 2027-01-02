@@ -6,6 +6,7 @@ mod evaluate;
 mod failure;
 mod internal;
 mod log;
+mod outside_return;
 mod stored;
 mod value;
 
@@ -209,6 +210,8 @@ struct Tracer<'a, P: PackageProvider> {
     watchers: usize,
     is_watched: bool,
     endings: HashMap<(Owner, BindingName), failure::Ending>,
+    named_by: HashMap<failure::Function, Option<Arc<[failure::Function]>>>,
+    without_outside_return: BTreeSet<failure::Function>,
     may_leave_otherwise: HashMap<Arc<FunctionCode>, bool>,
     cleanups: usize,
     cover: Cover,
@@ -344,6 +347,8 @@ impl<'a, P: PackageProvider> Tracer<'a, P> {
             watchers: 0,
             is_watched: false,
             endings: HashMap::new(),
+            named_by: HashMap::new(),
+            without_outside_return: BTreeSet::new(),
             may_leave_otherwise: HashMap::new(),
             cleanups: 0,
             cover: Cover::None,

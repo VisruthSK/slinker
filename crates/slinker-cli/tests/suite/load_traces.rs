@@ -272,6 +272,35 @@ fn a_function_that_never_returns_is_not_entered_unless_something_can_catch_it() 
     }
 }
 
+#[test]
+fn a_function_that_can_be_made_to_return_from_outside_is_entered() {
+    let clean = "clean <- function() { on.exit(loud()); NULL }";
+    let when_set = |code: &str| {
+        format!("state$seen <- 1; if (nzchar(Sys.getenv('SLINKER_TRACE'))) {{ {code} }}")
+    };
+    assert_accepted(
+        &format!(
+            "{clean}\nfail <- function(m) {{ tryCatch(clean(), error = identity); message(m); stop(m) }}"
+        ),
+        &when_set("fail('no')"),
+        "1",
+    );
+    let leave =
+        "leave <- function(frame) { delayedAssign('gone', return(NULL), eval.env = frame); gone }";
+    for fail in [
+        "fail <- function(m) { leave(environment()); stop(m) }",
+        "run <- function(f, frame) f(frame)\nfail <- function(m) { run(leave, environment()); stop(m) }",
+        "fail <- function(m) { leave <- function(frame) { delayedAssign('gone', return(NULL), eval.env = frame); gone }; leave(environment()); stop(m) }",
+        "inner <- function(m) stop(m)\nfail <- function(m) { leave(environment()); inner(m) }",
+    ] {
+        assert_blocks(
+            &format!("{leave}\n{fail}"),
+            &when_set("fail('no'); loud()"),
+            RUNS_CAT,
+        );
+    }
+}
+
 fn steps(last: &str) -> String {
     let steps = (0..8).map(|depth| {
         let call = format!("step{}(); ", depth + 1);

@@ -6,7 +6,7 @@ use crate::syntax::code::{Code, CodeCall, FunctionCode};
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-type Function = (Owner, BindingName);
+pub(super) type Function = (Owner, BindingName);
 
 const EVALUATE_IN_PLACE: [&str; 15] = [
     "!",
@@ -77,6 +77,18 @@ impl<P: PackageProvider> Tracer<'_, P> {
                 .is_some_and(|frame| !self.frames[frame.0].on_exit.is_empty())
     }
 
+    pub(super) fn where_errors_may_be_caught<T>(
+        &mut self,
+        run: impl FnOnce(&mut Self) -> Traced<T>,
+    ) -> Traced<T> {
+        self.handlers += 1;
+        self.watchers += 1;
+        let result = run(self)?;
+        self.handlers -= 1;
+        self.watchers -= 1;
+        Ok(result)
+    }
+
     pub(super) fn may_leave_otherwise(&mut self, function: &Arc<FunctionCode>) -> bool {
         if let Some(known) = self.may_leave_otherwise.get(function) {
             return *known;
@@ -93,14 +105,14 @@ impl<P: PackageProvider> Tracer<'_, P> {
     }
 
     pub(super) fn never_returns(&mut self, owner: Owner, name: &BindingName) -> Traced<bool> {
-        self.always_fails(
-            (owner, name.clone()),
-            &mut Search {
-                running: Vec::new(),
-                met_itself: false,
-                resolved: Vec::new(),
-            },
-        )
+        let function = (owner, name.clone());
+        let mut search = Search {
+            running: Vec::new(),
+            met_itself: false,
+            resolved: Vec::new(),
+        };
+        Ok(self.always_fails(function.clone(), &mut search)?
+            && !self.reaches_an_outside_return(&function)?)
     }
 
     fn always_fails(&mut self, function: Function, search: &mut Search) -> Traced<bool> {

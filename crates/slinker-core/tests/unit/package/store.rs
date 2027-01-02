@@ -155,6 +155,7 @@ fn package_index() -> PackageIndex {
             library: NativeLibrary::Missing,
             safety: NativeSafety::Unproven(Vec::new()),
             fixed_results: BTreeMap::new(),
+            names_in_code: Default::default(),
         }],
         lifecycle: LifecycleMetadata::default(),
         binding_names: BindingNames::default(),

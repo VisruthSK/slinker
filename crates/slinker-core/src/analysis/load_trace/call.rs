@@ -384,6 +384,10 @@ impl<P: PackageProvider> Tracer<'_, P> {
     }
 
     pub(super) fn expose(&mut self, value: &Value) -> Traced<()> {
+        self.where_errors_may_be_caught(|tracer| tracer.expose_to_any_caller(value))
+    }
+
+    fn expose_to_any_caller(&mut self, value: &Value) -> Traced<()> {
         for part in value.parts() {
             match part {
                 Part::Function(_) | Part::Installed(..) => {

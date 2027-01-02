@@ -514,23 +514,24 @@ impl<P: PackageProvider> Tracer<'_, P> {
         .map(Some)
     }
 
-    fn imported_value(&mut self, package: PackageId, name: &str) -> Traced<Option<Value>> {
+    pub(super) fn import_of(&mut self, package: PackageId, name: &str) -> Traced<Imported> {
         let known = self
             .imported
             .get(&package)
             .and_then(|names| names.get(name));
-        let imported = match known {
-            Some(known) => known.clone(),
-            None => {
-                let imported = self.resolve_import(package, name)?;
-                self.imported
-                    .entry(package)
-                    .or_default()
-                    .insert(name.into(), imported.clone());
-                imported
-            }
-        };
-        match imported {
+        if let Some(known) = known {
+            return Ok(known.clone());
+        }
+        let imported = self.resolve_import(package, name)?;
+        self.imported
+            .entry(package)
+            .or_default()
+            .insert(name.into(), imported.clone());
+        Ok(imported)
+    }
+
+    fn imported_value(&mut self, package: PackageId, name: &str) -> Traced<Option<Value>> {
+        match self.import_of(package, name)? {
             Imported::NativeSymbol => Ok(Some(
                 Object::holding(vec!["NativeSymbolInfo".into()], Value::plain()).into(),
             )),
@@ -725,15 +726,12 @@ impl<P: PackageProvider> Tracer<'_, P> {
             }
             next = self.environments.parent(environment);
             if next.is_none() && place == Place::Global && only_functions {
-                let attached = self
-                    .installed_value(Owner::Base, name)?
-                    .map_or_else(Value::unknown, |base| {
-                        self.domain.join(&base, &Value::unknown())
-                    });
-                found = Some(match found {
-                    Some(known) => self.domain.join(&known, &attached),
-                    None => attached,
-                });
+                let base = self.installed_value(Owner::Base, name)?;
+                found = found
+                    .into_iter()
+                    .chain(base)
+                    .reduce(|known, value| self.domain.join(&known, &value))
+                    .map(|known| self.domain.join(&known, &Value::unknown()));
             }
         }
         Ok(found)

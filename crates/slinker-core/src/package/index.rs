@@ -174,6 +174,7 @@ pub struct NativeComponent {
     pub library: NativeLibrary,
     pub safety: NativeSafety,
     pub fixed_results: BTreeMap<SymbolName, FixedObject>,
+    pub names_in_code: BTreeSet<BindingName>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]

@@ -311,6 +311,27 @@ pub(crate) fn fixed_results(library: &Path) -> BTreeMap<SymbolName, FixedObject>
         .unwrap_or_default()
 }
 
+pub(crate) fn names_in_code(
+    library: &Path,
+    mut names: BTreeSet<BindingName>,
+) -> Result<BTreeSet<BindingName>> {
+    names.insert("return".into());
+    names.remove("");
+    let names = names.into_iter().collect::<Vec<_>>();
+    let search = search_for(
+        &names
+            .iter()
+            .map(|name| format!("{name}\0"))
+            .collect::<Vec<_>>(),
+    )?;
+    let data = read(library).map_or_else(|_| Vec::new(), |library| library.loaded_data);
+    Ok(data
+        .iter()
+        .flat_map(|segment| search.find_overlapping_iter(segment))
+        .map(|matched| names[matched.pattern().as_usize()].clone())
+        .collect())
+}
+
 fn read(path: &Path) -> std::result::Result<CompiledLibrary, NativeObstacle> {
     std::fs::read(path)
         .map_err(|error| error.to_string())

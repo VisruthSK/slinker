@@ -772,14 +772,14 @@ impl<P: PackageProvider> Tracer<'_, P> {
         }
         for (position, value) in values.iter().enumerate().skip(1) {
             for environment in value.environments() {
-                self.force_everything_in(environment)?;
+                self.where_errors_may_be_caught(|tracer| tracer.force_everything_in(environment))?;
             }
             if facts.runs.includes(position) {
                 self.expose_unless_blocked(value)?;
             }
         }
         if name == ".External2" {
-            self.force_everything_in(caller)?;
+            self.where_errors_may_be_caught(|tracer| tracer.force_everything_in(caller))?;
         }
         for callback in &facts.callbacks {
             let function = match self.member_of_namespace(owner, callback)? {
@@ -790,12 +790,14 @@ impl<P: PackageProvider> Tracer<'_, P> {
                 continue;
             }
             let global = self.global();
-            self.call_value(
-                &function,
-                &[Argument::any_number_of(Value::unknown())],
-                global,
-                &site.within(callback),
-            )?;
+            self.where_errors_may_be_caught(|tracer| {
+                tracer.call_value(
+                    &function,
+                    &[Argument::any_number_of(Value::unknown())],
+                    global,
+                    &site.within(callback),
+                )
+            })?;
         }
         let data = match &facts.returned_classes {
             None => return Ok(Value::unknown()),
